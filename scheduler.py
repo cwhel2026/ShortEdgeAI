@@ -49,6 +49,11 @@ def main():
             logging.info("Forward admissions: %s",admit_forward(path))
         except Exception:
             logging.exception("Forward admission failed")
+        try:
+            from equity import record_history
+            logging.info("Equity snapshots: %s",record_history(path,time.time()))
+        except Exception:
+            logging.exception("Equity history failed")
         time.sleep(300)
 
 if __name__=="__main__":
