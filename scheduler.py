@@ -17,8 +17,11 @@ def retire_overexposed(path):
             for prefix in prefixes:
                 matches=w.db.execute("SELECT id FROM research_accounts WHERE id LIKE ?",(prefix+"%",)).fetchall()
                 if len(matches)==1: ids.add(matches[0][0])
+            poor=w.db.execute("""SELECT account_id FROM research_positions WHERE exit_ts IS NOT NULL GROUP BY account_id HAVING count(*)>=100 AND sum(realized)<0 AND sum(CASE WHEN realized>0 THEN realized ELSE 0 END)<0.8*sum(CASE WHEN realized<0 THEN -realized ELSE 0 END)""").fetchall()
+            poor_ids={r[0] for r in poor}
+            ids.update(poor_ids)
             for id in ids:
-                w.db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",(id,time.time(),"legacy_20_open_positions"))
+                w.db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",(id,time.time(),"negative_forward_performance" if id in poor_ids else "legacy_20_open_positions"))
                 w.db.execute("DELETE FROM dynamic_pending WHERE account_id=?",(id,))
                 w.db.execute("DELETE FROM dynamic_active WHERE id=?",(id,))
             return sorted(ids)
