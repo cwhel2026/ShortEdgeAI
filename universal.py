@@ -1,5 +1,6 @@
 """Single-writer research accounts. No exchange order execution."""
 import math
+import os
 from storage import connect
 
 class UniversalLedger:
@@ -37,7 +38,9 @@ class UniversalLedger:
             a=self.db.execute("SELECT * FROM research_accounts WHERE id=?",(account,)).fetchone()
             if a is None:
                 raise ValueError("Unknown account")
-            used=self.db.execute("SELECT coalesce(sum(entry*qty),0) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()[0]
+            used,count=self.db.execute("SELECT coalesce(sum(entry*qty),0),count(*) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()
+            if count>=max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3"))):
+                return False
             if used+price*qty>min(a["max_exposure"],a["balance"]-fee):
                 return False
             cur=self.db.execute("""INSERT INTO research_positions
