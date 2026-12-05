@@ -78,7 +78,12 @@ def generate(path,day=None,config=None):
                             if config.get("direction","ai")!="ai" and spec.get("direction")!=config["direction"]:
                                 raise ValueError("Direction mismatch")
                             spec["execution"]=config.get("execution",{})
-                            rr=config.get("rr",0)
+                            if config.get("stop_pct") or config.get("target_pct"):
+                                for key in ("stop_pct","target_pct"):
+                                    if config.get(key): spec[key]=config[key]
+                                for key in ("atr_frame","atr_stop_multiple","atr_target_multiple"):
+                                    spec.get("management",{}).pop(key,None)
+                            rr=config.get("rr",0) if not config.get("target_pct") else 0
                             if rr:
                                 spec["target_pct"]=spec["stop_pct"]*rr
                                 if "atr_stop_multiple" in spec.get("management",{}):
