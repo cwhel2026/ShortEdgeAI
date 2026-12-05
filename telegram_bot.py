@@ -32,6 +32,8 @@ def command(text):
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
 
 def main():
+    logging.getLogger("httpx").setLevel(logging.CRITICAL)
+    logging.getLogger("httpcore").setLevel(logging.CRITICAL)
     token=os.environ["TELEGRAM_BOT_TOKEN"]
     chat=os.environ["TELEGRAM_CHAT_ID"]
     if not chat.isdecimal(): raise ValueError("Use your private positive Telegram chat ID")
@@ -42,11 +44,15 @@ def main():
     with httpx.Client(timeout=40) as client:
         def tg(method,body):
             response=client.post(url+method,json=body)
+            if response.status_code==409:
+                logging.error("Telegram conflict: another polling instance or webhook is active. Ensure only one bot replica.")
+                time.sleep(30)
+                raise RuntimeError("Telegram polling conflict")
             if response.status_code!=200: raise RuntimeError("Telegram request failed")
             d=response.json()
             if not d.get("ok"): raise RuntimeError("Telegram rejected request")
             return d["result"]
-        tg("deleteWebhook",{"drop_pending_updates":True})
+        tg("deleteWebhook",{"drop_pending_updates":False})
         tg("setMyCommands",{"commands":[{"command":k[1:],"description":v.split(" ",1)[-1].title()} for k,v in HEADINGS.items()]+[{"command":"start","description":"Open control centre"}]})
         logging.info("Telegram polling started")
         seen={}
