@@ -10,6 +10,7 @@ class Worker:
         self.paper=PaperEngine(path)
         self.research=ResearchEngine()
         self.notional=notional
+        self.previous_features={}
         self.db=self.paper.account.db
         self.db.execute("""CREATE TABLE IF NOT EXISTS pending_signals(
           id TEXT PRIMARY KEY, symbol TEXT NOT NULL, strategy TEXT NOT NULL,
@@ -46,8 +47,12 @@ class Worker:
                 self.db.execute("DELETE FROM pending_signals WHERE id=?",(id,))
         result=self.research.observe(symbol,trade)
         f=result["features"]
+        prior=self.previous_features.get(symbol)
+        if f:
+            self.previous_features[symbol]=f
+        retest=bool(prior and f and prior["drawdown_from_60s_peak"]>.01 and f["drawdown_from_60s_peak"]<prior["drawdown_from_60s_peak"] and f["imbalance_15s"]<-.2)
         if result["state"]=="qualified" and f and "accelerating_price" not in result["squeeze_flags"]:
-            for strategy,signal in (("aggressive",f["buy_absorption_proxy"]),("balanced",f["flow_flip"])):
+            for strategy,signal in (("aggressive",f["buy_absorption_proxy"]),("balanced",f["flow_flip"]),("conservative",retest)):
                 if not signal or f["momentum_decay"]<=.002:
                     continue
                 if self.db.execute("SELECT 1 FROM paper_positions WHERE symbol=? AND strategy=? AND exit_ts IS NULL",(symbol,strategy)).fetchone():
