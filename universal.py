@@ -35,7 +35,10 @@ class UniversalLedger:
         with self.db:
             self.db.execute("INSERT INTO research_accounts VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",(id,balance,balance,max_exposure))
 
-    def open(self,id,account,symbol,side,ts,price,qty,fee,stop,target,expires):
+    def open(self,id,account,symbol,side,ts,price,qty,fee,stop,target,expires,execution=None):
+        from factory import validate_execution
+        config=validate_execution(execution or {})
+        leverage=config.get("leverage",10)
         if side not in ("long","short") or not all(math.isfinite(x) for x in (ts,price,qty,fee,stop,target,expires)):
             raise ValueError("Invalid fill")
         if not (qty>0 and fee>=0 and expires>ts and (0<stop<price<target if side=="long" else 0<target<price<stop)):
@@ -48,15 +51,17 @@ class UniversalLedger:
             if self.db.execute("SELECT 1 FROM research_retired WHERE id=?",(account,)).fetchone(): return False
             day_start=math.floor(ts/86400)*86400
             daily=self.db.execute("SELECT count(*) FROM research_positions WHERE account_id=? AND entry_ts>=? AND entry_ts<?",(account,day_start,day_start+86400)).fetchone()[0]
-            if daily>=6:
+            if daily>=config.get("daily_max",6):
                 return False
             exposure=self.db.execute("SELECT coalesce(sum(entry*qty),0),count(*) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()
             used,count=exposure[0],exposure[1]
-            if count>=max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3"))):
+            if count>=config.get("max_positions",max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3")))):
                 return False
             # Cooldown is based on the most recent completed position in this market.
             hold=expires-ts
-            cooldown=60 if hold<=300 else 900 if hold<=14400 else 3600
+            cooldown=config.get("cooldown",60 if hold<=300 else 900 if hold<=14400 else 3600)
+            if config.get("one_per_day") and self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol=? AND entry_ts>=? AND entry_ts<?",(account,symbol,day_start,day_start+86400)).fetchone():
+                return False
             last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol=?",(account,symbol)).fetchone()[0]
             if last is not None and ts-last<cooldown:
                 return False
@@ -67,11 +72,11 @@ class UniversalLedger:
             stop_fill=stop*(1-sign*.0005)
             risk_per_unit=abs(price-stop_fill)+.0006*(price+stop_fill)
             # Reject stops beyond a conservative isolated-margin loss boundary.
-            if abs(price-stop_fill)/price>=.09:
+            if abs(price-stop_fill)/price>=.9/leverage:
                 return False
-            qty=.05*a["balance"]/risk_per_unit
+            qty=config.get("risk_pct",.05)*a["balance"]/risk_per_unit
             fee=qty*price*.0006
-            if (used+price*qty)/10> a["max_exposure"] or (used+price*qty)/10+fee>a["balance"]:
+            if (used+price*qty)/leverage> a["max_exposure"] or (used+price*qty)/leverage+fee>a["balance"]:
                 return False
             cur=self.db.execute("""INSERT INTO research_positions
               (id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires)
@@ -79,7 +84,7 @@ class UniversalLedger:
               (id,account,symbol,side,ts,price,qty,fee,stop,target,expires))
             if cur.rowcount!=1:
                 return False
-            self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/10,10))
+            self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/leverage,leverage))
             self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))
             return True
 
