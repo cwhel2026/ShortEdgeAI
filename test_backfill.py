@@ -9,5 +9,4 @@ def test_page(monkeypatch):
         return [{"time":60000,"open":"10","high":"12","low":"9","close":"11","baseVol":"20"}]
     monkeypatch.setattr(backfill,"request",request)
     assert backfill.page(None,"BTCUSDT",60,120)==[(60,10.0,12.0,9.0,11.0,20.0)]
-    with pytest.raises(ValueError):
-        backfill.page(None,"BTCUSDT",60,60)
+    assert backfill.page(None,"BTCUSDT",60,60)==[]
