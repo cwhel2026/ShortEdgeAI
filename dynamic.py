@@ -121,7 +121,7 @@ class DynamicWorker:
         self.flush_at=time.monotonic()
     def positions(self,symbol):
         if not self.buffered or symbol not in self.open_cache:
-            self.open_cache[symbol]=self.db.execute("SELECT * FROM research_positions WHERE symbol=? AND exit_ts IS NULL",(symbol,)).fetchall()
+            self.open_cache[symbol]=self.db.execute("SELECT p.*,r.leverage AS risk_leverage FROM research_positions p LEFT JOIN research_position_risk r ON r.id=p.id WHERE p.symbol=? AND p.exit_ts IS NULL",(symbol,)).fetchall()
         return self.open_cache[symbol]
     def pending(self,symbol):
         if not self.buffered or symbol not in self.pending_cache:
@@ -194,9 +194,8 @@ class DynamicWorker:
             long=p["side"]=="long"
             reason="stop" if (price<=p["stop"] if long else price>=p["stop"]) else "target" if (price>=p["target"] if long else price<=p["target"]) else "timeout" if ts>=p["expires"] else None
             from universal import simulated_liquidation_price
-            risk=self.db.execute("SELECT leverage FROM research_position_risk WHERE id=?",(p["id"],)).fetchone()
-            if risk:
-                boundary=simulated_liquidation_price(p["entry"],p["side"],risk[0])
+            if p["risk_leverage"] is not None:
+                boundary=simulated_liquidation_price(p["entry"],p["side"],p["risk_leverage"])
                 if (price<=boundary if long else price>=boundary): reason="simulated_liquidation"
             if reason:
                 fill=price*(.9995 if long else 1.0005)
