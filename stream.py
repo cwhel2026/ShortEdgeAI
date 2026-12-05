@@ -93,6 +93,15 @@ async def collect(group, recorder, worker, dynamic, features, bus=None):
             delay = min(delay*2, 60)
 
 async def main():
+    if os.getenv("NEW_FEED_ENABLED")=="true":
+        from market_feed import production
+        await production()
+        return
+    from market_feed import shadow
+    probe_task=asyncio.create_task(shadow())
+    await legacy_main()
+
+async def legacy_main():
     if os.environ.get("RAILWAY_ENVIRONMENT") and not os.environ.get("DATABASE_URL"):
         raise RuntimeError("Collector requires shared DATABASE_URL on Railway")
     log.info("Collector boot | discovering Bitunix markets")
