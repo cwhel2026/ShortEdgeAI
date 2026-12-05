@@ -96,6 +96,53 @@ async def shadow():
             logging.error("SHADOW FEED | no healthy provider")
         await asyncio.sleep(60)
 
+async def collect_group(venue,group,bus):
+    url=("wss://fstream.binance.com/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
+    async with connect(url,open_timeout=15) as ws:
+        if venue=="MEXC":
+            for symbol in group:
+                await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
+                await asyncio.sleep(.05)
+        last=time.monotonic()
+        ping=last
+        while True:
+            if time.monotonic()-last>60: raise RuntimeError("Trade feed stalled")
+            if venue=="MEXC" and time.monotonic()-ping>15:
+                await ws.send(json.dumps({"method":"ping"}))
+                ping=time.monotonic()
+            try: raw=await asyncio.wait_for(ws.recv(),5)
+            except TimeoutError: continue
+            msg=json.loads(raw)
+            rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
+            for row in rows:
+                if row and abs(time.time()-row["ts"])<30:
+                    await bus.xadd("shortedge:trades",row)
+                    last=time.monotonic()
+
+async def production():
+    import os
+    from redis.asyncio import Redis
+    bus=Redis.from_url(os.environ["REDIS_URL"])
+    try:
+        while True:
+            for venue in ("BINANCE","MEXC"):
+                tasks=[]
+                try:
+                    await probe(venue)
+                    universe=await discover(venue)
+                    logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
+                    tasks=[asyncio.create_task(collect_group(venue,universe[i:i+50],bus)) for i in range(0,len(universe),50)]
+                    done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+                    for task in done: task.result()
+                except Exception as exc:
+                    logging.warning("FEED FAILED | venue=%s reason=%s",venue,type(exc).__name__)
+                finally:
+                    for task in tasks: task.cancel()
+                    await asyncio.gather(*tasks,return_exceptions=True)
+            await asyncio.sleep(10)
+    finally: await bus.aclose()
+
 if __name__=="__main__":
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(shadow())
+    import os
+    asyncio.run(production() if os.getenv("NEW_FEED_ENABLED")=="true" else shadow())
