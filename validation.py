@@ -37,11 +37,12 @@ def run(path,trade_path=None,max_candidates=5):
     recorder=Recorder(trade_path or path)
     live=DynamicWorker(path)
     try:
-        rows=recorder.db.execute("SELECT * FROM trades ORDER BY ts DESC,symbol DESC,trade_id DESC LIMIT 100001").fetchall()
-        if len(rows)<1000: return {"status":"insufficient_data"}
-        rows=list(reversed(rows[:100000]))
-        start=rows[0]["ts"]
-        end=rows[-1]["ts"]
+        bounds=recorder.db.execute("SELECT min(ts),max(ts),count(*) FROM trades").fetchone()
+        if bounds[2]<1000: return {"status":"insufficient_data"}
+        end=bounds[1]
+        start=max(bounds[0],end-7*86400)
+        def replay():
+            return recorder.db.execute("SELECT * FROM trades WHERE ts>=? AND ts<? ORDER BY ts,symbol,trade_id",(start,end))
         if end-start<86400: return {"status":"insufficient_history"}
         split=start+(end-start)*.7
         candidates=f.db.execute("""SELECT * FROM strategy_registry s WHERE NOT EXISTS
@@ -51,8 +52,8 @@ def run(path,trade_path=None,max_candidates=5):
         for candidate in candidates:
             id=candidate["id"]
             spec=json.loads(candidate["definition"])
-            train=evaluate(rows,id,spec,start,split)
-            holdout=evaluate(rows,id,spec,split,end)
+            train=evaluate(replay(),id,spec,start,split)
+            holdout=evaluate(replay(),id,spec,split,end)
             f.evidence(id,"backtest",start,split,train)
             eligible=all(m["closed"]>=30 and m["expectancy_usd"]>0 and m["open"]==0 for m in (train,holdout))
             holdout["eligible_for_paper"]=eligible
