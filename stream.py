@@ -40,14 +40,23 @@ async def symbols():
 
 async def collect(group, recorder, worker, dynamic, features):
     delay = 1
+    events=0
+    active=set()
+    last_report=time.monotonic()
     while True:
         try:
             async with connect(URL, ping_interval=20, max_queue=128) as ws:
                 for start in range(0, len(group), 50):
                     await ws.send(json.dumps({"op":"subscribe","args":[{"symbol":s,"ch":"trade"} for s in group[start:start+50]]}))
                     await asyncio.sleep(0.5)
+                log.info("Subscription requests sent | markets=%d | sample=%s",len(group),",".join(group[:5]))
                 next_ping = time.monotonic() + 20
                 while True:
+                    if time.monotonic()-last_report>=60:
+                        log.info("SCAN | subscribed=%d | active_last_minute=%d | recorded_trades=%d",len(group),len(active),events)
+                        active.clear()
+                        events=0
+                        last_report=time.monotonic()
                     if time.monotonic() >= next_ping:
                         await ws.send(json.dumps({"op":"ping","ping":int(time.time())}))
                         next_ping = time.monotonic() + 20
@@ -61,6 +70,8 @@ async def collect(group, recorder, worker, dynamic, features):
                     batch = uuid.uuid4().hex
                     for i, (symbol, trade) in enumerate(parse_trades(message)):
                         if recorder.append(symbol, f"{batch}:{i}", trade):
+                            events+=1
+                            active.add(symbol)
                             worker.observe(symbol, trade)
                             dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
                     delay = 1
@@ -71,6 +82,7 @@ async def collect(group, recorder, worker, dynamic, features):
 
 async def main():
     universe = await symbols()
+    log.info("Collector starting | USDT markets=%d | paper only",len(universe))
     recorder = Recorder(os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB", "trades.sqlite"))
     worker = Worker(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
     dynamic=DynamicWorker(os.environ.get('DATABASE_URL') or os.environ.get('PAPER_DB','paper.sqlite'))
