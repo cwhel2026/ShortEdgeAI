@@ -17,6 +17,8 @@ class UniversalLedger:
           entry_fee REAL NOT NULL, stop REAL NOT NULL, target REAL NOT NULL,
           expires REAL NOT NULL, exit_ts REAL, exit_price REAL, exit_fee REAL,
           funding REAL, realized REAL, reason TEXT);
+        CREATE TABLE IF NOT EXISTS research_retired(id TEXT PRIMARY KEY, retired_ts REAL NOT NULL, reason TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS research_position_risk(id TEXT PRIMARY KEY, planned_risk REAL NOT NULL, initial_stop REAL NOT NULL, margin REAL NOT NULL, leverage REAL NOT NULL);
         CREATE UNIQUE INDEX IF NOT EXISTS research_one_open
           ON research_positions(account_id,symbol) WHERE exit_ts IS NULL;
         """)
@@ -38,6 +40,7 @@ class UniversalLedger:
             a=self.db.execute("SELECT * FROM research_accounts WHERE id=?",(account,)).fetchone()
             if a is None:
                 raise ValueError("Unknown account")
+            if self.db.execute("SELECT 1 FROM research_retired WHERE id=?",(account,)).fetchone(): return False
             day_start=math.floor(ts/86400)*86400
             daily=self.db.execute("SELECT count(*) FROM research_positions WHERE account_id=? AND entry_ts>=? AND entry_ts<?",(account,day_start,day_start+86400)).fetchone()[0]
             if daily>=6:
@@ -71,6 +74,7 @@ class UniversalLedger:
               (id,account,symbol,side,ts,price,qty,fee,stop,target,expires))
             if cur.rowcount!=1:
                 return False
+            self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/10,10))
             self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))
             return True
 
