@@ -51,7 +51,7 @@ def main():
             pending=bus.xreadgroup(GROUP,"primary",{STREAM:"0"},count=1000)
             rows=pending[0][1] if pending else []
             if not rows:
-                incoming=bus.xreadgroup(GROUP,"primary",{STREAM:">"},count=250,block=1000)
+                incoming=bus.xreadgroup(GROUP,"primary",{STREAM:">"},count=1000,block=1000)
                 rows=incoming[0][1] if incoming else []
             if rows:
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
@@ -82,6 +82,7 @@ def main():
                         for frame in (60,300,900,3600,14400,86400):
                             if frame not in dynamic.frame_index or features.history[symbol,frame]: continue
                             end=int(trade.ts//frame)*frame
+                            retry_at[symbol,frame]=time.monotonic()+30
                             features.warm(symbol,frame,candle_store.series(symbol,frame,end-256*frame,end),trade.ts)
                         warmed.add(symbol)
                     if dynamic.catalog:
@@ -91,7 +92,7 @@ def main():
                             retry_at[key]=time.monotonic()+30
                             end=int(trade.ts//frame)*frame
                             history=features.history[key]
-                            if len(history)>=256 and history[-1][0]==int(end//frame)-1: continue
+                            if len(history)>=26 and history[-1][0]==int(end//frame)-1: continue
                             rows=list(candle_store.series(symbol,frame,end-256*frame,end))
                             merged={int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows}
                             merged.update({bar[0]:bar for bar in history if (bar[0]+1)*frame<=end})
