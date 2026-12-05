@@ -11,12 +11,7 @@ def retire_overexposed(path):
         with w.db:
             w.db.execute("CREATE TABLE IF NOT EXISTS research_retired(id TEXT PRIMARY KEY, retired_ts REAL NOT NULL, reason TEXT NOT NULL)")
             rows=w.db.execute("SELECT account_id FROM research_positions WHERE exit_ts IS NULL GROUP BY account_id HAVING count(*)>=20").fetchall()
-            # Explicitly retire the six accounts shown at 20 open in the supplied dashboard.
-            prefixes=("70f8baa5e326","343d6da5cad9","8771b90baec2","0fe8f5c10d9b","de95b398260d","dd3a1dfe3ab0")
             ids={r[0] for r in rows}
-            for prefix in prefixes:
-                matches=w.db.execute("SELECT id FROM research_accounts WHERE id LIKE ?",(prefix+"%",)).fetchall()
-                if len(matches)==1: ids.add(matches[0][0])
             poor=w.db.execute("""SELECT account_id FROM research_positions WHERE exit_ts IS NOT NULL GROUP BY account_id HAVING count(*)>=100 AND sum(realized)<0 AND sum(CASE WHEN realized>0 THEN realized ELSE 0 END)<0.8*sum(CASE WHEN realized<0 THEN -realized ELSE 0 END)""").fetchall()
             poor_ids={r[0] for r in poor}
             ids.update(poor_ids)
@@ -25,11 +20,13 @@ def retire_overexposed(path):
             ids.update(excessive_ids)
             legacy_ids={r[0] for r in w.db.execute("SELECT id FROM research_accounts WHERE initial_balance<>1000")}
             ids.update(legacy_ids)
+            newly_retired=[]
             for id in ids:
-                w.db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",(id,time.time(),"legacy_sizing_model" if id in legacy_ids else "excessive_trade_frequency" if id in excessive_ids else "negative_forward_performance" if id in poor_ids else "legacy_20_open_positions"))
+                cur=w.db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",(id,time.time(),"legacy_sizing_model" if id in legacy_ids else "excessive_trade_frequency" if id in excessive_ids else "negative_forward_performance" if id in poor_ids else "legacy_20_open_positions"))
+                if cur.rowcount==1: newly_retired.append(id)
                 w.db.execute("DELETE FROM dynamic_pending WHERE account_id=?",(id,))
                 w.db.execute("DELETE FROM dynamic_active WHERE id=?",(id,))
-            return sorted(ids)
+            return sorted(newly_retired)
     finally:
         w.db.close()
 
