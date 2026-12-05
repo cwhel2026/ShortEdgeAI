@@ -40,13 +40,13 @@ class Features:
             if bar and bucket<bar[0]: continue
             if bar and bucket>bar[0]:
                 h=self.history[key]
-                if bucket!=bar[0]+1:
+                if bucket!=bar[0]+1 and (not h or h[-1][0]!=bucket-1):
                     h.clear()
                     self.zones.pop(key,None)
                     self.structure.pop(key,None)
                     for feature in list(self.values[symbol]):
                         if feature[1]==frame: self.values[symbol].pop(feature,None)
-                elif key not in self.partial and (not h or bar[0]>h[-1][0]):
+                elif bucket==bar[0]+1 and key not in self.partial and (not h or bar[0]==h[-1][0]+1):
                     h.append(bar)
                     self.calculate(symbol,frame,h)
                 self.partial.discard(key)
