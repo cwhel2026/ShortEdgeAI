@@ -6,6 +6,7 @@ import statistics
 class Features:
     def __init__(self):
         self.current={}
+        self.partial=set()
         self.zones={}
         self.structure={}
         self.history=defaultdict(lambda:deque(maxlen=64))
@@ -38,11 +39,14 @@ class Features:
                     self.structure.pop(key,None)
                     for feature in list(self.values[symbol]):
                         if feature[1]==frame: self.values[symbol].pop(feature,None)
-                else:
+                elif key not in self.partial and (not h or bar[0]>h[-1][0]):
                     h.append(bar)
                     self.calculate(symbol,frame,h)
+                self.partial.discard(key)
                 bar=None
             if bar is None:
+                if key not in self.current and trade.ts>bucket*frame:
+                    self.partial.add(key)
                 h=self.history[key]
                 if h and bucket!=h[-1][0]+1:
                     h.clear()
@@ -61,6 +65,8 @@ class Features:
     def calculate(self,symbol,frame,h):
         b=h[-1]
         v=self.values[symbol]
+        for feature in list(v):
+            if feature[1]==frame: v.pop(feature,None)
         v["_bar_end",frame]=(b[0]+1)*frame
         span=b[5]-b[6]
         v["body_range_ratio",frame]=abs(b[2]-b[1])/span if span else 0
