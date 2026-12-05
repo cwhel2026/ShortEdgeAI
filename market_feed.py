@@ -26,7 +26,7 @@ async def discover(venue):
             r.raise_for_status()
             return sorted(x["symbol"] for x in r.json()["symbols"] if x["contractType"]=="PERPETUAL" and x["quoteAsset"]=="USDT" and x["status"]=="TRADING")
         if venue=="MEXC":
-            r=await c.get("https://contract.mexc.com/api/v1/contract/detail")
+            r=await c.get("https://api.mexc.com/api/v1/contract/detail")
             r.raise_for_status()
             return sorted(x["symbol"] for x in r.json()["data"] if x["symbol"].endswith("_USDT") and x["state"]==0)
         raise ValueError("Unknown venue")
@@ -48,7 +48,7 @@ async def candles(client,venue,symbol,frame,end):
         r.raise_for_status()
         rows=[(x[0]/1000,*x[1:6]) for x in r.json()]
     elif venue=="MEXC":
-        r=await client.get("https://contract.mexc.com/api/v1/contract/kline/"+symbol,params={"interval":MEXC_FRAMES[frame],"start":int(end-256*frame),"end":int(end)})
+        r=await client.get("https://api.mexc.com/api/v1/contract/kline/"+symbol,params={"interval":MEXC_FRAMES[frame],"start":int(end-256*frame),"end":int(end)})
         r.raise_for_status()
         payload=r.json()
         if not payload.get("success"): raise ValueError("MEXC candle request failed")
@@ -67,7 +67,7 @@ async def probe(venue):
     universe=await discover(venue)
     if not universe: raise RuntimeError("Empty market universe")
     symbol="BTCUSDT" if venue=="BINANCE" else "BTC_USDT"
-    url="wss://fstream.binance.com/ws/btcusdt@aggTrade" if venue=="BINANCE" else "wss://contract.mexc.com/edge"
+    url="wss://fstream.binance.com/market/ws/btcusdt@aggTrade" if venue=="BINANCE" else "wss://contract.mexc.com/edge"
     async with connect(url,open_timeout=10) as ws:
         if venue=="MEXC":
             await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
@@ -91,7 +91,7 @@ async def shadow():
                 logging.info("SHADOW FEED | selected=%s markets=%d candles=%d",venue,markets,bars)
                 break
             except Exception as exc:
-                logging.warning("SHADOW FEED | unavailable=%s reason=%s",venue,type(exc).__name__)
+                logging.warning("SHADOW FEED | unavailable=%s reason=%s",venue,str(exc))
         else:
             logging.error("SHADOW FEED | no healthy provider")
         await asyncio.sleep(60)
@@ -105,7 +105,7 @@ return 1
 """
 
 async def collect_group(venue,group,bus):
-    url=("wss://fstream.binance.com/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
+    url=("wss://fstream.binance.com/market/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
     async with connect(url,open_timeout=15) as ws:
         if venue=="MEXC":
             for symbol in group:
@@ -142,7 +142,7 @@ async def warm_venue(venue,universe,path):
                         rows=await candles(client,venue,symbol,frame,end)
                         store.ingest(venue+":"+symbol.replace("_",""),frame,rows,end)
                     except Exception as exc:
-                        logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,type(exc).__name__)
+                        logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,str(exc))
                     await asyncio.sleep(.25)
     finally: store.close()
 
@@ -168,7 +168,7 @@ async def production():
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done: task.result()
                 except Exception as exc:
-                    logging.warning("FEED FAILED | venue=%s reason=%s",venue,type(exc).__name__)
+                    logging.warning("FEED FAILED | venue=%s reason=%s",venue,str(exc))
                 finally:
                     for task in tasks: task.cancel()
                     await asyncio.gather(*tasks,return_exceptions=True)
