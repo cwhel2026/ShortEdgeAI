@@ -3,6 +3,8 @@ import json
 import hashlib
 import operator
 import logging
+import time
+from collections import defaultdict
 log=logging.getLogger(__name__)
 from universal import UniversalLedger
 from factory import validate
@@ -25,6 +27,10 @@ class DynamicWorker:
         self.ledger=UniversalLedger(path)
         self.db=self.ledger.db
         self.notional=notional
+        self.catalog={}
+        self.frame_index=defaultdict(set)
+        self.last_bars={}
+        self.refresh_at=0
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS dynamic_active(id TEXT PRIMARY KEY, definition TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS dynamic_pending(id TEXT PRIMARY KEY, account_id TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL, ts REAL NOT NULL, UNIQUE(account_id,symbol));
@@ -33,12 +39,32 @@ class DynamicWorker:
         CREATE TABLE IF NOT EXISTS dynamic_signal_clock(account_id TEXT NOT NULL,symbol TEXT NOT NULL,bar_ts REAL NOT NULL,PRIMARY KEY(account_id,symbol));
         CREATE TABLE IF NOT EXISTS dynamic_marks(symbol TEXT PRIMARY KEY, ts REAL NOT NULL);
         """)
+        self.db.execute("CREATE INDEX IF NOT EXISTS dynamic_pending_symbol ON dynamic_pending(symbol)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
         self.db.commit()
+    def refresh_catalog(self):
+        now=time.monotonic()
+        if now<self.refresh_at: return
+        catalog={}
+        index=defaultdict(set)
+        for row in self.db.execute("SELECT * FROM dynamic_active").fetchall():
+            spec=json.loads(row["definition"])
+            frames={r["frame"] for rules in spec["entries"].values() for r in rules}
+            frames.update(r["frame"] for stages in spec.get("sequence",{}).values() for rules in stages for r in rules)
+            catalog[row["id"]]=(spec,tuple(sorted(frames)))
+            for frame in frames: index[frame].add(row["id"])
+        if catalog!=self.catalog:
+            self.last_bars.clear()
+            log.info("Strategy catalog refreshed | active=%d",len(catalog))
+        self.catalog=catalog
+        self.frame_index=index
+        self.refresh_at=now+5
     def activate(self,id,spec):
         validate(spec)
         self.ledger.account(id)
         with self.db:
             self.db.execute("INSERT INTO dynamic_active VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(spec)))
+        self.refresh_at=0
     def sequential_direction(self,account,symbol,ts,spec,features):
         if "sequence" not in spec:
             return direction(spec,features)
@@ -92,12 +118,17 @@ class DynamicWorker:
                 self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*spec["stop_pct"]),fill*(1+sign*spec["target_pct"]),ts+spec["hold_seconds"])
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
-        for row in self.db.execute("SELECT * FROM dynamic_active").fetchall():
-            account=row["id"]
-            if self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol=? AND exit_ts IS NULL",(account,symbol)).fetchone(): continue
-            spec=json.loads(row["definition"])
-            frames={r["frame"] for rules in spec["entries"].values() for r in rules}
-            frames.update(r["frame"] for stages in spec.get("sequence",{}).values() for rules in stages for r in rules)
+        self.refresh_catalog()
+        bars={frame:features.get(("_bar_end",frame)) for frame in self.frame_index}
+        previous=self.last_bars.get(symbol,{})
+        changed=[frame for frame,value in bars.items() if value is not None and value!=previous.get(frame)]
+        self.last_bars[symbol]=bars
+        candidates=set().union(*(self.frame_index[frame] for frame in changed))
+        if not candidates: return
+        occupied={p[0] for p in self.db.execute("SELECT account_id FROM research_positions WHERE symbol=? AND exit_ts IS NULL",(symbol,))}
+        for account in sorted(candidates):
+            if account in occupied: continue
+            spec,frames=self.catalog[account]
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)): continue
             event=max(times)
