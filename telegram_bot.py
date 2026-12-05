@@ -52,23 +52,36 @@ def main():
             d=response.json()
             if not d.get("ok"): raise RuntimeError("Telegram rejected request")
             return d["result"]
-        tg("deleteWebhook",{"drop_pending_updates":False})
+        # Polling deployments must not repeatedly delete another instance’s webhook.
+        info=tg("getWebhookInfo",{})
+        if info.get("url"):
+            raise RuntimeError("Webhook configured; remove it before starting polling")
         tg("setMyCommands",{"commands":[{"command":k[1:],"description":v.split(" ",1)[-1].title()} for k,v in HEADINGS.items()]+[{"command":"start","description":"Open control centre"}]})
         logging.info("Telegram polling started")
         seen={}
         collector=None
         failures=0
+        api_failures=0
+        api_down=False
         next_check=0
         def notify(message):
             tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
         def check_notifications():
-            nonlocal collector,failures
+            nonlocal collector,failures,api_failures,api_down
             try:
                 response=client.get(base+"/system/worker",headers=auth)
                 response.raise_for_status()
                 fresh=response.json()["status"]=="fresh"
             except Exception:
-                fresh=False
+                api_failures+=1
+                if api_failures>=3 and not api_down:
+                    notify("⚠️ Research API unreachable. Collector health is unknown. Check website deployment logs.")
+                    api_down=True
+                return
+            if api_down:
+                notify("🟢 Research API connectivity restored.")
+            api_down=False
+            api_failures=0
             failures=0 if fresh else failures+1
             if fresh and collector is False:
                 notify("🟢 Collector recovered. Market data processing is reporting again.")
