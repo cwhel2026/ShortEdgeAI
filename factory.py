@@ -5,7 +5,7 @@ import math
 import time
 from storage import connect
 
-FEATURES={"rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct","bull_sweep","bear_sweep","range_position","bear_breakout_pct","body_pct","upper_wick_ratio","lower_wick_ratio","atr_pct","bull_engulfing","bear_engulfing","inside_bar","funding_rate","book_imbalance"}
+FEATURES={"rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct","bos_bull","bos_bear","equal_highs","equal_lows","stochastic","zscore","bollinger_width","vwap_distance","obv_change","macd_pct","fib_retracement","bull_sweep","bear_sweep","range_position","bear_breakout_pct","body_pct","upper_wick_ratio","lower_wick_ratio","atr_pct","bull_engulfing","bear_engulfing","inside_bar","funding_rate","book_imbalance"}
 OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
