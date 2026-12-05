@@ -10,7 +10,7 @@ OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
 def validate_execution(config):
-    if not isinstance(config,dict) or set(config)-{"daily_max","cooldown","one_per_day","leverage","risk_pct","max_positions","market"}:
+    if not isinstance(config,dict) or set(config)-{"daily_max","cooldown","one_per_day","leverage","risk_pct","max_positions","market","pricing"}:
         raise ValueError("Invalid execution configuration")
     for key,low,high in (("daily_max",1,30),("cooldown",0,86400),("leverage",1,20),("max_positions",1,10)):
         if key in config and (type(config[key]) is not int or not low<=config[key]<=high):
@@ -21,6 +21,8 @@ def validate_execution(config):
         raise ValueError("Invalid risk percentage")
     if config.get("market","all") not in ("all","gainers10","gainers25","gainers50","losers25","volume50"):
         raise ValueError("Invalid market selection")
+    if config.get("pricing","signal") not in ("signal","bitunix"):
+        raise ValueError("Invalid pricing mode")
     return config
 
 def validate(spec):
