@@ -241,7 +241,7 @@ class DynamicWorker:
                     else:
                         stop_pct=target_pct=0
                 if 0<stop_pct<1 and 0<target_pct<1:
-                    self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000))
+                    self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
             self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
