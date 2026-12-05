@@ -17,6 +17,7 @@ def evaluate(rows,id,spec,start,end,progress=None):
         from dynamic import OPS
         started=time.monotonic()
         ticks=0
+        observed=0
         markets=set()
         clocks={}
         checks=Counter()
@@ -25,12 +26,13 @@ def evaluate(rows,id,spec,start,end,progress=None):
         try:
             for row in rows:
                 ts=row["ts"]
+                observed+=1
+                if progress and observed%5000==0: progress(ts,ticks,len(markets))
                 if ts>=end: break
                 trade=Trade(ts,row["price"],row["size"],row["aggressor"])
                 values=features.observe(row["symbol"],trade)
                 if ts>=start:
                     ticks+=1
-                    if progress and ticks%100000==0: progress(ts,ticks,len(markets))
                     markets.add(row["symbol"])
                     for side,rules in spec["entries"].items():
                         for i,rule in enumerate(rules):
@@ -47,7 +49,7 @@ def evaluate(rows,id,spec,start,end,progress=None):
                     if not getattr(worker,"_activated",False):
                         worker.activate(id,spec)
                         worker._activated=True
-                    worker.observe(row["symbol"],ts,trade.price,values)
+                    worker.observe(row["symbol"],ts,trade.price,values,trade.size)
             worker.flush_prices()
             positions=worker.db.execute("SELECT * FROM research_positions").fetchall()
             closed=[p for p in positions if p["exit_ts"] is not None]
@@ -75,15 +77,16 @@ def evaluate(rows,id,spec,start,end,progress=None):
         finally:
             worker.db.close()
 
-def candle_screen(store,spec,start,end,max_symbols=30):
+def candle_screen(store,spec,start,end,max_symbols=None):
     """Preliminary single-timeframe OHLCV test, never an admission decision."""
     from collections import deque
     from dynamic import direction
     frames={r["frame"] for rules in spec["entries"].values() for r in rules}
-    if len(frames)!=1 or "sequence" in spec or spec.get("management") or any(r["feature"] in {"cvd_imbalance","funding_rate","book_imbalance","bull_flow_divergence","bear_flow_divergence"} for rules in spec["entries"].values() for r in rules):
+    if len(frames)!=1 or "sequence" in spec or spec.get("management") or spec.get("execution") or spec.get("risk") or any(r["feature"] in {"cvd_imbalance","funding_rate","book_imbalance","bull_flow_divergence","bear_flow_divergence"} for rules in spec["entries"].values() for r in rules):
         return {"status":"requires_tick_replay"}
     frame=next(iter(frames))
-    symbols=store.db.execute("SELECT symbol FROM historical_candles WHERE frame=? AND ts>=? AND ts<? GROUP BY symbol HAVING count(*)>=64 ORDER BY symbol LIMIT ?",(frame,start,end,max_symbols)).fetchall()
+    symbols=store.db.execute("SELECT symbol FROM historical_candles WHERE frame=? AND ts>=? AND ts<? GROUP BY symbol HAVING count(*)>=64 ORDER BY symbol",(frame,start,end)).fetchall()
+    if max_symbols is not None: symbols=symbols[:max_symbols]
     pnls=[]
     unresolved=0
     tested=0
@@ -95,7 +98,7 @@ def candle_screen(store,spec,start,end,max_symbols=30):
         position=None
         previous=None
         tested+=1
-        for b in store.series(symbol,frame,start,end):
+        for b in store.series(symbol,frame,start-64*frame,end):
             ts=b["ts"]
             if previous is not None and ts!=previous+frame:
                 if position:
@@ -128,7 +131,7 @@ def candle_screen(store,spec,start,end,max_symbols=30):
                     position=None
             history.append([int(ts//frame),b["open"],b["close"],b["volume"],0.,b["high"],b["low"]])
             features.calculate(symbol,frame,history)
-            if position is None and len(history)>=26:
+            if ts+frame>=start and position is None and len(history)>=26:
                 pending=direction(spec,features.values[symbol])
         if position: unresolved+=1
     return {"unresolved_positions":unresolved,"status":"preliminary" if tested else "insufficient_candles","symbols":tested,"closed":len(pnls),"net_pnl_before_funding":sum(pnls),"expectancy_usd":sum(pnls)/len(pnls) if pnls else None,"funding_modelled":False,"independent_symbol_positions":True}
@@ -153,91 +156,110 @@ def run_screens(path,max_candidates=5):
         store.close()
         f.db.close()
 
-def run(path,trade_path=None,max_candidates=5):
+def enqueue_research(path,trade_path=None):
+    """Freeze prospective holdouts after candidate registration; never recycle final data."""
+    from jobs import Jobs,style
+    from lifecycle import VERSION
     f=Factory(path)
-    recorder=Recorder(trade_path or path)
-    live=DynamicWorker(path)
+    jobs=Jobs(path)
     try:
-        bounds=recorder.db.execute("SELECT min(ts),max(ts) FROM trades").fetchone()
-        if bounds[0] is None or bounds[1] is None: return {"status":"insufficient_data"}
-        end=bounds[1]
-        start=max(bounds[0],end-7*86400)
-        def replay():
-            return recorder.db.execute("SELECT * FROM trades WHERE ts>=? AND ts<? ORDER BY ts,symbol,trade_id",(start,end))
-        if end-start<86400: return {"status":"insufficient_history"}
-        split=start+(end-start)*.7
-        candidates=f.db.execute("""SELECT * FROM strategy_registry s WHERE NOT EXISTS
-          (SELECT 1 FROM strategy_evidence e WHERE e.strategy_id=s.id AND e.phase='holdout')
-          ORDER BY created_ts,id LIMIT ?""",(max_candidates,)).fetchall()
-        f.db.execute("CREATE TABLE IF NOT EXISTS backtest_progress(strategy_id TEXT PRIMARY KEY,phase TEXT NOT NULL,progress REAL NOT NULL,ticks INTEGER NOT NULL,markets INTEGER NOT NULL,updated_ts REAL NOT NULL)")
-        f.db.commit()
-        import time
-        def report(id,phase,start,end,ts,ticks,markets):
-            with f.db:
-                f.db.execute("INSERT INTO backtest_progress VALUES(?,?,?,?,?,?) ON CONFLICT(strategy_id) DO UPDATE SET phase=excluded.phase,progress=excluded.progress,ticks=excluded.ticks,markets=excluded.markets,updated_ts=excluded.updated_ts",(id,phase,max(0.,min(1.,(ts-start)/(end-start))),ticks,markets,time.time()))
-        results=[]
-        import logging
-        log=logging.getLogger(__name__)
-        # Each replay owns its database connection and temporary execution ledger.
-        from concurrent.futures import ThreadPoolExecutor
-        def test_candidate(candidate):
-            id=candidate["id"]
-            spec=json.loads(candidate["definition"])
-            source=Recorder(trade_path or path)
-            try:
-                def rows():
-                    return source.db.execute("SELECT * FROM trades WHERE ts>=? AND ts<? ORDER BY ts,symbol,trade_id",(start,end))
-                progress_db=Factory(path)
-                try:
-                    def update(phase,lo,hi,ts,n,m):
-                        with progress_db.db:
-                            progress_db.db.execute("INSERT INTO backtest_progress VALUES(?,?,?,?,?,?) ON CONFLICT(strategy_id) DO UPDATE SET phase=excluded.phase,progress=excluded.progress,ticks=excluded.ticks,markets=excluded.markets,updated_ts=excluded.updated_ts",(id,phase,max(0.,min(1.,(ts-lo)/(hi-lo))),n,m,time.time()))
-                    update("train",start,split,start,0,0)
-                    train=evaluate(rows(),id,spec,start,split,lambda ts,n,m:update("train",start,split,ts,n,m))
-                    update("holdout",split,end,split,0,0)
-                    holdout=evaluate(rows(),id,spec,split,end,lambda ts,n,m:update("holdout",split,end,ts,n,m))
-                    return train,holdout
-                finally:
-                    progress_db.db.close()
-            finally:
-                source.close()
-        workers=max(1,min(4,int(os.environ.get("BACKTEST_WORKERS","2"))))
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for candidate in candidates:
-                report(candidate["id"],"queued",start,end,start,0,0)
-            futures=[pool.submit(test_candidate,candidate) for candidate in candidates]
-            evaluations=[]
-            for candidate,future in zip(candidates,futures):
-                try: evaluations.append(future.result())
-                except Exception:
-                    log.exception("Candidate replay failed: %s",candidate["id"][:12])
-                    report(candidate["id"],"error",start,end,start,0,0)
-                    evaluations.append(None)
-        for candidate,evaluation in zip(candidates,evaluations):
-            if evaluation is None: continue
-            train,holdout=evaluation
-            id=candidate["id"]
-            spec=json.loads(candidate["definition"])
-            f.evidence(id,"backtest",start,split,train)
-            reasons=[]
-            for label,m in (("train",train),("holdout",holdout)):
-                if m["closed"]<30: reasons.append(label+":insufficient_trades")
-                if m["expectancy_usd"] is None or m["expectancy_usd"]<=0: reasons.append(label+":nonpositive_expectancy")
-                if m["open"]: reasons.append(label+":unresolved_positions")
-                robustness=m["robustness"]
-                if robustness["active_days"]<2: reasons.append(label+":insufficient_active_days")
-                if robustness["symbols_traded"]<3: reasons.append(label+":insufficient_symbol_diversity")
-                share=robustness["largest_positive_symbol_share"]
-                if share is not None and share>.75: reasons.append(label+":concentrated_profit")
-            eligible=not reasons
-            holdout["admission_reasons"]=reasons
-            holdout["eligible_for_paper"]=eligible
-            f.evidence(id,"holdout",split,end,holdout)
-            if eligible: live.activate(id,spec)
-            report(id,"complete",split,end,end,holdout["diagnostics"]["ticks"],holdout["diagnostics"]["markets"])
-            results.append({"id":id,"eligible_for_paper":eligible,"train":train,"holdout":holdout})
-        return {"status":"complete","results":results}
+        for candidate in f.db.execute("SELECT * FROM strategy_registry ORDER BY created_ts,id"):
+            spec=json.loads(candidate['definition'])
+            # The hypothesis is frozen before the final window begins. 21-day
+            # exploration plus 21-day prospective holdout allows daily uncertainty.
+            boundary=candidate['created_ts']+spec['hold_seconds']
+            jobs.enqueue(VERSION+':'+candidate['id'],'replay',{
+                'strategy_id':candidate['id'],'spec':spec,'start':candidate['created_ts']-21*86400,
+                'split':boundary,'end':boundary+21*86400,'version':VERSION},style(spec))
     finally:
-        live.db.close()
-        recorder.close()
         f.db.close()
+        jobs.db.close()
+
+
+def run_candidate(path,trade_path,job):
+    from storage import trade_pages
+    from jobs import Jobs
+    from lifecycle import Lifecycle
+    from statistics_research import qualify
+    source=Recorder(trade_path)
+    jobs=Jobs(path)
+    f=Factory(path)
+    live=DynamicWorker(path)
+    life=Lifecycle(path)
+    payload=job['payload']
+    id=payload['strategy_id']
+    spec=payload['spec']
+    start,split,end=(payload[k] for k in ('start','split','end'))
+    try:
+        bounds=source.db.execute('SELECT min(ts),max(ts) FROM trades').fetchone()
+        if bounds[0] is None or bounds[0]>start or bounds[1]<end:
+            with jobs.db:
+                jobs.db.execute("UPDATE research_jobs SET status='queued',available=?,detail=?,owner=NULL WHERE id=? AND owner=?",(__import__('time').time()+3600,'Awaiting 21-day prospective holdout and exploratory history',job['id'],job['owner']))
+                # Data unavailability is not a failed hypothesis or a failed attempt.
+                jobs.db.execute('UPDATE research_jobs SET attempts=attempts-1 WHERE id=?',(job['id'],))
+            return {'status':'insufficient_data'}
+        life.set(id,'backtesting','Frozen exploratory and prospective windows')
+        warmup=64*max(r['frame'] for rules in spec['entries'].values() for r in rules)
+        def replay(lo,hi,definition=spec,phase='backtest'):
+            def progress(ts,n,m):
+                jobs.heartbeat(job,max(0,min(1,(ts-start)/(end-start))),phase+': '+str(n)+' ticks')
+            jobs.heartbeat(job,detail=phase)
+            return evaluate(trade_pages(source.db,lo-warmup,hi),id,definition,lo,hi,progress)
+        train_end=split-spec['hold_seconds']
+        train=replay(start,train_end)
+        folds=[]
+        width=(train_end-start)/3
+        for i in range(3):
+            folds.append(replay(start+i*width,start+(i+1)*width,phase='rolling_exploration'))
+        # Final results are excluded from machine research memory; no adaptive retries.
+        life.set(id,'validation','Prospective final test, definition frozen before window')
+        holdout=replay(split,end,phase='final_holdout')
+        trials=f.db.execute('SELECT count(*) FROM strategy_registry').fetchone()[0]
+        reasons=qualify(train,holdout,folds,trials)
+        stressed=json.loads(json.dumps(spec))
+        execution=stressed.setdefault('execution',{})
+        execution['fee_bps']=min(100,execution.get('fee_bps',6)*2)
+        execution['slippage_bps']=min(100,execution.get('slippage_bps',5)*2)
+        stress=replay(start,train_end,stressed,'cost_stress')
+        if (stress['expectancy_usd'] or 0)<=0: reasons.append('execution_cost_stress_failed')
+        train['rolling_windows']=folds
+        train['cost_stress']=stress
+        holdout.update(admission_reasons=reasons,eligible_for_paper=not reasons,methodology=payload['version'],prospective=True)
+        jobs.heartbeat(job,1,'Committing results')
+        f.evidence(id,'backtest',start,train_end,train)
+        f.evidence(id,'holdout',split,end,holdout)
+        if not reasons:
+            live.activate(id,spec)
+            life.set(id,'forward_testing','Qualified prospective validation')
+        else:
+            life.set(id,'rejected',','.join(reasons))
+        result={'id':id,'eligible_for_paper':not reasons,'reasons':reasons}
+        jobs.finish(job,result)
+        return result
+    except Exception as exc:
+        jobs.finish(job,{'error_type':type(exc).__name__},error=True)
+        return {'status':'failed','error_type':type(exc).__name__}
+    finally:
+        for db in (source.db,jobs.db,f.db,live.db,life.db): db.close()
+
+
+def run(path,trade_path=None,max_candidates=5):
+    from jobs import Jobs
+    from concurrent.futures import ProcessPoolExecutor,ThreadPoolExecutor
+    import multiprocessing
+    enqueue_research(path,trade_path)
+    jobs=Jobs(path)
+    workers=max(1,min(4,int(os.environ.get('BACKTEST_WORKERS','2'))))
+    try:
+        claimed=[]
+        for _ in range(min(max_candidates,workers)):
+            job=jobs.claim('replay')
+            if job: claimed.append(job)
+        backend=os.environ.get('BACKTEST_EXECUTOR','process')
+        executor=ProcessPoolExecutor if backend=='process' else ThreadPoolExecutor
+        kwargs={'mp_context':multiprocessing.get_context('spawn')} if backend=='process' else {}
+        with executor(max_workers=workers,**kwargs) as pool:
+            futures=[pool.submit(run_candidate,path,trade_path or path,job) for job in claimed]
+            results=[future.result() for future in futures]
+        return {'status':'complete','results':results}
+    finally: jobs.db.close()

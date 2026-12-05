@@ -7,14 +7,36 @@ from architect import generate
 def main():
     logging.basicConfig(level=logging.INFO)
     path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
-    if not os.environ.get("OPENAI_API_KEY") or not os.environ.get("STRATEGY_MODEL"):
-        raise RuntimeError("AI configuration required")
+    from jobs import Jobs
+    import datetime
+    queue=Jobs(path)
+    from operations import initialize,heartbeat,capture_equity
+    initialize(path)
     while True:
         try:
+            heartbeat(path,'scheduler',{'paper_only':True})
+            capture_equity(path)
             from feedback import snapshot
             snapshot(path)
-            result=generate(path)
-            logging.info("Daily generation result: %s",result)
+            day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+            queue.enqueue('daily:'+day,'generate',{'batch':day})
+            job=queue.claim('generate')
+            if job:
+                try:
+                    result=generate(path,job['payload']['batch'])
+                    queue.finish(job,result)
+                except Exception as exc:
+                    queue.finish(job,{'error_type':type(exc).__name__},error=True)
+            from dynamic import DynamicWorker
+            from lifecycle import Lifecycle
+            live=DynamicWorker(path)
+            life=Lifecycle(path)
+            try:
+                life.revalidate_versions()
+                life.review()
+            finally:
+                live.db.close()
+                life.db.close()
         except Exception:
             logging.error("Daily generation failed; inspect architect run status")
         try:

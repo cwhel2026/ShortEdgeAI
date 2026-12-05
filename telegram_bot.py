@@ -5,6 +5,7 @@ import logging
 import httpx
 
 COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate"}
+COMMANDS.update({'/scalps':'/research/leaderboard','/backtests':'/research/jobs','/progress':'/research/jobs','/costs':'/system/costs','/opportunities':'/research/radar','/failed':'/research/leaderboard','/forward':'/research/leaderboard','/operations':'/system/overview'})
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
 MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour quantitative research command centre.\n\n🧪 Paper research only · Live trading disabled\n\nChoose a section below."
@@ -14,7 +15,23 @@ KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyb
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
 HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
 
+HEADINGS.update({'/scalps':'SCALP RESEARCH','/backtests':'BACKTEST QUEUE','/progress':'RESEARCH PROGRESS','/costs':'AI EXPENDITURE','/opportunities':'MARKET OPPORTUNITIES','/failed':'REJECTED RESEARCH','/forward':'FORWARD TESTING','/operations':'SYSTEM OPERATIONS'})
+
+
 def format_result(cmd,d):
+    if cmd in ('/backtests','/progress'):
+        return '\n'.join(f"{x['style']} · {x['status']} · {x['progress']:.0%} · {(x['detail'] or '')[:120]}" for x in d['jobs'][:12]) or 'No research jobs.'
+    if cmd=='/costs':
+        return f"Daily cap: £{d['daily_cap_gbp']} (planning GBP/USD {d['planning_gbp_usd']})\n"+'\n'.join(f"{x['month']}: ${x['charged_or_reserved_usd']:.4f} charged or reserved" for x in d['months'][:3])
+    if cmd=='/opportunities':
+        return '\n'.join(f"{x['symbol']} · {x['score']} · {', '.join(x['scanners'])}" for x in d['markets'] if not x['stale'])[:3000] or 'No fresh opportunities.'
+    if cmd=='/operations': return '\n'.join(f'{k}: {v}' for k,v in d['counts'].items())
+    if cmd in ('/scalps','/failed','/forward'):
+        rows=d['strategies']
+        if cmd=='/scalps':rows=[x for x in rows if x['style']=='scalp']
+        elif cmd=='/failed':rows=[x for x in rows if x['evidence'].get('holdout') and not x['evidence']['holdout'].get('eligible_for_paper')]
+        else:rows=[x for x in rows if x['account']]
+        return format_result('/leaderboard',{'strategies':rows})
     if cmd=="/status": return f"Collector: {d['status']}\nEvents: {d['events_processed']}\nLive trading: disabled"
     if cmd=="/generate": return f"Queued up to {d['max_candidates']} candidates. Check /batches."
     if cmd=="/data": return f"Candle series: {len(d['candles'])}\nCandles: {sum(x['bars'] for x in d['candles'])}\nTrade markets: {len(d['trades'])}"

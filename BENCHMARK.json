@@ -1,0 +1,55 @@
+{
+  "synthetic": true,
+  "candidates": 2,
+  "ticks_per_candidate": 6000,
+  "results": {
+    "serial": {
+      "wall_seconds": 0.951,
+      "ticks_per_second": 12202.5,
+      "workers": [
+        {
+          "ticks": 5800,
+          "seconds": 0.51,
+          "peak_rss_kib": 17280
+        },
+        {
+          "ticks": 5800,
+          "seconds": 0.44,
+          "peak_rss_kib": 17280
+        }
+      ]
+    },
+    "threads": {
+      "wall_seconds": 1.191,
+      "ticks_per_second": 9741.2,
+      "workers": [
+        {
+          "ticks": 5800,
+          "seconds": 1.18,
+          "peak_rss_kib": 18432
+        },
+        {
+          "ticks": 5800,
+          "seconds": 1.18,
+          "peak_rss_kib": 18432
+        }
+      ]
+    },
+    "processes": {
+      "wall_seconds": 0.46,
+      "ticks_per_second": 25236.4,
+      "workers": [
+        {
+          "ticks": 5800,
+          "seconds": 0.45,
+          "peak_rss_kib": 15344
+        },
+        {
+          "ticks": 5800,
+          "seconds": 0.45,
+          "peak_rss_kib": 15344
+        }
+      ]
+    }
+  }
+}
