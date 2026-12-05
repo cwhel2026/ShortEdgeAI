@@ -5,6 +5,17 @@ import datetime
 import httpx
 from factory import Factory
 
+def rule_signature(spec):
+    return {(side,stage,r["feature"],r["frame"],r["op"],round(float(r["value"]),2)) for side,groups in spec["entries"].items() for stage,rules in enumerate([groups]+spec.get("sequence",{}).get(side,[])) for r in rules}
+
+def near_duplicate(a,b):
+    if a["direction"]!=b["direction"]: return False
+    if a.get("management")!=b.get("management") or a.get("sequence_timeout")!=b.get("sequence_timeout"): return False
+    for key in ("stop_pct","target_pct","hold_seconds"):
+        if abs(a[key]-b[key])>max(abs(a[key]),abs(b[key]))*.05: return False
+    x,y=rule_signature(a),rule_signature(b)
+    return bool(x and y and len(x&y)/len(x|y)>=.9)
+
 def generate(path,day=None):
     day=day or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     f=Factory(path)
@@ -38,6 +49,7 @@ def generate(path,day=None):
             from factory import canonical
             import hashlib
             accepted=[]
+            existing=[json.loads(r[0]) for r in f.db.execute("SELECT definition FROM strategy_registry")]
             allocation={"new":0,"failed_mutations":0,"qualified_mutations":0}
             limits={"failed_mutations":6 if failed else 0,"qualified_mutations":6 if successful else 0}
             limits["new"]=20-sum(limits.values())
@@ -57,7 +69,10 @@ def generate(path,day=None):
                     fingerprint=hashlib.sha256(canonical(c["spec"]).encode()).hexdigest()
                     if f.db.execute("SELECT 1 FROM strategy_registry WHERE id=?",(fingerprint,)).fetchone():
                         raise ValueError("Duplicate strategy")
+                    if any(near_duplicate(c["spec"],old) for old in existing):
+                        raise ValueError("Near duplicate strategy")
                     accepted.append(f.register(c["spec"],c["hypothesis"],parent))
+                    existing.append(c["spec"])
                     allocation[category]+=1
                 except (ValueError,KeyError,TypeError,AttributeError) as exc:
                     rejected+=1
