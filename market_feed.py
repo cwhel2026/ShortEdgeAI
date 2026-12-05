@@ -1,0 +1,181 @@
+"""Public futures feed adapters. Venue-qualified keys prevent cross-venue fills."""
+import math
+import httpx
+
+def trade(venue,symbol,identifier,ts,price,size,side):
+    ts,price,size=map(float,(ts,price,size))
+    if not all(math.isfinite(x) and x>0 for x in (ts,price,size)) or side not in ("buy","sell"):
+        raise ValueError("Invalid trade")
+    return dict(symbol=venue+":"+symbol.replace("_",""),id=str(identifier),ts=ts,price=price,size=size,aggressor=side)
+
+def binance_trade(message):
+    x=message.get("data",message)
+    if x.get("e")!="aggTrade": return None
+    return trade("BINANCE",x["s"],x["a"],x["T"]/1000,x["p"],x["q"],"sell" if x["m"] else "buy")
+
+def mexc_trades(message):
+    if message.get("channel")!="push.deal": return []
+    rows=message["data"]
+    if isinstance(rows,dict): rows=[rows]
+    return [trade("MEXC",message["symbol"],x.get("id",str(x["t"])+":"+str(x["p"])+":"+str(x["v"])),x["t"]/1000,x["p"],x["v"],{1:"buy",2:"sell"}[x["T"]]) for x in rows]
+
+async def discover(venue):
+    async with httpx.AsyncClient(timeout=15) as c:
+        if venue=="BINANCE":
+            r=await c.get("https://fapi.binance.com/fapi/v1/exchangeInfo")
+            r.raise_for_status()
+            return sorted(x["symbol"] for x in r.json()["symbols"] if x["contractType"]=="PERPETUAL" and x["quoteAsset"]=="USDT" and x["status"]=="TRADING")
+        if venue=="MEXC":
+            r=await c.get("https://contract.mexc.com/api/v1/contract/detail")
+            r.raise_for_status()
+            return sorted(x["symbol"] for x in r.json()["data"] if x["symbol"].endswith("_USDT") and x["state"]==0)
+        raise ValueError("Unknown venue")
+
+FRAMES={60:"1m",300:"5m",900:"15m",3600:"1h",14400:"4h",86400:"1d"}
+MEXC_FRAMES={60:"Min1",300:"Min5",900:"Min15",3600:"Min60",14400:"Hour4",86400:"Day1"}
+
+def valid_candles(rows,frame,end):
+    result={}
+    for row in rows:
+        t,o,h,l,c,v=map(float,row)
+        if all(math.isfinite(x) for x in (t,o,h,l,c,v)) and t>=0 and t%frame==0 and t+frame<=end and 0<l<=min(o,c)<=max(o,c)<=h and v>=0:
+            result[t]=(t,o,h,l,c,v)
+    return [result[t] for t in sorted(result)]
+
+async def candles(client,venue,symbol,frame,end):
+    if venue=="BINANCE":
+        r=await client.get("https://fapi.binance.com/fapi/v1/klines",params={"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000)-1,"limit":256})
+        r.raise_for_status()
+        rows=[(x[0]/1000,*x[1:6]) for x in r.json()]
+    elif venue=="MEXC":
+        r=await client.get("https://contract.mexc.com/api/v1/contract/kline/"+symbol,params={"interval":MEXC_FRAMES[frame],"start":int(end-256*frame),"end":int(end)})
+        r.raise_for_status()
+        payload=r.json()
+        if not payload.get("success"): raise ValueError("MEXC candle request failed")
+        x=payload["data"]
+        rows=zip(*(x[k] for k in ("time","open","high","low","close","vol")))
+    else: raise ValueError("Unknown venue")
+    return valid_candles(rows,frame,end)
+
+import asyncio
+import json
+import logging
+import time
+from websockets.asyncio.client import connect
+
+async def probe(venue):
+    universe=await discover(venue)
+    if not universe: raise RuntimeError("Empty market universe")
+    symbol="BTCUSDT" if venue=="BINANCE" else "BTC_USDT"
+    url="wss://fstream.binance.com/ws/btcusdt@aggTrade" if venue=="BINANCE" else "wss://contract.mexc.com/edge"
+    async with connect(url,open_timeout=10) as ws:
+        if venue=="MEXC":
+            await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
+        async with asyncio.timeout(25):
+            while True:
+                msg=json.loads(await ws.recv())
+                trades=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
+                if any(t and abs(time.time()-t["ts"])<30 for t in trades): break
+    async with httpx.AsyncClient(timeout=15) as client:
+        end=int(time.time()//60)*60
+        bars=await candles(client,venue,symbol,60,end)
+        if len(bars)<26 or bars[-1][0]!=end-60 or any(b[0]-a[0]!=60 for a,b in zip(bars,bars[1:])):
+            raise RuntimeError("Insufficient contiguous candle coverage")
+    return len(universe),len(bars)
+
+async def shadow():
+    while True:
+        for venue in ("BINANCE","MEXC"):
+            try:
+                markets,bars=await probe(venue)
+                logging.info("SHADOW FEED | selected=%s markets=%d candles=%d",venue,markets,bars)
+                break
+            except Exception as exc:
+                logging.warning("SHADOW FEED | unavailable=%s reason=%s",venue,type(exc).__name__)
+        else:
+            logging.error("SHADOW FEED | no healthy provider")
+        await asyncio.sleep(60)
+
+BINANCE_PUBLISH = """
+local old=redis.call('GET',KEYS[1])
+if old and tonumber(old)>=tonumber(ARGV[1]) then return 0 end
+redis.call('XADD',KEYS[2],'*',unpack(ARGV,2))
+redis.call('SET',KEYS[1],ARGV[1])
+return 1
+"""
+
+async def collect_group(venue,group,bus):
+    url=("wss://fstream.binance.com/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
+    async with connect(url,open_timeout=15) as ws:
+        if venue=="MEXC":
+            for symbol in group:
+                await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
+                await asyncio.sleep(.05)
+        last=time.monotonic()
+        ping=last
+        while True:
+            if time.monotonic()-last>60: raise RuntimeError("Trade feed stalled")
+            if venue=="MEXC" and time.monotonic()-ping>15:
+                await ws.send(json.dumps({"method":"ping"}))
+                ping=time.monotonic()
+            try: raw=await asyncio.wait_for(ws.recv(),5)
+            except TimeoutError: continue
+            msg=json.loads(raw)
+            rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
+            for row in rows:
+                if row and abs(time.time()-row["ts"])<30:
+                    if venue=="BINANCE":
+                        await bus.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],"shortedge:trades",row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
+                    else:
+                        await bus.xadd("shortedge:trades",row)
+                    last=time.monotonic()
+
+async def warm_venue(venue,universe,path):
+    from candles import Candles
+    store=Candles(path)
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            for frame in FRAMES:
+                for symbol in universe:
+                    try:
+                        end=int(time.time()//frame)*frame
+                        rows=await candles(client,venue,symbol,frame,end)
+                        store.ingest(venue+":"+symbol.replace("_",""),frame,rows,end)
+                    except Exception as exc:
+                        logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,type(exc).__name__)
+                    await asyncio.sleep(.25)
+    finally: store.close()
+
+async def warm_loop(venue,universe,path):
+    while True:
+        await warm_venue(venue,universe,path)
+        await asyncio.sleep(60)
+
+async def production():
+    import os
+    from redis.asyncio import Redis
+    bus=Redis.from_url(os.environ["REDIS_URL"])
+    try:
+        while True:
+            for venue in ("BINANCE","MEXC"):
+                tasks=[]
+                try:
+                    await probe(venue)
+                    universe=await discover(venue)
+                    logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
+                    tasks=[asyncio.create_task(collect_group(venue,universe[i:i+50],bus)) for i in range(0,len(universe),50)]
+                    tasks.append(asyncio.create_task(warm_loop(venue,universe,os.environ["DATABASE_URL"])))
+                    done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+                    for task in done: task.result()
+                except Exception as exc:
+                    logging.warning("FEED FAILED | venue=%s reason=%s",venue,type(exc).__name__)
+                finally:
+                    for task in tasks: task.cancel()
+                    await asyncio.gather(*tasks,return_exceptions=True)
+            await asyncio.sleep(10)
+    finally: await bus.aclose()
+
+if __name__=="__main__":
+    logging.basicConfig(level=logging.INFO)
+    import os
+    asyncio.run(production() if os.getenv("NEW_FEED_ENABLED")=="true" else shadow())
