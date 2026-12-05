@@ -128,6 +128,24 @@ class Features:
             lows=[x[6] for x in prior]
             v["bos_bull",frame]=int(b[2]>max(highs))
             v["bos_bear",frame]=int(b[2]<min(lows))
+            for side in ("bull","bear"):
+                name=side+"_ob"
+                v[name+"_mitigation",frame]=0
+                zone=zones.get(name)
+                if zone:
+                    low,high,created=zone
+                    if b[0]-created>64 or (b[2]<low if side=="bull" else b[2]>high):
+                        zones.pop(name,None)
+                    elif b[0]>created and b[6]<=high and b[5]>=low:
+                        v[name+"_mitigation",frame]=1
+                        zones.pop(name,None)
+                if v["bos_"+side,frame] and abs(b[2]-b[1])/b[1]*100>=v["atr_pct",frame]:
+                    opposite=next((x for x in reversed(prior[-8:]) if (x[2]<x[1] if side=="bull" else x[2]>x[1])),None)
+                    if opposite:
+                        zones[name]=(opposite[6],opposite[5],b[0])
+                v[name+"_active",frame]=int(name in zones)
+            for name in ("swing_high_distance","swing_low_distance","swing_trend"):
+                v.pop((name,frame),None)
             peaks=[highs[i] for i in range(1,len(highs)-1) if highs[i]>highs[i-1] and highs[i]>=highs[i+1]]
             troughs=[lows[i] for i in range(1,len(lows)-1) if lows[i]<lows[i-1] and lows[i]<=lows[i+1]]
             if peaks and troughs:
