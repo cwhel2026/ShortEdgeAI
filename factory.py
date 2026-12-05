@@ -10,7 +10,7 @@ OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
 def validate(spec):
-    if set(spec)!={"direction","entries","stop_pct","target_pct","hold_seconds"}:
+    if set(spec) not in ({"direction","entries","stop_pct","target_pct","hold_seconds"},{"direction","entries","stop_pct","target_pct","hold_seconds","sequence","sequence_timeout"}):
         raise ValueError("Unexpected strategy fields")
     direction=spec["direction"]
     if direction not in ("long","short","both"):
@@ -18,7 +18,15 @@ def validate(spec):
     expected={"long","short"} if direction=="both" else {direction}
     if set(spec["entries"])!=expected:
         raise ValueError("Entry rules must match direction")
-    for rules in spec["entries"].values():
+    groups=list(spec["entries"].values())
+    if "sequence" in spec:
+        if set(spec["sequence"])!=expected or type(spec["sequence_timeout"]) is not int or not 5<=spec["sequence_timeout"]<=86400:
+            raise ValueError("Invalid sequence")
+        for stages in spec["sequence"].values():
+            if not isinstance(stages,list) or not 1<=len(stages)<=8:
+                raise ValueError("Invalid stages")
+            groups.extend(stages)
+    for rules in groups:
         if not isinstance(rules,list) or not 1<=len(rules)<=20:
             raise ValueError("Invalid rule count")
         for rule in rules:
@@ -40,6 +48,10 @@ def canonical(spec):
         for rule in rules:
             rule["value"]=float(rule["value"])
         normalized["entries"][side]=sorted(rules,key=lambda r:json.dumps(r,sort_keys=True))
+    for stages in normalized.get("sequence",{}).values():
+        for rules in stages:
+            for rule in rules: rule["value"]=float(rule["value"])
+            rules.sort(key=lambda r:json.dumps(r,sort_keys=True))
     for key in ("stop_pct","target_pct"):
         normalized[key]=float(normalized[key])
     return json.dumps(normalized,sort_keys=True,separators=(",",":"))
