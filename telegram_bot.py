@@ -91,10 +91,13 @@ def main():
             if fresh: collector=True
             response=client.get(base+"/research/trade-alerts",headers=auth)
             response.raise_for_status()
-            for p in response.json()["alerts"]:
+            alerts=response.json()["alerts"]
+            logging.info("Trade notification check | candidates=%d",len(alerts))
+            for p in alerts:
                 notify("PAPER TRADE OPENED | "+p["symbol"]+" "+p["side"].upper()+"\n"+p["hypothesis"][:180]+f"\nEntry: {p['entry']:.8g}\nStop: {p['stop']:.8g}\nTarget: {p['target']:.8g}\nPrior closed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Not enough evidence'}\nSimulated trade only; funding not modelled.")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+"/ack",headers=auth)
                 ack.raise_for_status()
+                logging.info("Trade notification delivered | id=%s",p["id"])
             response=client.get(base+"/research/batches",headers=auth)
             response.raise_for_status()
             runs=response.json()["runs"]
@@ -111,7 +114,7 @@ def main():
                 if time.monotonic()>=next_check:
                     next_check=time.monotonic()+60
                     try: check_notifications()
-                    except Exception: logging.warning("Notification check failed")
+                    except Exception as exc: logging.warning("Notification check failed | type=%s",type(exc).__name__)
                 updates=tg("getUpdates",{"offset":offset,"timeout":25,"allowed_updates":["message"]})
                 for u in updates:
                     offset=u["update_id"]+1
