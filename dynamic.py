@@ -96,9 +96,11 @@ class DynamicWorker:
     def flush_prices(self):
         if not self.dirty_prices: return
         with self.db:
-            for symbol,(ts,price) in self.dirty_prices.items():
-                self.db.execute("INSERT INTO research_prices VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=research_prices.ts",(symbol,ts,price))
-                self.db.execute("INSERT INTO dynamic_marks VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts WHERE excluded.ts>=dynamic_marks.ts",(symbol,ts))
+            rows=list(self.dirty_prices.items())
+            for start in range(0,len(rows),250):
+                chunk=rows[start:start+250]
+                self.db.execute("INSERT INTO research_prices VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=research_prices.ts",tuple(v for symbol,(ts,price) in chunk for v in (symbol,ts,price)))
+                self.db.execute("INSERT INTO dynamic_marks VALUES "+",".join(["(?,?)"]*len(chunk))+" ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts WHERE excluded.ts>=dynamic_marks.ts",tuple(v for symbol,(ts,price) in chunk for v in (symbol,ts)))
         self.dirty_prices.clear()
         self.flush_at=time.monotonic()
     def positions(self,symbol):
