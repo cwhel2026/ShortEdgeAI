@@ -119,6 +119,27 @@ async def collect_group(venue,group,bus):
                     await bus.xadd("shortedge:trades",row)
                     last=time.monotonic()
 
+async def warm_venue(venue,universe,path):
+    from candles import Candles
+    store=Candles(path)
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            for frame in FRAMES:
+                for symbol in universe:
+                    try:
+                        end=int(time.time()//frame)*frame
+                        rows=await candles(client,venue,symbol,frame,end)
+                        store.ingest(venue+":"+symbol.replace("_",""),frame,rows,end)
+                    except Exception as exc:
+                        logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,type(exc).__name__)
+                    await asyncio.sleep(.25)
+    finally: store.close()
+
+async def warm_loop(venue,universe,path):
+    while True:
+        await warm_venue(venue,universe,path)
+        await asyncio.sleep(60)
+
 async def production():
     import os
     from redis.asyncio import Redis
@@ -132,6 +153,7 @@ async def production():
                     universe=await discover(venue)
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
                     tasks=[asyncio.create_task(collect_group(venue,universe[i:i+50],bus)) for i in range(0,len(universe),50)]
+                    tasks.append(asyncio.create_task(warm_loop(venue,universe,os.environ["DATABASE_URL"])))
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done: task.result()
                 except Exception as exc:
