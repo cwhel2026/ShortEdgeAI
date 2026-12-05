@@ -72,7 +72,7 @@ def worker_status():
         exists = account.db.execute("SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='worker_health'" if hasattr(account.db,"conn") else "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_health'").fetchone()
         row = account.db.execute("SELECT last_processed,events FROM worker_health WHERE id=1").fetchone() if exists else None
         age = time.time()-row[0] if row else None
-        return {"status":"fresh" if age is not None and 0<=age<=30 else "stale_or_missing",
+        return {"status":"fresh" if age is not None and 0<=age<=30 else "missing" if age is None else "stale",
                 "last_processed":row[0] if row else None,
                 "events_processed":row[1] if row else 0,
                 "age_seconds":age,"execution_enabled":False}
