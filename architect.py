@@ -13,7 +13,9 @@ def generate(path,day=None):
         f.db.commit()
         with f.db:
             cur=f.db.execute("INSERT INTO architect_runs VALUES(?, 'started', NULL) ON CONFLICT DO NOTHING",(day,))
-        if cur.rowcount!=1: return {"status":"already_attempted"}
+        if cur.rowcount!=1:
+            row=f.db.execute("SELECT status,detail FROM architect_runs WHERE day=?",(day,)).fetchone()
+            return {"status":"already_attempted","run_status":row[0],"detail":row[1]}
         try:
             memory=f.research_memory()
             prompt={"task":"Propose up to 20 distinct testable crypto paper strategy hypotheses, including original ideas and evidence-based improvements. Optional sequence maps each side to an ordered array of rule arrays (1 to 8 stages), with sequence_timeout in seconds; entries are final confirmation. Never claim untested profitability. Return JSON object with candidates array. Each candidate has spec, hypothesis, parent_id (null or existing id).",
@@ -40,9 +42,12 @@ def generate(path,day=None):
             with f.db:
                 f.db.execute("UPDATE architect_runs SET status='complete',detail=? WHERE day=?",(json.dumps(result),day))
             return result
-        except Exception:
+        except Exception as exc:
+            detail={"error_type":type(exc).__name__}
+            if isinstance(exc,httpx.HTTPStatusError):
+                detail["http_status"]=exc.response.status_code
             with f.db:
-                f.db.execute("UPDATE architect_runs SET status='failed' WHERE day=?",(day,))
+                f.db.execute("UPDATE architect_runs SET status='failed',detail=? WHERE day=?",(json.dumps(detail),day))
             raise
     finally:
         f.db.close()
