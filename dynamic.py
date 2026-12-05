@@ -22,6 +22,29 @@ def direction(spec,features):
 def matches_rules(rules,features):
     return all((r["feature"],r["frame"]) in features and OPS[r["op"]](features[r["feature"],r["frame"]],r["value"]) for r in rules)
 
+def market_regimes(features,ts):
+    """Conservative multi-label gate; missing context fails open."""
+    labels=set()
+    ready=False
+    for frame in (60,300,900,3600):
+        end=features.get(("_bar_end",frame),-1)
+        if not 0<=ts-end<frame: continue
+        ret=features.get(("return_pct",frame))
+        rsi=features.get(("rsi",frame))
+        atr=features.get(("atr_pct",frame))
+        ema=features.get(("ema_distance",frame))
+        if None in (ret,rsi,atr,ema): continue
+        ready=True
+        threshold=max(.15,atr*.5)
+        if ret>=threshold or ema>=threshold: labels.add("bullish")
+        if ret<=-threshold or ema<=-threshold: labels.add("bearish")
+        if rsi<=30: labels.add("oversold")
+        if rsi>=70 or ret>=max(1,atr*2): labels.add("pumped")
+        if features.get(("volume_ratio",frame),0)>=1.8 or features.get(("bull_sweep",frame),0) or features.get(("bear_sweep",frame),0): labels.add("activity")
+        width=features.get(("bollinger_width",frame))
+        if width is not None and .2<=width<=1: labels.add("compression")
+    return labels if ready else {"warming"}
+
 class DynamicWorker:
     def __init__(self,path,notional=100):
         self.ledger=UniversalLedger(path)
@@ -31,6 +54,8 @@ class DynamicWorker:
         self.frame_index=defaultdict(set)
         self.last_bars={}
         self.refresh_at=0
+        self.regime_counts=defaultdict(int)
+        self.report_at=time.monotonic()
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS dynamic_active(id TEXT PRIMARY KEY, definition TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS dynamic_pending(id TEXT PRIMARY KEY, account_id TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL, ts REAL NOT NULL, UNIQUE(account_id,symbol));
@@ -125,6 +150,16 @@ class DynamicWorker:
         self.last_bars[symbol]=bars
         candidates=set().union(*(self.frame_index[frame] for frame in changed))
         if not candidates: return
+        regimes=market_regimes(features,ts)
+        for regime in regimes or {"inactive"}: self.regime_counts[regime]+=1
+        if time.monotonic()-self.report_at>=60:
+            log.info("MARKET RADAR | candidate bar events by regime=%s",dict(self.regime_counts))
+            self.regime_counts.clear()
+            self.report_at=time.monotonic()
+        if not regimes:
+            # Sequence strategies may need quiet setup stages.
+            candidates={account for account in candidates if self.catalog[account][0].get("sequence")}
+            if not candidates: return
         occupied={p[0] for p in self.db.execute("SELECT account_id FROM research_positions WHERE symbol=? AND exit_ts IS NULL",(symbol,))}
         for account in sorted(candidates):
             if account in occupied: continue
