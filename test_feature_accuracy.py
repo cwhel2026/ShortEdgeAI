@@ -50,3 +50,19 @@ def test_fvg():
     f.calculate("X",60,h)
     assert f.values["X"]["bull_fvg_pct",60]==pytest.approx((106/102-1)*100)
     assert f.values["X"]["bull_fvg_active",60]==1
+
+def test_bear_sweep():
+    f=Features()
+    h=deque([[i,100,100,10,0,105,95] for i in range(20)])
+    h.append([20,100,99,10,0,106,96])
+    f.calculate("X",60,h)
+    assert f.values["X"]["bear_sweep",60]==1
+    assert f.values["X"]["bull_sweep",60]==0
+
+def test_fvg_invalidation():
+    f=Features()
+    h=deque([[0,100,101,1,0,102,99],[1,103,105,1,0,106,103],[2,107,108,1,0,109,106]])
+    f.calculate("X",60,h)
+    h.append([3,105,100,1,0,106,99])
+    f.calculate("X",60,h)
+    assert f.values["X"]["bull_fvg_active",60]==0
