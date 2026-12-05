@@ -203,7 +203,7 @@ def universal_leaderboard():
                 evidence[e["phase"]]=json.loads(e["metrics"])
             names=list(dict.fromkeys(r["feature"].replace("_"," ").title() for rules in spec["entries"].values() for r in rules))
             name=" + ".join(names[:3])+" · "+spec["direction"].title()
-            results.append({"retirement":retired.get(s["id"]),"id":s["id"],"name":name,"direction":spec["direction"],"hypothesis":s["hypothesis"],"parent_id":s["parent_id"],"account":dict(account) if account else None,"metrics":m,"evidence":evidence,"progress":progress.get(s["id"]),"style":"scalp" if spec["hold_seconds"]<=300 else "intraday" if spec["hold_seconds"]<=14400 else "swing"})
+            results.append({"retirement":retired.get(s["id"]),"id":s["id"],"name":name,"direction":spec["direction"],"hypothesis":s["hypothesis"],"parent_id":s["parent_id"],"account":dict(account) if account else None,"metrics":m,"evidence":evidence,"progress":progress.get(s["id"]),"style":"scalp" if (spec.get("hold_seconds") or 3153600000)<=300 else "intraday" if (spec.get("hold_seconds") or 3153600000)<=14400 else "swing"})
         results.sort(key=lambda x:(not x["retirement"],x["metrics"]["closed"]>=50 and (x["metrics"]["expectancy_usd"] or 0)>0,x["metrics"]["expectancy_usd"] if x["metrics"]["expectancy_usd"] is not None else float("-inf")),reverse=True)
         return {"strategies":results,"execution_enabled":False}
     finally:
@@ -277,14 +277,14 @@ def trade_alerts():
         ledger.db.execute("CREATE TABLE IF NOT EXISTS research_alert_sent(id TEXT PRIMARY KEY)")
         ledger.db.commit()
         rows=ledger.db.execute("""SELECT p.*,s.hypothesis FROM research_positions p JOIN strategy_registry s ON s.id=p.account_id
-          WHERE p.entry_ts>=? AND NOT EXISTS (SELECT 1 FROM research_alert_sent a WHERE a.id=p.id)
-          ORDER BY p.entry_ts,p.id LIMIT 500""",(time.time()-180,)).fetchall()
+          JOIN research_accounts ra ON ra.id=p.account_id WHERE ra.initial_balance=1000 AND p.entry_ts>=? AND NOT EXISTS (SELECT 1 FROM research_alert_sent a WHERE a.id=p.id)
+          ORDER BY p.entry_ts,p.id LIMIT 500""",(time.time()-3600,)).fetchall()
         alerts=[]
         for p in rows:
             m=ledger.db.execute("""SELECT count(*),coalesce(sum(realized),0),coalesce(sum(CASE WHEN realized>0 THEN realized ELSE 0 END),0),coalesce(sum(CASE WHEN realized<0 THEN -realized ELSE 0 END),0) FROM research_positions WHERE account_id=? AND exit_ts<?""",(p["account_id"],p["entry_ts"])).fetchone()
-            n,net,gain,loss=m
-            if n>=50 and net>0 and (loss==0 or gain/loss>=1.3):
-                alerts.append({**dict(p),"closed":n,"expectancy":net/n,"profit_factor":gain/loss if loss else None})
+            n,net,gain,loss=(m[i] for i in range(4))
+            if True:
+                alerts.append({**dict(p),"closed":n,"expectancy":net/n if n else None,"profit_factor":gain/loss if loss else None})
         return {"alerts":alerts[:10]}
     finally:
         ledger.db.close()
