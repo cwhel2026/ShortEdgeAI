@@ -250,7 +250,9 @@ async def exit_monitor(bus,path):
                 desired={}
                 for symbol in exposed:
                     venue,raw=symbol.split(":",1) if ":" in symbol else ("BITUNIX",symbol)
-                    if venue==active: continue
+                    if venue==active:
+                        eligible_raw=await bus.get("shortedge:eligible_symbols")
+                        if eligible_raw and symbol in json.loads(eligible_raw): continue
                     if venue=="MEXC": raw=raw[:-4]+"_USDT"
                     desired.setdefault(venue,[]).append(raw)
                 for venue in set(tasks)|set(desired):
@@ -274,6 +276,30 @@ async def exit_monitor(bus,path):
         for t in workers: t.cancel()
         await asyncio.gather(*workers,return_exceptions=True)
 
+async def bitunix_universe():
+    async with httpx.AsyncClient(timeout=15) as client:
+        response=await client.get("https://fapi.bitunix.com/api/v1/futures/market/trading_pairs")
+        response.raise_for_status()
+        payload=response.json()
+        if str(payload.get("code"))!="0" or not isinstance(payload.get("data"),list):
+            raise RuntimeError("Bitunix contract discovery failed")
+        symbols={x["symbol"] for x in payload["data"] if x.get("symbol","").endswith("USDT") and x.get("symbolStatus")=="OPEN"}
+        if not symbols: raise RuntimeError("No confirmed open Bitunix contracts")
+        return symbols
+
+def intersect_universe(venue,universe,eligible):
+    return sorted(s for s in universe if s.replace("_","") in eligible)
+
+async def universe_refresh(venue,universe,bus):
+    while True:
+        await asyncio.sleep(300)
+        eligible=await bitunix_universe()
+        current=intersect_universe(venue,await discover(venue),eligible)
+        if current!=universe:
+            await bus.delete("shortedge:eligible_symbols")
+            raise RuntimeError("Tradable universe changed; rebuilding subscriptions")
+        await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in current]),ex=420)
+
 async def production():
     import os
     from redis.asyncio import Redis
@@ -286,8 +312,11 @@ async def production():
                 tasks=[]
                 try:
                     await probe(venue)
-                    universe=await discover(venue)
+                    universe=intersect_universe(venue,await discover(venue),await bitunix_universe())
+                    if not universe: raise RuntimeError("No shared Bitunix contracts")
+                    await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)
+                    tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus)))
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
                     for i in range(0,len(universe),50):
                         tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus)))
@@ -300,6 +329,7 @@ async def production():
                 except Exception as exc:
                     logging.warning("FEED FAILED | venue=%s reason=%s",venue,str(exc))
                 finally:
+                    await bus.delete("shortedge:eligible_symbols")
                     await bus.set("shortedge:active_venue","NONE")
                     for task in tasks: task.cancel()
                     await asyncio.gather(*tasks,return_exceptions=True)
