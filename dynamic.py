@@ -19,6 +19,14 @@ def direction(spec,features):
             matches.append(side)
     return matches[0] if len(matches)==1 else None
 
+def compile_entries(spec):
+    validate(spec)
+    return tuple((side,tuple(((r["feature"],r["frame"]),OPS[r["op"]],r["value"]) for r in rules)) for side,rules in spec["entries"].items())
+
+def compiled_direction(entries,features):
+    matches=[side for side,rules in entries if all(key in features and op(features[key],value) for key,op,value in rules)]
+    return matches[0] if len(matches)==1 else None
+
 def matches_rules(rules,features):
     return all((r["feature"],r["frame"]) in features and OPS[r["op"]](features[r["feature"],r["frame"]],r["value"]) for r in rules)
 
@@ -76,6 +84,9 @@ class DynamicWorker:
         self.pending_cache={}
         self.flush_at=time.monotonic()
         self.catalog={}
+        self.compiled={}
+        self.clocks={}
+        self.dirty_clocks={}
         self.frame_index=defaultdict(set)
         self.last_bars={}
         self.refresh_at=0
@@ -94,13 +105,18 @@ class DynamicWorker:
         self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
         self.db.commit()
     def flush_prices(self):
-        if not self.dirty_prices: return
+        if not self.dirty_prices and not self.dirty_clocks: return
         with self.db:
             rows=sorted(self.dirty_prices.items())
             for start in range(0,len(rows),250):
                 chunk=rows[start:start+250]
                 self.db.execute("INSERT INTO research_prices VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=research_prices.ts",tuple(v for symbol,(ts,price) in chunk for v in (symbol,ts,price)))
                 self.db.execute("INSERT INTO dynamic_marks VALUES "+",".join(["(?,?)"]*len(chunk))+" ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts WHERE excluded.ts>=dynamic_marks.ts",tuple(v for symbol,(ts,price) in chunk for v in (symbol,ts)))
+            clocks=sorted(self.dirty_clocks.items())
+            for start in range(0,len(clocks),250):
+                chunk=clocks[start:start+250]
+                self.db.execute("INSERT INTO dynamic_signal_clock VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts WHERE excluded.bar_ts>dynamic_signal_clock.bar_ts",tuple(v for (account,symbol),ts in chunk for v in (account,symbol,ts)))
+        self.dirty_clocks.clear()
         self.dirty_prices.clear()
         self.flush_at=time.monotonic()
     def positions(self,symbol):
@@ -123,6 +139,7 @@ class DynamicWorker:
             catalog[row["id"]]=(spec,tuple(sorted(frames)))
             for frame in frames: index[frame].add(row["id"])
         if catalog!=self.catalog:
+            self.compiled={account:compile_entries(spec) for account,(spec,_) in catalog.items()}
             self.last_bars.clear()
             log.info("Strategy catalog refreshed | active=%d",len(catalog))
         self.catalog=catalog
@@ -218,11 +235,18 @@ class DynamicWorker:
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)): continue
             event=max(times)
-            clock=self.db.execute("SELECT bar_ts FROM dynamic_signal_clock WHERE account_id=? AND symbol=?",(account,symbol)).fetchone()
-            if clock and event<=clock[0]: continue
-            with self.db:
-                self.db.execute("INSERT INTO dynamic_signal_clock VALUES(?,?,?) ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts",(account,symbol,event))
-            side=self.sequential_direction(account,symbol,ts,spec,features)
+            key=(account,symbol)
+            if not self.buffered or key not in self.clocks:
+                clock=self.db.execute("SELECT bar_ts FROM dynamic_signal_clock WHERE account_id=? AND symbol=?",key).fetchone()
+                self.clocks[key]=clock[0] if clock else -1
+            if event<=self.clocks[key]: continue
+            if self.buffered and not spec.get("sequence"):
+                self.dirty_clocks[key]=event
+            else:
+                with self.db:
+                    self.db.execute("INSERT INTO dynamic_signal_clock VALUES(?,?,?) ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts",(account,symbol,event))
+            self.clocks[key]=event
+            side=self.sequential_direction(account,symbol,ts,spec,features) if spec.get("sequence") else compiled_direction(self.compiled[account],features)
             if not side or (not spec.get("sequence") and side not in allowed): continue
             id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
             with self.db:
