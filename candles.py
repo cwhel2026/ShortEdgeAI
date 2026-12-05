@@ -16,15 +16,19 @@ class Candles:
     def ingest(self,symbol,frame,rows,as_of):
         if not symbol or type(frame) is not int or frame<=0 or not math.isfinite(as_of):
             raise ValueError("Invalid candle series")
+        batch=[]
+        for row in rows:
+            ts,o,h,l,c,v=map(float,row)
+            if not all(math.isfinite(x) for x in (ts,o,h,l,c,v)) or ts<0 or ts%frame or min(o,h,l,c)<=0 or l>min(o,c) or h<max(o,c) or v<0:
+                raise ValueError("Invalid OHLCV")
+            if ts+frame>as_of: continue
+            batch.append((symbol,frame,ts,o,h,l,c,v))
         count=0
         with self.db:
-            for row in rows:
-                ts,o,h,l,c,v=map(float,row)
-                if not all(math.isfinite(x) for x in (ts,o,h,l,c,v)) or ts<0 or ts%frame or min(o,h,l,c)<=0 or l>min(o,c) or h<max(o,c) or v<0:
-                    raise ValueError("Invalid OHLCV")
-                if ts+frame>as_of: continue
-                cur=self.db.execute("INSERT INTO historical_candles VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(symbol,frame,ts) DO NOTHING",(symbol,frame,ts,o,h,l,c,v))
-                count+=cur.rowcount
+            for i in range(0,len(batch),100):
+                chunk=batch[i:i+100]
+                sql="INSERT INTO historical_candles VALUES "+",".join(["(?,?,?,?,?,?,?,?)"]*len(chunk))+" ON CONFLICT(symbol,frame,ts) DO NOTHING"
+                count+=self.db.execute(sql,tuple(v for row in chunk for v in row)).rowcount
         return count
 
     def series(self,symbol,frame,start,end):
