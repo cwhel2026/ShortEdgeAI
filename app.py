@@ -186,9 +186,7 @@ def universal_leaderboard():
     f=Factory(path)
     ledger=UniversalLedger(path)
     try:
-        f.db.execute("CREATE TABLE IF NOT EXISTS backtest_progress(strategy_id TEXT PRIMARY KEY,phase TEXT NOT NULL,progress REAL NOT NULL,ticks INTEGER NOT NULL,markets INTEGER NOT NULL,updated_ts REAL NOT NULL)")
         f.db.commit()
-        progress={p["strategy_id"]:dict(p) for p in f.db.execute("SELECT * FROM backtest_progress")}
         f.db.execute("CREATE TABLE IF NOT EXISTS research_retired(id TEXT PRIMARY KEY, retired_ts REAL NOT NULL, reason TEXT NOT NULL)")
         f.db.commit()
         retired={x["id"]:dict(x) for x in f.db.execute("SELECT * FROM research_retired")}
@@ -203,7 +201,7 @@ def universal_leaderboard():
                 evidence[e["phase"]]=json.loads(e["metrics"])
             names=list(dict.fromkeys(r["feature"].replace("_"," ").title() for rules in spec["entries"].values() for r in rules))
             name=" + ".join(names[:3])+" · "+spec["direction"].title()
-            results.append({"retirement":retired.get(s["id"]),"id":s["id"],"name":name,"direction":spec["direction"],"hypothesis":s["hypothesis"],"parent_id":s["parent_id"],"account":dict(account) if account else None,"metrics":m,"evidence":evidence,"progress":progress.get(s["id"]),"style":"scalp" if (spec.get("hold_seconds") or 3153600000)<=300 else "intraday" if (spec.get("hold_seconds") or 3153600000)<=14400 else "swing"})
+            results.append({"retirement":retired.get(s["id"]),"id":s["id"],"name":name,"direction":spec["direction"],"hypothesis":s["hypothesis"],"parent_id":s["parent_id"],"account":dict(account) if account else None,"metrics":m,"evidence":evidence,"style":"scalp" if (spec.get("hold_seconds") or 3153600000)<=300 else "intraday" if (spec.get("hold_seconds") or 3153600000)<=14400 else "swing"})
         results.sort(key=lambda x:(not x["retirement"],x["metrics"]["closed"]>=50 and (x["metrics"]["expectancy_usd"] or 0)>0,x["metrics"]["expectancy_usd"] if x["metrics"]["expectancy_usd"] is not None else float("-inf")),reverse=True)
         return {"strategies":results,"execution_enabled":False}
     finally:
