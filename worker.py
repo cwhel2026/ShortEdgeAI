@@ -11,6 +11,8 @@ class Worker:
         self.research=ResearchEngine()
         self.notional=notional
         self.previous_features={}
+        self.health_count=0
+        self.health_at=0
         self.db=self.paper.account.db
         self.db.execute("""CREATE TABLE IF NOT EXISTS pending_signals(
           id TEXT PRIMARY KEY, symbol TEXT NOT NULL, strategy TEXT NOT NULL,
@@ -62,6 +64,10 @@ class Worker:
                     cur=self.db.execute("INSERT OR IGNORE INTO pending_signals VALUES(?,?,?,?)",(id,symbol,strategy,trade.ts))
                     if cur.rowcount==1:
                         self.db.execute("INSERT INTO signal_context VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(result,default=str)))
-        with self.db:
-            self.db.execute("INSERT INTO worker_health VALUES(1,?,1) ON CONFLICT(id) DO UPDATE SET last_processed=excluded.last_processed,events=worker_health.events+1",(time.time(),))
+        self.health_count+=1
+        if time.monotonic()-self.health_at>=5:
+            with self.db:
+                self.db.execute("INSERT INTO worker_health VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET last_processed=excluded.last_processed,events=worker_health.events+excluded.events",(time.time(),self.health_count))
+            self.health_count=0
+            self.health_at=time.monotonic()
         return {"status":"processed","opened":opened,"closed":closed,"research":result}
