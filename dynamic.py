@@ -193,6 +193,11 @@ class DynamicWorker:
             if ts<=p["entry_ts"]: continue
             long=p["side"]=="long"
             reason="stop" if (price<=p["stop"] if long else price>=p["stop"]) else "target" if (price>=p["target"] if long else price<=p["target"]) else "timeout" if ts>=p["expires"] else None
+            from universal import simulated_liquidation_price
+            risk=self.db.execute("SELECT leverage FROM research_position_risk WHERE id=?",(p["id"],)).fetchone()
+            if risk:
+                boundary=simulated_liquidation_price(p["entry"],p["side"],risk[0])
+                if (price<=boundary if long else price>=boundary): reason="simulated_liquidation"
             if reason:
                 fill=price*(.9995 if long else 1.0005)
                 self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
