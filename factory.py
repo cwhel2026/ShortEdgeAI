@@ -10,7 +10,7 @@ OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
 def validate(spec):
-    if set(spec) not in ({"direction","entries","stop_pct","target_pct","hold_seconds"},{"direction","entries","stop_pct","target_pct","hold_seconds","sequence","sequence_timeout"}):
+    if set(spec)-{"management"} not in ({"direction","entries","stop_pct","target_pct","hold_seconds"},{"direction","entries","stop_pct","target_pct","hold_seconds","sequence","sequence_timeout"}):
         raise ValueError("Unexpected strategy fields")
     direction=spec["direction"]
     if direction not in ("long","short","both"):
@@ -39,6 +39,12 @@ def validate(spec):
             raise ValueError("Invalid risk parameter")
     if type(spec["hold_seconds"]) is not int or not 5<=spec["hold_seconds"]<=86400:
         raise ValueError("Invalid hold")
+    management=spec.get("management",{})
+    if not isinstance(management,dict) or set(management)-{"trail_pct","breakeven_trigger_pct"}:
+        raise ValueError("Invalid management")
+    for value in management.values():
+        if type(value) not in (int,float) or not 0<value<1:
+            raise ValueError("Invalid management fraction")
     return spec
 
 def canonical(spec):
