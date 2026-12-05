@@ -30,8 +30,10 @@ class Worker:
     def flush(self):
         if not self.dirty: return
         with self.db:
-            for symbol,(ts,price) in self.dirty.items():
-                self.db.execute("INSERT INTO paper_marks VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=paper_marks.ts",(symbol,ts,price))
+            rows=list(self.dirty.items())
+            for start in range(0,len(rows),250):
+                chunk=rows[start:start+250]
+                self.db.execute("INSERT INTO paper_marks VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=paper_marks.ts",tuple(v for symbol,(ts,price) in chunk for v in (symbol,ts,price)))
         self.dirty.clear()
 
     def observe(self,symbol,trade):
