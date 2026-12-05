@@ -57,6 +57,7 @@ class Features:
             bars=list(h)
             closes=[x[2] for x in bars]
             avg=statistics.mean(x[3] for x in bars[-21:-1])
+            v.pop(('volume_ratio',frame),None)
             if avg>0: v["volume_ratio",frame]=b[3]/avg
             changes=[y-x for x,y in zip(closes[-15:-1],closes[-14:])]
             gain=sum(max(x,0) for x in changes)
@@ -64,6 +65,8 @@ class Features:
             v["rsi",frame]=100*gain/(gain+loss) if gain+loss else 50
             ema=closes[0]
             for c in closes[1:]: ema+=2/21*(c-ema)
+            v['ema',frame]=ema
+            v['sma',frame]=statistics.mean(closes[-20:])
             v["ema_distance",frame]=(closes[-1]/ema-1)*100
             v["volatility",frame]=statistics.pstdev([(y/x-1)*100 for x,y in zip(closes[-21:-1],closes[-20:])])
 
@@ -105,6 +108,7 @@ class Features:
             v["bear_breakout_pct",frame]=(support/b[2]-1)*100
             bars=list(h)[-15:]
             tr=[max(y[5]-y[6],abs(y[5]-x[2]),abs(y[6]-x[2])) for x,y in zip(bars,bars[1:])]
+            v['atr',frame]=statistics.mean(tr)
             v["atr_pct",frame]=statistics.mean(tr)/b[2]*100
 
         if len(h)>=21:
@@ -118,8 +122,14 @@ class Features:
             lo=min(x[6] for x in bars[-14:])
             v["stochastic",frame]=100*(b[2]-lo)/(hi-lo) if hi>lo else 50
             volume=sum(x[3] for x in bars)
+            v.pop(('vwap',frame),None)
+            v.pop(('obv',frame),None)
+            v.pop(('vwap_distance',frame),None)
+            v.pop(('obv_change',frame),None)
             if volume:
                 vwap=sum((x[5]+x[6]+x[2])/3*x[3] for x in bars)/volume
+                v['vwap',frame]=vwap
+                v['obv',frame]=sum(y[3]*(1 if y[2]>x[2] else -1 if y[2]<x[2] else 0) for x,y in zip(bars,bars[1:]))
                 v["vwap_distance",frame]=(b[2]/vwap-1)*100
                 v["obv_change",frame]=sum(y[3]*(1 if y[2]>x[2] else -1 if y[2]<x[2] else 0) for x,y in zip(bars,bars[1:]))/volume
             v["fib_retracement",frame]=(hi-b[2])/(hi-lo) if hi>lo else .5
@@ -174,4 +184,19 @@ class Features:
                 result=closes[0]
                 for price in closes[1:]: result+=(price-result)*2/(period+1)
                 return result
+            v['macd',frame]=ema(12)-ema(26)
             v["macd_pct",frame]=(ema(12)-ema(26))/b[2]*100
+
+    def dump_symbol(self,symbol):
+        return {'current':{str(f):b for (s,f),b in self.current.items() if s==symbol},
+                'history':{str(f):list(h) for (s,f),h in self.history.items() if s==symbol},
+                'zones':{str(f):z for (s,f),z in self.zones.items() if s==symbol},
+                'structure':{str(f):v for (s,f),v in self.structure.items() if s==symbol},
+                'values':[[name,frame,value] for (name,frame),value in self.values[symbol].items()]}
+
+    def restore_symbol(self,symbol,state):
+        for name in ('current','history','zones','structure'):
+            target=getattr(self,name)
+            for frame,value in state[name].items():
+                target[symbol,int(frame)]=deque(value,maxlen=64) if name=='history' else value
+        self.values[symbol]={(name,frame):value for name,frame,value in state['values']}

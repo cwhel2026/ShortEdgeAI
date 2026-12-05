@@ -11,6 +11,7 @@ class Candles:
           open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
           close REAL NOT NULL, volume REAL NOT NULL,
           PRIMARY KEY(symbol,frame,ts))""")
+        self.db.execute("CREATE TABLE IF NOT EXISTS candle_progress(symbol TEXT NOT NULL,frame INTEGER NOT NULL,updated REAL NOT NULL,status TEXT NOT NULL,PRIMARY KEY(symbol,frame))")
         self.db.commit()
 
     def ingest(self,symbol,frame,rows,as_of):
@@ -30,8 +31,18 @@ class Candles:
     def series(self,symbol,frame,start,end):
         return self.db.execute("SELECT * FROM historical_candles WHERE symbol=? AND frame=? AND ts>=? AND ts+frame<=? ORDER BY ts",(symbol,frame,start,end))
 
+    def gaps(self,symbol,frame,start,end,limit=20):
+        rows=self.db.execute("""SELECT ts,prior FROM (SELECT ts,lag(ts) OVER (ORDER BY ts) AS prior
+          FROM historical_candles WHERE symbol=? AND frame=? AND ts>=? AND ts<?) t
+          WHERE ts-prior>? ORDER BY ts DESC LIMIT ?""",(symbol,frame,start,end,frame,limit)).fetchall()
+        return [(r['prior']+frame,r['ts']) for r in rows]
+
     def coverage(self):
-        return [dict(r) for r in self.db.execute("SELECT symbol,frame,min(ts) AS first_ts,max(ts) AS last_ts,count(*) AS bars FROM historical_candles GROUP BY symbol,frame ORDER BY symbol,frame")]
+        rows=[dict(r) for r in self.db.execute("SELECT symbol,frame,min(ts) AS first_ts,max(ts) AS last_ts,count(*) AS bars FROM historical_candles GROUP BY symbol,frame ORDER BY symbol,frame")]
+        for r in rows:
+            expected=int((r['last_ts']-r['first_ts'])/r['frame'])+1
+            r.update(missing_within_bounds=max(0,expected-r['bars']),coverage_fraction=r['bars']/expected)
+        return rows
 
     def close(self):
         self.db.close()

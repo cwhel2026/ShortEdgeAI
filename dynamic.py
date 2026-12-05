@@ -103,6 +103,7 @@ class DynamicWorker:
         """)
         self.db.execute("CREATE INDEX IF NOT EXISTS dynamic_pending_symbol ON dynamic_pending(symbol)")
         self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
+        self.db.execute("CREATE TABLE IF NOT EXISTS pending_context(id TEXT PRIMARY KEY,price REAL NOT NULL)")
         self.db.commit()
     def flush_prices(self):
         if not self.dirty_prices and not self.dirty_clocks: return
@@ -148,7 +149,9 @@ class DynamicWorker:
     def activate(self,id,spec):
         validate(spec)
         self.ledger.account(id)
+        if spec.get('risk'): self.ledger.configure(id,**spec['risk'])
         with self.db:
+            self.db.execute("INSERT INTO position_management VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(spec)))
             self.db.execute("INSERT INTO dynamic_active VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(spec)))
         self.refresh_at=0
     def sequential_direction(self,account,symbol,ts,spec,features):
@@ -177,7 +180,7 @@ class DynamicWorker:
             for side in ready:
                 self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
         return ready[0] if len(ready)==1 else None
-    def observe(self,symbol,ts,price,features):
+    def observe(self,symbol,ts,price,features,trade_size=None,allow_entries=True):
         import math
         if not math.isfinite(ts) or not math.isfinite(price) or price<=0:
             raise ValueError("Invalid tick")
@@ -191,16 +194,29 @@ class DynamicWorker:
         self.refresh_catalog()
         for p in self.positions(symbol):
             if ts<=p["entry_ts"]: continue
+            saved=self.db.execute("SELECT definition FROM position_management WHERE id=?",(p['account_id'],)).fetchone()
+            spec=json.loads(saved[0]) if saved else self.catalog.get(p['account_id'],({},()))[0]
+            execution=spec.get('execution',{})
+            slip=(execution.get('slippage_bps',5)+execution.get('spread_bps',0)/2)/10000
+            fee_rate=execution.get('fee_bps',6)/10000
             long=p["side"]=="long"
             reason="stop" if (price<=p["stop"] if long else price>=p["stop"]) else "target" if (price>=p["target"] if long else price<=p["target"]) else "timeout" if ts>=p["expires"] else None
             if reason:
-                fill=price*(.9995 if long else 1.0005)
-                self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
+                fill=price*(1-slip if long else 1+slip)
+                self.ledger.close(p["id"],ts,fill,fill*p["qty"]*fee_rate,0,reason)
                 self.open_cache.pop(symbol,None)
             else:
-                spec=self.catalog.get(p["account_id"],({},()))[0]
                 management=spec.get("management",{})
                 sign=1 if long else -1
+                # Fractions refer to original size, reconstructed from immutable exit fills.
+                exited=self.db.execute("SELECT coalesce(sum(qty),0) FROM research_exits WHERE position_id=?",(p['id'],)).fetchone()[0]
+                original=p['qty']+exited
+                for index,level in enumerate(management.get('take_profits',[])):
+                    if sign*(price/p['entry']-1)>=level['at_pct']:
+                        fill=price*(1-sign*slip)
+                        quantity=original*level['fraction']
+                        self.ledger.exit(p['id'],p['id']+':tp:'+str(index),ts,fill,fill*quantity*fee_rate,0,'partial_target',quantity)
+                        self.open_cache.pop(symbol,None)
                 stop=p["stop"]
                 trail=management.get("trail_pct")
                 trigger=management.get("breakeven_trigger_pct")
@@ -208,7 +224,7 @@ class DynamicWorker:
                 if trail: candidates.append(price*(1-sign*trail))
                 if trigger and sign*(price/p["entry"]-1)>=trigger:
                     # Include entry and exit fees and assumed exit slippage.
-                    candidates.append((p["entry"]+sign*p["entry_fee"]/p["qty"])/((1-sign*.0006)*(1-sign*.0005)))
+                    candidates.append((p["entry"]+sign*p["entry_fee"]/p["qty"])/((1-sign*fee_rate)*(1-sign*slip)))
                 proposed=max(candidates) if long else min(candidates)
                 if sign*(proposed-stop)>0 and sign*(price-proposed)>0:
                     with self.db:
@@ -219,9 +235,16 @@ class DynamicWorker:
             row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
             spec=json.loads(row[0]) if row else None
             max_delay=min(30,max(1,spec["hold_seconds"]*.1)) if spec else 0
-            if spec and ts-p["ts"]<=max_delay:
+            execution=spec.get('execution',{}) if spec else {}
+            max_delay=execution.get('signal_expiry_seconds',max_delay)
+            if spec and ts-p['ts']<execution.get('latency_seconds',0): continue
+            context=self.db.execute("SELECT price FROM pending_context WHERE id=?",(p['id'],)).fetchone()
+            adverse=(price/context[0]-1)*(1 if p['side']=='long' else -1) if context else 0
+            if spec and allow_entries and ts-p["ts"]<=max_delay and adverse<=execution.get('max_adverse_pct',1):
                 sign=1 if p["side"]=="long" else -1
-                fill=price*(1+sign*.0005)
+                slip=(execution.get('slippage_bps',5)+execution.get('spread_bps',0)/2)/10000
+                fee_rate=execution.get('fee_bps',6)/10000
+                fill=price*(1+sign*slip)
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
                 management=spec.get("management",{})
                 if "atr_frame" in management:
@@ -234,12 +257,21 @@ class DynamicWorker:
                     else:
                         stop_pct=target_pct=0
                 if 0<stop_pct<1 and 0<target_pct<1:
-                    self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+spec["hold_seconds"])
+                    notional=self.notional
+                    risk=spec.get('risk',{})
+                    if risk.get('risk_fraction'):
+                        account=self.db.execute("SELECT balance,max_exposure FROM research_accounts WHERE id=?",(p['account_id'],)).fetchone()
+                        notional=min(account['max_exposure'],account['balance']*risk['risk_fraction']/(stop_pct+2*(fee_rate+slip)))
+                    liquidity_ok='max_participation' not in execution or (trade_size is not None and notional/fill<=trade_size*execution['max_participation'])
+                    if liquidity_ok:
+                        self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,notional/fill,notional*fee_rate,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+spec["hold_seconds"])
             self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
+                self.db.execute("DELETE FROM pending_context WHERE id=?",(p['id'],))
             self.pending_cache.pop(symbol,None)
         self.refresh_catalog()
+        if not allow_entries: return
         bars={frame:features.get(("_bar_end",frame)) for frame in self.frame_index}
         previous=self.last_bars.get(symbol,{})
         changed=[frame for frame,value in bars.items() if value is not None and value!=previous.get(frame)]
@@ -284,4 +316,5 @@ class DynamicWorker:
             with self.db:
                 cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
                 self.pending_cache.pop(symbol,None)
+                if cur.rowcount: self.db.execute("INSERT INTO pending_context VALUES(?,?) ON CONFLICT DO NOTHING",(id,price))
                 if cur.rowcount: log.info("SIGNAL | strategy=%s | symbol=%s | side=%s",account[:12],symbol,side)

@@ -35,6 +35,9 @@ def sync(store,client,symbol,frame,days,now,pages=10):
     end=int(now//frame)*frame
     target=end-days*86400
     inserted=store.ingest(symbol,frame,page(client,symbol,frame,end),now)
+    # Repair internal holes before extending old history, with bounded calls.
+    for lo,hi in store.gaps(symbol,frame,target,end,limit=pages):
+        inserted+=store.ingest(symbol,frame,page(client,symbol,frame,hi),now)
     bounds=store.db.execute("SELECT min(ts),max(ts) FROM historical_candles WHERE symbol=? AND frame=?",(symbol,frame)).fetchone()
     cursor=bounds[0]
     if cursor is None: return
@@ -44,6 +47,8 @@ def sync(store,client,symbol,frame,days,now,pages=10):
         if not rows: break
         inserted+=store.ingest(symbol,frame,rows,now)
         cursor=min(x[0] for x in rows)
+    with store.db:
+        store.db.execute("INSERT INTO candle_progress VALUES(?,?,?,?) ON CONFLICT(symbol,frame) DO UPDATE SET updated=excluded.updated,status=excluded.status",(symbol,frame,now,'scanned'))
     logging.info("BACKFILL | symbol=%s | frame=%s | inserted=%d | oldest=%s",symbol,frame,inserted,cursor)
 
 def main():

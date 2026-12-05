@@ -5,12 +5,12 @@ import math
 import time
 from storage import connect
 
-FEATURES={"bull_ob_active","bear_ob_active","bull_ob_mitigation","bear_ob_mitigation","bull_fvg_retest","bear_fvg_retest","bull_fvg_active","bear_fvg_active","discount_zone","premium_zone","choch_bull","choch_bear","body_range_ratio","swing_high_distance","swing_low_distance","swing_trend","bull_flow_divergence","bear_flow_divergence","rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct","bos_bull","bos_bear","equal_highs","equal_lows","stochastic","zscore","bollinger_width","vwap_distance","obv_change","macd_pct","fib_retracement","bull_sweep","bear_sweep","range_position","bear_breakout_pct","body_pct","upper_wick_ratio","lower_wick_ratio","atr_pct","bull_engulfing","bear_engulfing","inside_bar","funding_rate","book_imbalance"}
+FEATURES={"sma","ema","atr","macd","vwap","obv","bull_ob_active","bear_ob_active","bull_ob_mitigation","bear_ob_mitigation","bull_fvg_retest","bear_fvg_retest","bull_fvg_active","bear_fvg_active","discount_zone","premium_zone","choch_bull","choch_bear","body_range_ratio","swing_high_distance","swing_low_distance","swing_trend","bull_flow_divergence","bear_flow_divergence","rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct","bos_bull","bos_bear","equal_highs","equal_lows","stochastic","zscore","bollinger_width","vwap_distance","obv_change","macd_pct","fib_retracement","bull_sweep","bear_sweep","range_position","bear_breakout_pct","body_pct","upper_wick_ratio","lower_wick_ratio","atr_pct","bull_engulfing","bear_engulfing","inside_bar","funding_rate","book_imbalance"}
 OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
 def validate(spec):
-    if set(spec)-{"management"} not in ({"direction","entries","stop_pct","target_pct","hold_seconds"},{"direction","entries","stop_pct","target_pct","hold_seconds","sequence","sequence_timeout"}):
+    if set(spec)-{"management","risk","execution"} not in ({"direction","entries","stop_pct","target_pct","hold_seconds"},{"direction","entries","stop_pct","target_pct","hold_seconds","sequence","sequence_timeout"}):
         raise ValueError("Unexpected strategy fields")
     direction=spec["direction"]
     if direction not in ("long","short","both"):
@@ -40,7 +40,7 @@ def validate(spec):
     if type(spec["hold_seconds"]) is not int or not 5<=spec["hold_seconds"]<=86400:
         raise ValueError("Invalid hold")
     management=spec.get("management",{})
-    if not isinstance(management,dict) or set(management)-{"trail_pct","breakeven_trigger_pct","atr_frame","atr_stop_multiple","atr_target_multiple"}:
+    if not isinstance(management,dict) or set(management)-{"trail_pct","breakeven_trigger_pct","atr_frame","atr_stop_multiple","atr_target_multiple","take_profits"}:
         raise ValueError("Invalid management")
     atr_keys={"atr_frame","atr_stop_multiple","atr_target_multiple"}
     if atr_keys & set(management):
@@ -51,9 +51,28 @@ def validate(spec):
             if type(value) not in (int,float) or not .1<=value<=10:
                 raise ValueError("Invalid ATR multiple")
     for key,value in management.items():
-        if key in atr_keys: continue
+        if key in atr_keys or key=='take_profits': continue
         if type(value) not in (int,float) or not 0<value<1:
             raise ValueError("Invalid management fraction")
+    levels=management.get('take_profits',[])
+    if not isinstance(levels,list) or len(levels)>5: raise ValueError('Invalid take profits')
+    previous=total=0
+    for level in levels:
+        if not isinstance(level,dict) or set(level)!={'at_pct','fraction'}: raise ValueError('Invalid take profit level')
+        at,fraction=level['at_pct'],level['fraction']
+        if type(at) not in (float,int) or type(fraction) not in (float,int) or not previous<at<spec['target_pct'] or not 0<fraction<1: raise ValueError('Invalid take profit level')
+        previous=at
+        total+=fraction
+    if total>=1: raise ValueError('Partial exits must leave a remainder')
+    risk=spec.get('risk',{})
+    bounds={'max_positions':(1,1000),'cooldown':(0,86400),'risk_fraction':(0,.05),'max_drawdown':(.001,.99)}
+    execution=spec.get('execution',{})
+    exec_bounds={'latency_seconds':(0,30),'signal_expiry_seconds':(.01,60),'slippage_bps':(0,100),'spread_bps':(0,100),'fee_bps':(0,100),'max_adverse_pct':(0,.1),'max_participation':(.001,1)}
+    for config,limits in ((risk,bounds),(execution,exec_bounds)):
+        if not isinstance(config,dict) or set(config)-set(limits): raise ValueError('Invalid execution/risk fields')
+        for key,value in config.items():
+            if type(value) not in (int,float) or not limits[key][0]<=value<=limits[key][1]: raise ValueError('Invalid execution/risk value')
+    if 'max_positions' in risk and type(risk['max_positions']) is not int: raise ValueError('Integer max positions required')
     return spec
 
 def canonical(spec):
@@ -93,6 +112,18 @@ class Factory:
             self.db.execute("INSERT INTO strategy_registry VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
                 (id,parent_id,body,hypothesis,time.time()))
         return id
+    def near_duplicate(self,spec):
+        # Same logical rule tree with only small numeric perturbations is not a new hypothesis.
+        def shape(value):
+            if isinstance(value,dict): return {k:shape(v) for k,v in sorted(value.items())}
+            if isinstance(value,list): return [shape(v) for v in value]
+            if type(value) in (int,float): return round(float(value),1-int(math.floor(math.log10(abs(value))))) if value else 0
+            return value
+        fingerprint=json.dumps(shape(json.loads(canonical(spec))),sort_keys=True)
+        for row in self.db.execute('SELECT definition FROM strategy_registry'):
+            if json.dumps(shape(json.loads(row[0])),sort_keys=True)==fingerprint: return True
+        return False
+
     def evidence(self,strategy_id,phase,start,end,metrics):
         if phase not in ("screen","backtest","holdout","forward") or not math.isfinite(start) or not math.isfinite(end) or end<=start:
             raise ValueError("Invalid evaluation window")
@@ -103,5 +134,5 @@ class Factory:
                 (id,strategy_id,phase,start,end,body))
         return id
     def research_memory(self):
-        return {"strategies":[dict(r) for r in self.db.execute("SELECT * FROM strategy_registry ORDER BY created_ts,id")],
-                "evidence":[dict(r) for r in self.db.execute("SELECT * FROM strategy_evidence ORDER BY end_ts,id")]}
+        return {"strategies":[dict(r) for r in self.db.execute("SELECT * FROM strategy_registry ORDER BY created_ts DESC,id LIMIT 50")],
+                "evidence":[dict(r) for r in self.db.execute("SELECT * FROM strategy_evidence WHERE phase!='holdout' ORDER BY end_ts DESC,id LIMIT 100")]}

@@ -85,7 +85,7 @@ async def collect(group, recorder, worker, dynamic, features, bus=None):
                             active.add(symbol)
                             if events==1: log.info("Trade received | symbol=%s | exchange_ts=%s",symbol,trade.ts)
                             worker.observe(symbol, trade)
-                            dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
+                            dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade),trade.size,allow_entries=0<=time.time()-trade.ts<=30)
                     delay = 1
         except Exception:
             log.exception("Collector disconnected; possible data gap")

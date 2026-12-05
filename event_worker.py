@@ -2,6 +2,7 @@
 import os
 import time
 import logging
+import json
 import redis
 from recorder import Recorder
 from reversal import Trade
@@ -27,7 +28,18 @@ def main():
     recorder=Recorder(path)
     worker=Worker(path,buffered=True)
     dynamic=DynamicWorker(path,buffered=True)
+    from operations import initialize,heartbeat
+    initialize(path)
     features=Features()
+    dynamic.db.executescript("""
+    CREATE TABLE IF NOT EXISTS execution_checkpoint(id INTEGER PRIMARY KEY,event_id TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS feature_checkpoints(symbol TEXT PRIMARY KEY,state TEXT NOT NULL);
+    """)
+    dynamic.db.commit()
+    for state in dynamic.db.execute('SELECT * FROM feature_checkpoints'):
+        features.restore_symbol(state['symbol'],json.loads(state['state']))
+    checkpoint=dynamic.db.execute('SELECT event_id FROM execution_checkpoint WHERE id=1').fetchone()
+    committed=tuple(map(int,checkpoint[0].split('-'))) if checkpoint else (-1,-1)
     legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
     legacy_exposed=set()
     refresh_at=0
@@ -53,13 +65,29 @@ def main():
                 if time.monotonic()>=refresh_at:
                     legacy_exposed={r[0] for r in worker.db.execute("SELECT symbol FROM paper_positions WHERE exit_ts IS NULL UNION SELECT symbol FROM pending_signals")}
                     refresh_at=time.monotonic()+5
+                # Legacy paper ledger remains separately idempotent; dynamic execution,
+                # feature state and stream checkpoint commit as one database transaction.
                 for event_id,symbol,trade_id,trade in batch:
-                    if legacy_enabled or symbol in legacy_exposed:
-                        worker.observe(symbol,trade)
-                    else:
-                        worker.heartbeat()
-                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {})
-                    count+=1
+                    if legacy_enabled or symbol in legacy_exposed: worker.observe(symbol,trade)
+                    else: worker.heartbeat()
+                with dynamic.db:
+                    changed=set()
+                    newest=committed
+                    for event_id,symbol,trade_id,trade in batch:
+                        event_key=tuple(map(int,event_id.split('-')))
+                        if event_key<=committed: continue
+                        values=features.observe(symbol,trade)
+                        dynamic.observe(symbol,trade.ts,trade.price,values,trade.size,allow_entries=0<=time.time()-trade.ts<=30)
+                        changed.add(symbol)
+                        newest=max(newest,event_key)
+                        count+=1
+                    dynamic.flush_prices()
+                    for symbol in changed:
+                        dynamic.db.execute('INSERT INTO feature_checkpoints VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET state=excluded.state',(symbol,json.dumps(features.dump_symbol(symbol),allow_nan=False)))
+                    if newest>committed:
+                        checkpoint_id='-'.join(map(str,newest))
+                        dynamic.db.execute('INSERT INTO execution_checkpoint VALUES(1,?) ON CONFLICT(id) DO UPDATE SET event_id=excluded.event_id',(checkpoint_id,))
+                committed=newest
                 timings["execute"]+=time.monotonic()-started
                 started=time.monotonic()
                 worker.flush()
@@ -76,6 +104,7 @@ def main():
                 log.info("EXECUTION | processed=%d | queue=%d | active_scanners=%d",count,bus.xlen(STREAM),len(dynamic.catalog))
                 oldest=bus.xrange(STREAM,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
+                heartbeat(path,'execution',{'rate_per_second':count/max(1,time.monotonic()-last),'queue_depth':bus.xlen(STREAM),'oldest_event_age_seconds':lag})
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",count/(time.monotonic()-last),lag,{k:round(v,2) for k,v in timings.items()})
                 count=0
                 timings=dict.fromkeys(timings,0.)
