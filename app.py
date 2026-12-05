@@ -133,7 +133,7 @@ def generate_strategies(background: BackgroundTasks):
             db.execute("INSERT INTO generation_lock VALUES(1) ON CONFLICT DO NOTHING")
             db.execute("UPDATE generation_lock SET id=id WHERE id=1")
             count=db.execute("SELECT count(*) FROM manual_batches WHERE created>?",(time.time()-86400,)).fetchone()[0]
-            limit=max(1,int(os.environ.get("MANUAL_BATCH_LIMIT","3")))
+            limit=max(1,int(os.environ.get("MANUAL_BATCH_LIMIT","10")))
             if count>=limit:
                 oldest=db.execute("SELECT min(created) FROM manual_batches WHERE created>?",(time.time()-86400,)).fetchone()[0]
                 wait=max(1,int(oldest+86400-time.time())+1)
