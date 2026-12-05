@@ -30,3 +30,29 @@ async def discover(venue):
             r.raise_for_status()
             return sorted(x["symbol"] for x in r.json()["data"] if x["symbol"].endswith("_USDT") and x["state"]==0)
         raise ValueError("Unknown venue")
+
+FRAMES={60:"1m",300:"5m",900:"15m",3600:"1h",14400:"4h",86400:"1d"}
+MEXC_FRAMES={60:"Min1",300:"Min5",900:"Min15",3600:"Min60",14400:"Hour4",86400:"Day1"}
+
+def valid_candles(rows,frame,end):
+    result={}
+    for row in rows:
+        t,o,h,l,c,v=map(float,row)
+        if all(math.isfinite(x) for x in (t,o,h,l,c,v)) and t>=0 and t%frame==0 and t+frame<=end and 0<l<=min(o,c)<=max(o,c)<=h and v>=0:
+            result[t]=(t,o,h,l,c,v)
+    return [result[t] for t in sorted(result)]
+
+async def candles(client,venue,symbol,frame,end):
+    if venue=="BINANCE":
+        r=await client.get("https://fapi.binance.com/fapi/v1/klines",params={"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000)-1,"limit":64})
+        r.raise_for_status()
+        rows=[(x[0]/1000,*x[1:6]) for x in r.json()]
+    elif venue=="MEXC":
+        r=await client.get("https://contract.mexc.com/api/v1/contract/kline/"+symbol,params={"interval":MEXC_FRAMES[frame],"start":int(end-64*frame),"end":int(end)})
+        r.raise_for_status()
+        payload=r.json()
+        if not payload.get("success"): raise ValueError("MEXC candle request failed")
+        x=payload["data"]
+        rows=zip(*(x[k] for k in ("time","open","high","low","close","vol")))
+    else: raise ValueError("Unknown venue")
+    return valid_candles(rows,frame,end)
