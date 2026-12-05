@@ -290,6 +290,34 @@ async def bitunix_universe():
 def intersect_universe(venue,universe,eligible):
     return sorted(s for s in universe if s.replace("_","") in eligible)
 
+def rank_markets(rows,venue,universe):
+    allowed={s.replace("_","") for s in universe}
+    valid=[]
+    for row in rows:
+        try:
+            symbol=row["symbol"].replace("_","")
+            change=float(row["priceChangePercent"] if venue=="BINANCE" else row["riseFallRate"])* (1 if venue=="BINANCE" else 100)
+            volume=float(row["quoteVolume"] if venue=="BINANCE" else row["amount24"])
+            if symbol in allowed and math.isfinite(change) and math.isfinite(volume) and volume>=0:
+                valid.append((venue+":"+symbol,change,volume))
+        except (KeyError,ValueError,TypeError): continue
+    if len({x[0] for x in valid})!=len(allowed): raise RuntimeError("Incomplete market ranking")
+    return {"gainers":[x[0] for x in sorted(valid,key=lambda x:(-x[1],x[0])) if x[1]>0],"losers":[x[0] for x in sorted(valid,key=lambda x:(x[1],x[0])) if x[1]<0],"volume":[x[0] for x in sorted(valid,key=lambda x:(-x[2],x[0]))]}
+
+async def ranking_loop(venue,universe,bus):
+    while True:
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                response=await client.get("https://fapi.binance.com/fapi/v1/ticker/24hr" if venue=="BINANCE" else "https://api.mexc.com/api/v1/contract/ticker")
+                response.raise_for_status()
+                payload=response.json()
+                ranks=rank_markets(payload if venue=="BINANCE" else payload["data"],venue,universe)
+                await bus.set("shortedge:market_ranks",json.dumps(ranks),ex=90)
+        except Exception:
+            await bus.delete("shortedge:market_ranks")
+            logging.exception("Market rankings unavailable")
+        await asyncio.sleep(30)
+
 async def universe_refresh(venue,universe,bus):
     while True:
         await asyncio.sleep(300)
@@ -317,6 +345,7 @@ async def production():
                     await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)
                     tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus)))
+                    tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus)))
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
                     for i in range(0,len(universe),50):
                         tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus)))
@@ -329,7 +358,7 @@ async def production():
                 except Exception as exc:
                     logging.warning("FEED FAILED | venue=%s reason=%s",venue,str(exc))
                 finally:
-                    await bus.delete("shortedge:eligible_symbols")
+                    await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks")
                     await bus.set("shortedge:active_venue","NONE")
                     for task in tasks: task.cancel()
                     await asyncio.gather(*tasks,return_exceptions=True)
