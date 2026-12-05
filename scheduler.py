@@ -41,6 +41,7 @@ def admit_forward(path):
     worker=DynamicWorker(path)
     admitted=[]
     try:
+        worker.db.execute("CREATE TABLE IF NOT EXISTS research_retired(id TEXT PRIMARY KEY, retired_ts REAL NOT NULL, reason TEXT NOT NULL)")
         worker.db.execute("CREATE TABLE IF NOT EXISTS forward_admissions(id TEXT PRIMARY KEY, admitted_ts REAL NOT NULL)")
         worker.db.commit()
         rows=f.db.execute("SELECT * FROM strategy_registry s WHERE NOT EXISTS (SELECT 1 FROM forward_admissions a WHERE a.id=s.id) AND NOT EXISTS (SELECT 1 FROM research_retired r WHERE r.id=s.id) ORDER BY created_ts,id").fetchall()
