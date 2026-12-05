@@ -27,6 +27,7 @@ class DynamicWorker:
         CREATE TABLE IF NOT EXISTS dynamic_active(id TEXT PRIMARY KEY, definition TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS dynamic_pending(id TEXT PRIMARY KEY, account_id TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL, ts REAL NOT NULL, UNIQUE(account_id,symbol));
         CREATE TABLE IF NOT EXISTS dynamic_sequence(account_id TEXT NOT NULL,symbol TEXT NOT NULL,side TEXT NOT NULL,stage INTEGER NOT NULL,started REAL NOT NULL,last_ts REAL NOT NULL,PRIMARY KEY(account_id,symbol,side));
+        CREATE TABLE IF NOT EXISTS research_prices(symbol TEXT PRIMARY KEY, ts REAL NOT NULL, price REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS dynamic_marks(symbol TEXT PRIMARY KEY, ts REAL NOT NULL);
         """)
         self.db.commit()
@@ -69,6 +70,7 @@ class DynamicWorker:
         if last and ts<last[0]:
             return
         with self.db:
+            self.db.execute("INSERT INTO research_prices VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=research_prices.ts",(symbol,ts,price))
             self.db.execute("INSERT INTO dynamic_marks VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts",(symbol,ts))
         for p in self.db.execute("SELECT * FROM research_positions WHERE symbol=? AND exit_ts IS NULL",(symbol,)).fetchall():
             if ts<=p["entry_ts"]: continue
