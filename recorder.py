@@ -1,12 +1,11 @@
 """Local research recorder. One writer per database; no live execution."""
-import sqlite3
+from storage import connect
 from reversal import Trade, ReversalRadar
 from pump import PumpRadar
 
 class Recorder:
     def __init__(self, path):
-        self.db = sqlite3.connect(path)
-        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db = connect(path)
         self.db.execute("""CREATE TABLE IF NOT EXISTS trades (
             symbol TEXT NOT NULL, trade_id TEXT NOT NULL,
             ts REAL NOT NULL, price REAL NOT NULL, size REAL NOT NULL,
@@ -27,8 +26,9 @@ class Recorder:
 
     def replay(self, symbol):
         pump, reversal = PumpRadar(), ReversalRadar()
-        for ts, price, size, side in self.db.execute(
+        for row in self.db.execute(
             "SELECT ts,price,size,aggressor FROM trades WHERE symbol=? ORDER BY ts,rowid", (symbol,)):
+            ts,price,size,side=(row[i] for i in range(4))
             trade = Trade(ts, price, size, side)
             pumps = pump.observe(symbol, ts, price)
             yield {"trade": trade, "pumps": pumps, "features": reversal.observe(symbol, trade)}
