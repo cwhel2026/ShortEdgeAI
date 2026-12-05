@@ -120,7 +120,22 @@ async def collect_group(venue,group,bus):
         report=last
         received=0
         active=set()
+        pending=[]
+        flush_at=time.monotonic()
+        async def flush():
+            if not pending: return
+            async with bus.pipeline(transaction=False) as pipe:
+                for row in pending:
+                    if venue=="BINANCE":
+                        pipe.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],"shortedge:trades",row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
+                    else:
+                        pipe.xadd("shortedge:trades",row)
+                await pipe.execute()
+            pending.clear()
         while True:
+            if pending and (len(pending)>=128 or time.monotonic()-flush_at>=.1):
+                await flush()
+                flush_at=time.monotonic()
             if time.monotonic()-report>=30:
                 logging.info("LIVE GROUP | venue=%s subscribed=%d active=%d trades=%d",venue,len(group),len(active),received)
                 report=time.monotonic()
@@ -130,16 +145,13 @@ async def collect_group(venue,group,bus):
             if venue=="MEXC" and time.monotonic()-ping>15:
                 await ws.send(json.dumps({"method":"ping"}))
                 ping=time.monotonic()
-            try: raw=await asyncio.wait_for(ws.recv(),5)
+            try: raw=await asyncio.wait_for(ws.recv(),.1 if pending else 5)
             except TimeoutError: continue
             msg=json.loads(raw)
             rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
             for row in rows:
                 if row and abs(time.time()-row["ts"])<30:
-                    if venue=="BINANCE":
-                        await bus.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],"shortedge:trades",row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
-                    else:
-                        await bus.xadd("shortedge:trades",row)
+                    pending.append(row)
                     last=time.monotonic()
                     received+=1
                     active.add(row["symbol"])
@@ -152,8 +164,8 @@ def persist_candles(path,symbol,frame,rows,end):
 
 async def warm_venue(venue,universe,path):
     async with httpx.AsyncClient(timeout=15) as client:
-        for frame in FRAMES:
-            for symbol in universe:
+        for symbol in universe:
+            for frame in FRAMES:
                 try:
                     end=int(time.time()//frame)*frame
                     rows=await candles(client,venue,symbol,frame,end)
