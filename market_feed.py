@@ -134,21 +134,26 @@ async def collect_group(venue,group,bus):
                         await bus.xadd("shortedge:trades",row)
                     last=time.monotonic()
 
-async def warm_venue(venue,universe,path):
+def persist_candles(path,symbol,frame,rows,end):
     from candles import Candles
     store=Candles(path)
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            for frame in FRAMES:
-                for symbol in universe:
-                    try:
-                        end=int(time.time()//frame)*frame
-                        rows=await candles(client,venue,symbol,frame,end)
-                        store.ingest(venue+":"+symbol.replace("_",""),frame,rows,end)
-                    except Exception as exc:
-                        logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,str(exc))
-                    await asyncio.sleep(.25)
+    try: return store.ingest(symbol,frame,rows,end)
     finally: store.close()
+
+async def warm_venue(venue,universe,path):
+    async with httpx.AsyncClient(timeout=15) as client:
+        for frame in FRAMES:
+            for symbol in universe:
+                try:
+                    end=int(time.time()//frame)*frame
+                    rows=await candles(client,venue,symbol,frame,end)
+                    started=time.monotonic()
+                    await asyncio.to_thread(persist_candles,path,venue+":"+symbol.replace("_",""),frame,rows,end)
+                    elapsed=time.monotonic()-started
+                    if elapsed>2: logging.warning("SLOW CANDLE WRITE | symbol=%s frame=%s seconds=%.2f",symbol,frame,elapsed)
+                except Exception as exc:
+                    logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,str(exc))
+                await asyncio.sleep(.25)
 
 async def warm_loop(venue,universe,path):
     while True:
