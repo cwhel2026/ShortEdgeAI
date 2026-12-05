@@ -27,8 +27,14 @@ def page(client,symbol,frame,end):
     rows=[]
     for x in data:
         ts=int(x["time"])/1000
-        if ts>=end: raise ValueError("Nonexclusive candle boundary")
-        rows.append((ts,x["open"],x["high"],x["low"],x["close"],x["baseVol"]))
+        if ts>=end: continue
+        values=tuple(float(x[k]) for k in ("open","high","low","close","baseVol"))
+        o,h,l,close,v=values
+        import math
+        if not all(math.isfinite(a) for a in (ts,*values)) or ts<0 or ts%frame or min(o,h,l,close)<=0 or l>min(o,close) or h<max(o,close) or v<0:
+            logging.warning("Invalid candle | symbol=%s frame=%s timestamp=%s OHLCV=%s",symbol,frame,ts,values)
+            continue
+        rows.append((ts,*values))
     return rows
 
 def sync(store,client,symbol,frame,days,now,pages=10):
@@ -49,16 +55,17 @@ def sync(store,client,symbol,frame,days,now,pages=10):
 def main():
     path=os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB","trades.sqlite")
     days=int(os.environ.get("BACKFILL_DAYS","90"))
+    pages=int(os.environ.get("BACKFILL_HISTORY_PAGES","0"))
     store=Candles(path)
     try:
         with httpx.Client(timeout=20) as client:
             while True:
                 try:
                     symbols=sorted({x["symbol"] for x in request(client,"tickers") if x["symbol"].endswith("USDT")})
-                    logging.info("Historical scan starting | markets=%d | target_days=%d",len(symbols),days)
+                    logging.info("Candle warmup scan starting | markets=%d | target_days=%d",len(symbols),days)
                     for symbol in symbols:
                         for frame in FRAMES:
-                            try: sync(store,client,symbol,frame,days,time.time(),pages=2)
+                            try: sync(store,client,symbol,frame,days,time.time(),pages=pages)
                             except Exception: logging.exception("Backfill failed for %s %s",symbol,frame)
                 except Exception: logging.exception("Universe discovery failed")
                 time.sleep(300)
