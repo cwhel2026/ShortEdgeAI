@@ -11,6 +11,8 @@ def main():
         raise RuntimeError("AI configuration required")
     while True:
         try:
+            from feedback import snapshot
+            snapshot(path)
             result=generate(path)
             logging.info("Daily generation result: %s",result)
         except Exception:
