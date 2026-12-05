@@ -279,8 +279,8 @@ def trade_alerts():
           ORDER BY p.entry_ts,p.id LIMIT 500""",(time.time()-3600,)).fetchall()
         alerts=[]
         for p in rows:
-            m=ledger.db.execute("""SELECT count(*),coalesce(sum(realized),0),coalesce(sum(CASE WHEN realized>0 THEN realized ELSE 0 END),0),coalesce(sum(CASE WHEN realized<0 THEN -realized ELSE 0 END),0) FROM research_positions WHERE account_id=? AND exit_ts<?""",(p["account_id"],p["entry_ts"])).fetchone()
-            n,net,gain,loss=(m[i] for i in range(4))
+            m=ledger.db.execute("""SELECT count(*) AS closed_count,coalesce(sum(realized),0) AS net_pnl,coalesce(sum(CASE WHEN realized>0 THEN realized ELSE 0 END),0) AS gross_gain,coalesce(sum(CASE WHEN realized<0 THEN -realized ELSE 0 END),0) AS gross_loss FROM research_positions WHERE account_id=? AND exit_ts<?""",(p["account_id"],p["entry_ts"])).fetchone()
+            n,net,gain,loss=(m[k] for k in ("closed_count","net_pnl","gross_gain","gross_loss"))
             if True:
                 alerts.append({**dict(p),"closed":n,"expectancy":net/n if n else None,"profit_factor":gain/loss if loss else None})
         closed=ledger.db.execute("""SELECT p.*,s.hypothesis FROM research_positions p JOIN strategy_registry s ON s.id=p.account_id JOIN research_accounts ra ON ra.id=p.account_id
