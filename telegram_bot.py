@@ -7,6 +7,13 @@ import httpx
 COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
+MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour quantitative research command centre.\n\n🧪 Paper research only · Live trading disabled\n\nChoose a section below."
+BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"]]
+LABELS={"📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
+KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
+CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
+HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
+
 def format_result(cmd,d):
     if cmd=="/status": return f"Collector: {d['status']}\nEvents: {d['events_processed']}\nLive trading: disabled"
     if cmd=="/generate": return f"Queued up to {d['max_candidates']} candidates. Check /batches."
@@ -19,6 +26,7 @@ def format_result(cmd,d):
     return "\n".join(f"{x['day']}: {x['status']}" for x in d["runs"][-15:]) or "No generation runs yet."
 
 def command(text):
+    if text.strip() in LABELS: return LABELS[text.strip()]
     text=text.strip().lower()
     if text.startswith("/"): return text.split()[0].split("@")[0]
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
@@ -39,6 +47,7 @@ def main():
             if not d.get("ok"): raise RuntimeError("Telegram rejected request")
             return d["result"]
         tg("deleteWebhook",{"drop_pending_updates":True})
+        tg("setMyCommands",{"commands":[{"command":k[1:],"description":v.split(" ",1)[-1].title()} for k,v in HEADINGS.items()]+[{"command":"start","description":"Open control centre"}]})
         logging.info("Telegram polling started")
         while True:
             try:
@@ -48,13 +57,18 @@ def main():
                     m=u.get("message",{})
                     if str(m.get("chat",{}).get("id"))!=chat or m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=chat: continue
                     cmd=command(m.get("text",""))
-                    reply=HELP
+                    reply=MENU
+                    keyboard=KEYBOARD
+                    if cmd=="/confirm":
+                        reply="✨ GENERATE STRATEGIES\n\nCreate up to 20 new research hypotheses? This uses your OpenAI API balance."
+                        keyboard=CONFIRM
                     if cmd in COMMANDS:
                         try:
                             response=client.request("POST" if cmd=="/generate" else "GET",base+COMMANDS[cmd],headers=auth)
                             reply=format_result(cmd,response.json()) if response.is_success else f"Research API returned {response.status_code}. Check configuration or generation limits."
                         except Exception: reply="Research API unavailable. Check Railway service logs."
-                    tg("sendMessage",{"chat_id":chat,"text":reply[:3900]})
+                    if cmd in HEADINGS: reply=HEADINGS[cmd]+"\n━━━━━━━━━━━━━━━━━━━━\n\n"+reply
+                    tg("sendMessage",{"chat_id":chat,"text":reply[:3900],"reply_markup":keyboard})
             except Exception:
                 logging.warning("Telegram polling failed; retrying")
                 time.sleep(5)
