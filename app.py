@@ -206,3 +206,17 @@ def universal_strategy(strategy_id:str,limit:int=100,offset:int=0):
 def research_equity():
     from equity import snapshot
     return {"accounts":snapshot(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"),time.time()),"funding_modelled":False}
+
+
+@app.get("/research/data/coverage")
+def data_coverage():
+    from candles import Candles
+    from recorder import Recorder
+    path=os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB","trades.sqlite")
+    candles=Candles(path)
+    trades=Recorder(path)
+    try:
+        return {"candles":candles.coverage(),"trades":[dict(r) for r in trades.db.execute("SELECT symbol,min(ts) AS first_ts,max(ts) AS last_ts,count(*) AS trades FROM trades GROUP BY symbol ORDER BY symbol")]}
+    finally:
+        candles.close()
+        trades.close()
