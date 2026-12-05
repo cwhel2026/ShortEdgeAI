@@ -62,7 +62,7 @@ class UniversalLedger:
                 return False
             qty=.05*a["balance"]/risk_per_unit
             fee=qty*price*.0006
-            if (used+price*qty)/10+fee>a["balance"]:
+            if (used+price*qty)/10> a["max_exposure"] or (used+price*qty)/10+fee>a["balance"]:
                 return False
             cur=self.db.execute("""INSERT INTO research_positions
               (id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires)
