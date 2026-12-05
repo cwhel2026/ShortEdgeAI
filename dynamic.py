@@ -45,6 +45,25 @@ def market_regimes(features,ts):
         if width is not None and .2<=width<=1: labels.add("compression")
     return labels if ready else {"warming"}
 
+def eligible_sides(regimes):
+    if regimes & {"warming","activity","compression"}:
+        return {"long","short"}
+    sides=set()
+    if regimes & {"bullish","oversold","pumped"}: sides.add("long")
+    if regimes & {"bearish","pumped","oversold"}: sides.add("short")
+    return sides
+
+def opportunity_score(features,ts):
+    score=0.
+    for frame in (60,300,900,3600):
+        end=features.get(("_bar_end",frame),-1)
+        if not 0<=ts-end<frame: continue
+        ret=abs(features.get(("return_pct",frame),0))
+        atr=max(.15,features.get(("atr_pct",frame),.15))
+        volume=features.get(("volume_ratio",frame),1)
+        score=max(score,min(50,20*ret/atr)+min(30,10*max(0,volume-1))+min(20,abs(features.get(("rsi",frame),50)-50)*.4))
+    return round(score,2)
+
 class DynamicWorker:
     def __init__(self,path,notional=100):
         self.ledger=UniversalLedger(path)
@@ -55,6 +74,7 @@ class DynamicWorker:
         self.last_bars={}
         self.refresh_at=0
         self.regime_counts=defaultdict(int)
+        self.opportunities={}
         self.report_at=time.monotonic()
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS dynamic_active(id TEXT PRIMARY KEY, definition TEXT NOT NULL);
@@ -151,6 +171,8 @@ class DynamicWorker:
         candidates=set().union(*(self.frame_index[frame] for frame in changed))
         if not candidates: return
         regimes=market_regimes(features,ts)
+        self.opportunities[symbol]=(ts,opportunity_score(features,ts),sorted(regimes))
+        allowed=eligible_sides(regimes)
         for regime in regimes or {"inactive"}: self.regime_counts[regime]+=1
         if time.monotonic()-self.report_at>=60:
             log.info("MARKET RADAR | candidate bar events by regime=%s",dict(self.regime_counts))
@@ -164,6 +186,7 @@ class DynamicWorker:
         for account in sorted(candidates):
             if account in occupied: continue
             spec,frames=self.catalog[account]
+            if not spec.get("sequence") and not (set(spec["entries"]) & allowed): continue
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)): continue
             event=max(times)
@@ -172,7 +195,7 @@ class DynamicWorker:
             with self.db:
                 self.db.execute("INSERT INTO dynamic_signal_clock VALUES(?,?,?) ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts",(account,symbol,event))
             side=self.sequential_direction(account,symbol,ts,spec,features)
-            if not side: continue
+            if not side or (not spec.get("sequence") and side not in allowed): continue
             id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
             with self.db:
                 cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
