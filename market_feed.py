@@ -44,11 +44,11 @@ def valid_candles(rows,frame,end):
 
 async def candles(client,venue,symbol,frame,end):
     if venue=="BINANCE":
-        r=await client.get("https://fapi.binance.com/fapi/v1/klines",params={"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000)-1,"limit":64})
+        r=await client.get("https://fapi.binance.com/fapi/v1/klines",params={"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000)-1,"limit":256})
         r.raise_for_status()
         rows=[(x[0]/1000,*x[1:6]) for x in r.json()]
     elif venue=="MEXC":
-        r=await client.get("https://contract.mexc.com/api/v1/contract/kline/"+symbol,params={"interval":MEXC_FRAMES[frame],"start":int(end-64*frame),"end":int(end)})
+        r=await client.get("https://contract.mexc.com/api/v1/contract/kline/"+symbol,params={"interval":MEXC_FRAMES[frame],"start":int(end-256*frame),"end":int(end)})
         r.raise_for_status()
         payload=r.json()
         if not payload.get("success"): raise ValueError("MEXC candle request failed")
