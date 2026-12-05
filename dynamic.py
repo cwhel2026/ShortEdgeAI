@@ -256,24 +256,30 @@ class DynamicWorker:
         if not candidates: return
         regimes=market_regimes(features,ts)
         self.opportunities[symbol]=(ts,opportunity_score(features,ts),sorted(regimes))
-        allowed=eligible_sides(regimes)
+        if not hasattr(self,"evaluation_counts"): self.evaluation_counts={}
+        
         for regime in regimes or {"inactive"}: self.regime_counts[regime]+=1
         if time.monotonic()-self.report_at>=60:
             log.info("MARKET RADAR | candidate bar events by regime=%s",dict(self.regime_counts))
+            log.info("STRATEGY EVALUATIONS | %s",self.evaluation_counts)
+            self.evaluation_counts.clear()
             self.regime_counts.clear()
             self.report_at=time.monotonic()
-        if not regimes:
-            # Sequence strategies may need quiet setup stages.
-            candidates={account for account in candidates if self.catalog[account][0].get("sequence") or (self.catalog[account][0].get("hold_seconds") or 3153600000)<=300}
-            if not candidates: return
         occupied={p["account_id"] for p in self.positions(symbol)}
         for account in sorted(candidates):
-            if account in occupied: continue
+            counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0})
+            counts["evaluated"]+=1
+            if account in occupied:
+                counts["occupied"]+=1
+                continue
             spec,frames=self.catalog[account]
             scalp=(spec.get("hold_seconds") or 3153600000)<=300
-            if not scalp and not spec.get("sequence") and not (set(spec["entries"]) & allowed): continue
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
-            if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)): continue
+            if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)):
+                counts["stale"]+=1
+                continue
+            rules=[r for group in spec["entries"].values() for r in group]+[r for stages in spec.get("sequence",{}).values() for group in stages for r in group]
+            if any((r["feature"],r["frame"]) not in features for r in rules): counts["missing"]+=1
             event=max(times)
             key=(account,symbol)
             if not self.buffered or key not in self.clocks:
@@ -287,7 +293,10 @@ class DynamicWorker:
                     self.db.execute("INSERT INTO dynamic_signal_clock VALUES(?,?,?) ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts",(account,symbol,event))
             self.clocks[key]=event
             side=self.sequential_direction(account,symbol,ts,spec,features) if spec.get("sequence") else compiled_direction(self.compiled[account],features)
-            if not side or (not scalp and not spec.get("sequence") and side not in allowed): continue
+            if not side:
+                counts["no_match"]+=1
+                continue
+            counts["signals"]+=1
             id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
             with self.db:
                 cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
