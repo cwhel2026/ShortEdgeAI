@@ -28,6 +28,10 @@ def main():
     worker=Worker(path,buffered=True)
     dynamic=DynamicWorker(path,buffered=True)
     features=Features()
+    legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
+    legacy_exposed=set()
+    refresh_at=0
+    log.info("Legacy scanner enabled=%s; existing positions and pending signals remain monitored",legacy_enabled)
     count=0
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.)
     last=time.monotonic()
@@ -45,9 +49,16 @@ def main():
                 recorder.import_batch((symbol,trade_id,trade) for _,symbol,trade_id,trade in batch)
                 timings["record"]+=time.monotonic()-started
                 started=time.monotonic()
+                dynamic.refresh_catalog()
+                if time.monotonic()>=refresh_at:
+                    legacy_exposed={r[0] for r in worker.db.execute("SELECT symbol FROM paper_positions WHERE exit_ts IS NULL UNION SELECT symbol FROM pending_signals")}
+                    refresh_at=time.monotonic()+5
                 for event_id,symbol,trade_id,trade in batch:
-                    worker.observe(symbol,trade)
-                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
+                    if legacy_enabled or symbol in legacy_exposed:
+                        worker.observe(symbol,trade)
+                    else:
+                        worker.heartbeat()
+                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {})
                     count+=1
                 timings["execute"]+=time.monotonic()-started
                 started=time.monotonic()
@@ -62,7 +73,7 @@ def main():
                     pipe.execute()
                 timings["redis"]+=time.monotonic()-started
             if time.monotonic()-last>=60:
-                log.info("EXECUTION | processed=%d | queue=%d",count,bus.xlen(STREAM))
+                log.info("EXECUTION | processed=%d | queue=%d | active_scanners=%d",count,bus.xlen(STREAM),len(dynamic.catalog))
                 oldest=bus.xrange(STREAM,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",count/(time.monotonic()-last),lag,{k:round(v,2) for k,v in timings.items()})
