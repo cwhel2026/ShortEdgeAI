@@ -177,7 +177,7 @@ class DynamicWorker:
             for side in ready:
                 self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
         return ready[0] if len(ready)==1 else None
-    def observe(self,symbol,ts,price,features):
+    def observe(self,symbol,ts,price,features,allow_entries=True):
         import math
         if not math.isfinite(ts) or not math.isfinite(price) or price<=0:
             raise ValueError("Invalid tick")
@@ -226,7 +226,7 @@ class DynamicWorker:
             row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
             spec=json.loads(row[0]) if row else None
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
-            if spec and ts-p["ts"]<=max_delay:
+            if allow_entries and spec and ts-p["ts"]<=max_delay:
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
@@ -246,6 +246,7 @@ class DynamicWorker:
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
             self.pending_cache.pop(symbol,None)
+        if not allow_entries: return
         self.refresh_catalog()
         bars={frame:features.get(("_bar_end",frame)) for frame in self.frame_index}
         previous=self.last_bars.get(symbol,{})
