@@ -32,7 +32,7 @@ from paper_view import PaperAccount
 
 @app.get("/paper/account")
 def paper_account():
-    account = PaperAccount(os.environ.get("PAPER_DB", "paper.sqlite"))
+    account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
     try:
         return account.snapshot(time.time())
     finally:
@@ -42,7 +42,7 @@ def paper_account():
 def paper_trades(limit: int = 100, offset: int = 0):
     if not 1 <= limit <= 1000 or offset < 0:
         raise HTTPException(status_code=422, detail="Invalid pagination")
-    account = PaperAccount(os.environ.get("PAPER_DB", "paper.sqlite"))
+    account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
     try:
         rows = account.db.execute(
             "SELECT * FROM paper_positions ORDER BY entry_ts DESC,id LIMIT ? OFFSET ?",
@@ -67,9 +67,9 @@ async def protect_research(request: Request, call_next):
 
 @app.get("/system/worker")
 def worker_status():
-    account = PaperAccount(os.environ.get("PAPER_DB", "paper.sqlite"))
+    account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
     try:
-        exists = account.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_health'").fetchone()
+        exists = account.db.execute("SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='worker_health'" if hasattr(account.db,"conn") else "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_health'").fetchone()
         row = account.db.execute("SELECT last_processed,events FROM worker_health WHERE id=1").fetchone() if exists else None
         age = time.time()-row[0] if row else None
         return {"status":"fresh" if age is not None and 0<=age<=30 else "stale_or_missing",
