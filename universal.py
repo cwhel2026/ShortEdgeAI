@@ -42,7 +42,8 @@ class UniversalLedger:
             daily=self.db.execute("SELECT count(*) FROM research_positions WHERE account_id=? AND entry_ts>=? AND entry_ts<?",(account,day_start,day_start+86400)).fetchone()[0]
             if daily>=6:
                 return False
-            used,count=self.db.execute("SELECT coalesce(sum(entry*qty),0),count(*) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()
+            exposure=self.db.execute("SELECT coalesce(sum(entry*qty),0),count(*) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()
+            used,count=exposure[0],exposure[1]
             if count>=max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3"))):
                 return False
             # Cooldown is based on the most recent completed position in this market.
