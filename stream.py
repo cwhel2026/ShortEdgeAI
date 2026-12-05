@@ -68,8 +68,8 @@ async def collect(group, recorder, worker):
 
 async def main():
     universe = await symbols()
-    recorder = Recorder(os.environ.get("TRADE_DB", "trades.sqlite"))
-    worker = Worker(os.environ.get("PAPER_DB", "paper.sqlite"))
+    recorder = Recorder(os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB", "trades.sqlite"))
+    worker = Worker(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
     try:
         await asyncio.gather(*(collect(universe[i:i+200], recorder, worker) for i in range(0,len(universe),200)))
     finally:
