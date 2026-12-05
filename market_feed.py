@@ -163,19 +163,32 @@ def persist_candles(path,symbol,frame,rows,end):
     finally: store.close()
 
 async def warm_venue(venue,universe,path):
+    queue=asyncio.Queue()
+    for symbol in universe: queue.put_nowait(symbol)
+    limiter=asyncio.Lock()
     async with httpx.AsyncClient(timeout=15) as client:
-        for symbol in universe:
-            for frame in FRAMES:
-                try:
-                    end=int(time.time()//frame)*frame
-                    rows=await candles(client,venue,symbol,frame,end)
-                    started=time.monotonic()
-                    await asyncio.to_thread(persist_candles,path,venue+":"+symbol.replace("_",""),frame,rows,end)
-                    elapsed=time.monotonic()-started
-                    if elapsed>2: logging.warning("SLOW CANDLE WRITE | symbol=%s frame=%s seconds=%.2f",symbol,frame,elapsed)
-                except Exception as exc:
-                    logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,str(exc))
-                await asyncio.sleep(.25)
+        async def load():
+            while True:
+                try: symbol=queue.get_nowait()
+                except asyncio.QueueEmpty: return
+                for frame in FRAMES:
+                    try:
+                        async with limiter:
+                            await asyncio.sleep(.25)
+                            end=int(time.time()//frame)*frame
+                            rows=await candles(client,venue,symbol,frame,end)
+                        started=time.monotonic()
+                        await asyncio.to_thread(persist_candles,path,venue+":"+symbol.replace("_",""),frame,rows,end)
+                        elapsed=time.monotonic()-started
+                        if elapsed>2: logging.warning("SLOW CANDLE WRITE | symbol=%s frame=%s seconds=%.2f",symbol,frame,elapsed)
+                    except httpx.HTTPStatusError as exc:
+                        logging.warning("WARMUP HTTP | status=%s symbol=%s",exc.response.status_code,symbol)
+                        if exc.response.status_code in (418,429):
+                            async with limiter: await asyncio.sleep(60)
+                    except Exception as exc:
+                        logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,str(exc))
+                queue.task_done()
+        await asyncio.gather(*(load() for _ in range(4)))
 
 async def warm_loop(venue,universe,path):
     while True:
