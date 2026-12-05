@@ -56,3 +56,46 @@ async def candles(client,venue,symbol,frame,end):
         rows=zip(*(x[k] for k in ("time","open","high","low","close","vol")))
     else: raise ValueError("Unknown venue")
     return valid_candles(rows,frame,end)
+
+import asyncio
+import json
+import logging
+import time
+from websockets.asyncio.client import connect
+
+async def probe(venue):
+    universe=await discover(venue)
+    if not universe: raise RuntimeError("Empty market universe")
+    symbol="BTCUSDT" if venue=="BINANCE" else "BTC_USDT"
+    url="wss://fstream.binance.com/ws/btcusdt@aggTrade" if venue=="BINANCE" else "wss://contract.mexc.com/edge"
+    async with connect(url,open_timeout=10) as ws:
+        if venue=="MEXC":
+            await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
+        async with asyncio.timeout(25):
+            while True:
+                msg=json.loads(await ws.recv())
+                trades=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
+                if any(t and abs(time.time()-t["ts"])<30 for t in trades): break
+    async with httpx.AsyncClient(timeout=15) as client:
+        end=int(time.time()//60)*60
+        bars=await candles(client,venue,symbol,60,end)
+        if len(bars)<26 or bars[-1][0]!=end-60 or any(b[0]-a[0]!=60 for a,b in zip(bars,bars[1:])):
+            raise RuntimeError("Insufficient contiguous candle coverage")
+    return len(universe),len(bars)
+
+async def shadow():
+    while True:
+        for venue in ("BINANCE","MEXC"):
+            try:
+                markets,bars=await probe(venue)
+                logging.info("SHADOW FEED | selected=%s markets=%d candles=%d",venue,markets,bars)
+                break
+            except Exception as exc:
+                logging.warning("SHADOW FEED | unavailable=%s reason=%s",venue,type(exc).__name__)
+        else:
+            logging.error("SHADOW FEED | no healthy provider")
+        await asyncio.sleep(60)
+
+if __name__=="__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(shadow())
