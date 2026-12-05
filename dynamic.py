@@ -199,6 +199,9 @@ class DynamicWorker:
                 self.open_cache.pop(symbol,None)
             else:
                 spec=self.catalog.get(p["account_id"],({},()))[0]
+                if not spec:
+                    row=self.db.execute("SELECT definition FROM strategy_registry WHERE id=?",(p["account_id"],)).fetchone() if self.db.execute("SELECT 1 FROM "+("information_schema.tables WHERE table_schema=current_schema() AND table_name='strategy_registry'" if hasattr(self.db,"conn") else "sqlite_master WHERE type='table' AND name='strategy_registry'")).fetchone() else None
+                    spec=json.loads(row[0]) if row else {}
                 management=spec.get("management",{})
                 sign=1 if long else -1
                 stop=p["stop"]
