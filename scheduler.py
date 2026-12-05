@@ -75,9 +75,14 @@ def main():
                 detail=json.loads(result.get("detail") or "{}")
                 if detail.get("rejected",0)>0 and detail.get("accepted_ids")==[]:
                     day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-                    logging.info("Daily recovery: %s",generate(path,day+":recovery"))
+                    recovery=generate(path,day+":recovery")
+                    logging.info("Daily recovery: %s",recovery)
+                    if recovery.get("status")=="already_attempted" and recovery.get("run_status") in ("complete","failed"):
+                        prior=json.loads(recovery.get("detail") or "{}")
+                        if not prior.get("accepted_ids"):
+                            logging.info("Daily repaired factory recovery: %s",generate(path,day+":schema-recovery"))
         except Exception:
-            logging.error("Daily generation failed; inspect architect run status")
+            logging.exception("Daily generation failed")
         try:
             logging.info("Retired overexposed accounts: %s",retire_overexposed(path))
             logging.info("Forward admissions: %s",admit_forward(path))
