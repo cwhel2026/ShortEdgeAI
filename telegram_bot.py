@@ -92,7 +92,7 @@ def main():
             response=client.get(base+"/research/trade-alerts",headers=auth)
             response.raise_for_status()
             for p in response.json()["alerts"]:
-                notify("PAPER TRADE OPENED | "+p["symbol"]+" "+p["side"].upper()+"\n"+p["hypothesis"][:180]+f"\nEntry: {p['entry']:.8g}\nStop: {p['stop']:.8g}\nTarget: {p['target']:.8g}\nPrior closed trades: {p['closed']}\nExpectancy: ${p['expectancy']:.2f}\nSimulated trade only; funding not modelled.")
+                notify("PAPER TRADE OPENED | "+p["symbol"]+" "+p["side"].upper()+"\n"+p["hypothesis"][:180]+f"\nEntry: {p['entry']:.8g}\nStop: {p['stop']:.8g}\nTarget: {p['target']:.8g}\nPrior closed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Not enough evidence'}\nSimulated trade only; funding not modelled.")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+"/ack",headers=auth)
                 ack.raise_for_status()
             response=client.get(base+"/research/batches",headers=auth)
