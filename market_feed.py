@@ -110,7 +110,7 @@ return 1
 
 async def collect_group(venue,group,bus):
     url=("wss://fstream.binance.com/market/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
-    async with connect(url,open_timeout=15) as ws:
+    async with connect(url,open_timeout=45) as ws:
         if venue=="MEXC":
             for symbol in group:
                 await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
@@ -155,6 +155,18 @@ async def warm_loop(venue,universe,path):
         await warm_venue(venue,universe,path)
         await asyncio.sleep(60)
 
+async def provider_health(venue):
+    failures=0
+    while True:
+        await asyncio.sleep(60)
+        try:
+            await probe(venue)
+            failures=0
+        except Exception as exc:
+            failures+=1
+            logging.warning("PROVIDER HEALTH | venue=%s failures=%d reason=%s",venue,failures,str(exc))
+            if failures>=3: raise RuntimeError("Provider failed three health probes")
+
 async def primary_recovery():
     while True:
         await asyncio.sleep(60)
@@ -171,6 +183,7 @@ def exposed_symbols(path):
     finally: db.close()
 
 async def monitor_group(venue,group,bus):
+    await asyncio.sleep(0.5)
     while True:
         try: await collect_group(venue,group,bus)
         except Exception as exc:
@@ -228,8 +241,11 @@ async def production():
                     universe=await discover(venue)
                     await bus.set("shortedge:active_venue",venue)
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
-                    tasks=[asyncio.create_task(collect_group(venue,universe[i:i+50],bus)) for i in range(0,len(universe),50)]
+                    for i in range(0,len(universe),50):
+                        tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus)))
+                        await asyncio.sleep(2)
                     tasks.append(asyncio.create_task(warm_loop(venue,universe,os.environ["DATABASE_URL"])))
+                    tasks.append(asyncio.create_task(provider_health(venue)))
                     if venue=="MEXC": tasks.append(asyncio.create_task(primary_recovery()))
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done: task.result()
