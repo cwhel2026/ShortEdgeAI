@@ -96,7 +96,7 @@ class DynamicWorker:
     def flush_prices(self):
         if not self.dirty_prices: return
         with self.db:
-            rows=list(self.dirty_prices.items())
+            rows=sorted(self.dirty_prices.items())
             for start in range(0,len(rows),250):
                 chunk=rows[start:start+250]
                 self.db.execute("INSERT INTO research_prices VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=research_prices.ts",tuple(v for symbol,(ts,price) in chunk for v in (symbol,ts,price)))
