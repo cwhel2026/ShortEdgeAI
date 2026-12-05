@@ -50,3 +50,31 @@ def paper_trades(limit: int = 100, offset: int = 0):
         return {"trades": [dict(row) for row in rows], "limit": limit, "offset": offset}
     finally:
         account.db.close()
+
+
+import secrets
+from fastapi import Request
+from fastapi.responses import JSONResponse
+
+@app.middleware("http")
+async def protect_research(request: Request, call_next):
+    if request.url.path.startswith(("/paper/", "/system/")):
+        token = os.environ.get("DASHBOARD_TOKEN")
+        supplied = request.headers.get("Authorization", "")
+        if not token or not secrets.compare_digest(supplied.encode(), ("Bearer "+token).encode()):
+            return JSONResponse(status_code=401, content={"detail":"Unauthorized"})
+    return await call_next(request)
+
+@app.get("/system/worker")
+def worker_status():
+    account = PaperAccount(os.environ.get("PAPER_DB", "paper.sqlite"))
+    try:
+        exists = account.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_health'").fetchone()
+        row = account.db.execute("SELECT last_processed,events FROM worker_health WHERE id=1").fetchone() if exists else None
+        age = time.time()-row[0] if row else None
+        return {"status":"fresh" if age is not None and 0<=age<=30 else "stale_or_missing",
+                "last_processed":row[0] if row else None,
+                "events_processed":row[1] if row else 0,
+                "age_seconds":age,"execution_enabled":False}
+    finally:
+        account.db.close()
