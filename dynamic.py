@@ -177,7 +177,7 @@ class DynamicWorker:
             for side in ready:
                 self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
         return ready[0] if len(ready)==1 else None
-    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None):
+    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None):
         def market_allowed(spec):
             mode=spec.get("execution",{}).get("market","all")
             if mode=="all": return True
@@ -246,8 +246,18 @@ class DynamicWorker:
                         target_pct=atr/100*management["atr_target_multiple"]
                     else:
                         stop_pct=target_pct=0
+                execution_symbol=symbol
+                if spec.get("execution",{}).get("pricing")=="bitunix":
+                    raw=symbol.split(":",1)[-1].replace("_","")
+                    ref=reference_lookup(raw) if reference_lookup else None
+                    if not ref or not 0<=ts-ref["ts"]<=2 or ref["price"]<=0:
+                        stop_pct=target_pct=0
+                    else:
+                        fill=ref["price"]*(1+sign*.0005)
+                        execution_symbol="BITUNIX:"+raw
                 if 0<stop_pct<1 and 0<target_pct<1:
-                    self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
+                    self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
+                    self.open_cache.pop(execution_symbol,None)
             self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
