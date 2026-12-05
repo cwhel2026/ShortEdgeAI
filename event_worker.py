@@ -36,7 +36,7 @@ def main():
     retry_at={}
     warm_recovered=0
     import json
-    state_key="shortedge:completed_features:v1"
+    state_key="shortedge:completed_features:v2"
     dirty_symbols=set()
     legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
     legacy_exposed=set()
@@ -81,7 +81,7 @@ def main():
                         for frame in (60,300,900,3600,14400,86400):
                             if frame not in dynamic.frame_index or features.history[symbol,frame]: continue
                             end=int(trade.ts//frame)*frame
-                            features.warm(symbol,frame,candle_store.series(symbol,frame,end-64*frame,end),trade.ts)
+                            features.warm(symbol,frame,candle_store.series(symbol,frame,end-256*frame,end),trade.ts)
                         warmed.add(symbol)
                     if dynamic.catalog:
                         for frame in (60,300,900,3600,14400,86400):
@@ -90,13 +90,13 @@ def main():
                             retry_at[key]=time.monotonic()+300
                             end=int(trade.ts//frame)*frame
                             history=features.history[key]
-                            if len(history)>=26 and history[-1][0]==int(end//frame)-1: continue
-                            rows=list(candle_store.series(symbol,frame,end-64*frame,end))
+                            if len(history)>=256 and history[-1][0]==int(end//frame)-1: continue
+                            rows=list(candle_store.series(symbol,frame,end-256*frame,end))
                             merged={int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows}
                             merged.update({bar[0]:bar for bar in history if (bar[0]+1)*frame<=end})
                             contiguous=[]
                             bucket=int(end//frame)-1
-                            while bucket in merged and len(contiguous)<64:
+                            while bucket in merged and len(contiguous)<256:
                                 contiguous.append(merged[bucket])
                                 bucket-=1
                             if len(contiguous)<=len(history) and history and history[-1][0]==int(end//frame)-1: continue
@@ -116,7 +116,7 @@ def main():
                 timings["execute"]+=time.monotonic()-started
                 started=time.monotonic()
                 worker.flush()
-                if time.monotonic()-dynamic.flush_at>=2: dynamic.flush_prices()
+                dynamic.flush_prices()
                 timings["checkpoint"]+=time.monotonic()-started
                 started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
