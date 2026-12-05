@@ -5,7 +5,7 @@ import math
 import time
 from storage import connect
 
-FEATURES={"rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","funding_rate","book_imbalance"}
+FEATURES={"rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct","funding_rate","book_imbalance"}
 OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
