@@ -12,4 +12,4 @@ dependencies = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1", "httpx>=0.27,<1", "webs
 dev = ["pytest>=8,<9"]
 
 [tool.setuptools]
-py-modules = ["app", "pump", "reversal", "recorder", "stream", "research", "strategy", "backtest", "ledger", "paper_view", "paper_engine", "worker", "storage", "performance", "factory", "universal", "dynamic", "features", "architect", "scheduler", "validation", "feedback"]
+py-modules = ["app", "pump", "reversal", "recorder", "stream", "research", "strategy", "backtest", "ledger", "paper_view", "paper_engine", "worker", "storage", "performance", "factory", "universal", "dynamic", "features", "architect", "scheduler", "validation", "feedback", "equity"]
