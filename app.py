@@ -78,3 +78,25 @@ def worker_status():
                 "age_seconds":age,"execution_enabled":False}
     finally:
         account.db.close()
+
+
+@app.get("/paper/trades/{trade_id}")
+def trade_detail(trade_id: str):
+    import json
+    account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
+    try:
+        row = account.db.execute("SELECT * FROM paper_positions WHERE id=?", (trade_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Trade not found")
+        result = dict(row)
+        for table in ("signal_context","position_excursions"):
+            exists = account.db.execute("SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=?" if hasattr(account.db,"conn") else "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+            detail = account.db.execute("SELECT * FROM "+table+" WHERE id=?", (trade_id,)).fetchone() if exists else None
+            if table=="signal_context":
+                result["signal_context"]=json.loads(detail["context"]) if detail else None
+            else:
+                result["mae_pct"]=max(0,(detail["high"]/result["entry"]-1)*100) if detail else None
+                result["mfe_pct"]=max(0,(1-detail["low"]/result["entry"])*100) if detail else None
+        return result
+    finally:
+        account.db.close()
