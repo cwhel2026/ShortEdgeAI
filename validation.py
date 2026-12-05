@@ -187,9 +187,18 @@ def run(path,trade_path=None,max_candidates=5):
             try:
                 def rows():
                     return source.db.execute("SELECT * FROM trades WHERE ts>=? AND ts<? ORDER BY ts,symbol,trade_id",(start,end))
-                train=evaluate(rows(),id,spec,start,split)
-                holdout=evaluate(rows(),id,spec,split,end)
-                return train,holdout
+                progress_db=Factory(path)
+                try:
+                    def update(phase,lo,hi,ts,n,m):
+                        with progress_db.db:
+                            progress_db.db.execute("INSERT INTO backtest_progress VALUES(?,?,?,?,?,?) ON CONFLICT(strategy_id) DO UPDATE SET phase=excluded.phase,progress=excluded.progress,ticks=excluded.ticks,markets=excluded.markets,updated_ts=excluded.updated_ts",(id,phase,max(0.,min(1.,(ts-lo)/(hi-lo))),n,m,time.time()))
+                    update("train",start,split,start,0,0)
+                    train=evaluate(rows(),id,spec,start,split,lambda ts,n,m:update("train",start,split,ts,n,m))
+                    update("holdout",split,end,split,0,0)
+                    holdout=evaluate(rows(),id,spec,split,end,lambda ts,n,m:update("holdout",split,end,ts,n,m))
+                    return train,holdout
+                finally:
+                    progress_db.db.close()
             finally:
                 source.close()
         workers=max(1,min(4,int(os.environ.get("BACKTEST_WORKERS","2"))))
@@ -197,8 +206,16 @@ def run(path,trade_path=None,max_candidates=5):
             for candidate in candidates:
                 report(candidate["id"],"queued",start,end,start,0,0)
             futures=[pool.submit(test_candidate,candidate) for candidate in candidates]
-            evaluations=[future.result() for future in futures]
-        for candidate,(train,holdout) in zip(candidates,evaluations):
+            evaluations=[]
+            for candidate,future in zip(candidates,futures):
+                try: evaluations.append(future.result())
+                except Exception:
+                    log.exception("Candidate replay failed: %s",candidate["id"][:12])
+                    report(candidate["id"],"error",start,end,start,0,0)
+                    evaluations.append(None)
+        for candidate,evaluation in zip(candidates,evaluations):
+            if evaluation is None: continue
+            train,holdout=evaluation
             id=candidate["id"]
             spec=json.loads(candidate["definition"])
             f.evidence(id,"backtest",start,split,train)
