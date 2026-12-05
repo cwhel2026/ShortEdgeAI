@@ -22,8 +22,9 @@ class Worker:
             return {"status":"out_of_order"}
         closed=self.paper.observe(symbol,trade.ts,trade.price)
         opened=[]
-        for id,strategy,ts in self.db.execute(
+        for row in self.db.execute(
             "SELECT id,strategy,ts FROM pending_signals WHERE symbol=?",(symbol,)).fetchall():
+            id,strategy,ts=row[0],row[1],row[2]
             if trade.ts<=ts:
                 continue
             active=self.db.execute("SELECT 1 FROM paper_positions WHERE symbol=? AND strategy=? AND exit_ts IS NULL",(symbol,strategy)).fetchone()
