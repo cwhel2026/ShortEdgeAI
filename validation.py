@@ -65,7 +65,7 @@ def candle_screen(store,spec,start,end,max_symbols=30):
     from collections import deque
     from dynamic import direction
     frames={r["frame"] for rules in spec["entries"].values() for r in rules}
-    if len(frames)!=1 or "sequence" in spec or any(r["feature"] in {"cvd_imbalance","funding_rate","book_imbalance","bull_flow_divergence","bear_flow_divergence"} for rules in spec["entries"].values() for r in rules):
+    if len(frames)!=1 or "sequence" in spec or spec.get("management") or any(r["feature"] in {"cvd_imbalance","funding_rate","book_imbalance","bull_flow_divergence","bear_flow_divergence"} for rules in spec["entries"].values() for r in rules):
         return {"status":"requires_tick_replay"}
     frame=next(iter(frames))
     symbols=store.db.execute("SELECT symbol FROM historical_candles WHERE frame=? AND ts>=? AND ts<? GROUP BY symbol HAVING count(*)>=64 ORDER BY symbol LIMIT ?",(frame,start,end,max_symbols)).fetchall()
@@ -89,6 +89,8 @@ def candle_screen(store,spec,start,end,max_symbols=30):
                     pnls.append(100*sign*(fill/entry-1)-.06-.06*fill/entry)
                 history.clear()
                 features.values.clear()
+                features.zones.clear()
+                features.structure.clear()
                 pending=None
                 position=None
             previous=ts
