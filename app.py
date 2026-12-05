@@ -141,7 +141,14 @@ def generate_strategies(background: BackgroundTasks):
             db.execute("INSERT INTO manual_batches VALUES(?,?)",(batch,time.time()))
     finally:
         db.close()
-    background.add_task(generate,path,batch)
+    def generate_and_admit():
+        from scheduler import retire_overexposed, admit_forward
+        try:
+            generate(path,batch)
+        finally:
+            retire_overexposed(path)
+            admit_forward(path)
+    background.add_task(generate_and_admit)
     return {"batch":batch,"status":"queued","max_candidates":20}
 
 @app.get("/research/batches")
