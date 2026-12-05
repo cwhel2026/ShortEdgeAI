@@ -282,7 +282,7 @@ def trade_alerts():
         alerts=[]
         for p in rows:
             m=ledger.db.execute("""SELECT count(*),coalesce(sum(realized),0),coalesce(sum(CASE WHEN realized>0 THEN realized ELSE 0 END),0),coalesce(sum(CASE WHEN realized<0 THEN -realized ELSE 0 END),0) FROM research_positions WHERE account_id=? AND exit_ts<?""",(p["account_id"],p["entry_ts"])).fetchone()
-            n,net,gain,loss=m
+            n,net,gain,loss=(m[i] for i in range(4))
             if n>=50 and net>0 and (loss==0 or gain/loss>=1.3):
                 alerts.append({**dict(p),"closed":n,"expectancy":net/n,"profit_factor":gain/loss if loss else None})
         return {"alerts":alerts[:10]}
@@ -364,9 +364,9 @@ def global_trade_journal(status:str="closed",symbol:str="",side:str="",legacy:bo
         if side in ("long","short"): clauses.append("p.side=?"); args.append(side)
         elif side: raise HTTPException(400,"Invalid side")
         limit=max(1,min(200,limit)); offset=max(0,offset)
-        base=" FROM research_positions p JOIN research_accounts a ON a.id=p.account_id WHERE "+" AND ".join(clauses)
+        base=" FROM research_positions p JOIN research_accounts a ON a.id=p.account_id LEFT JOIN research_position_risk r ON r.id=p.id WHERE "+" AND ".join(clauses)
         total=ledger.db.execute("SELECT count(*)"+base,tuple(args)).fetchone()[0]
-        rows=ledger.db.execute("SELECT p.*,a.initial_balance"+base+" ORDER BY p.entry_ts DESC,p.id LIMIT ? OFFSET ?",tuple(args+[limit,offset])).fetchall()
+        rows=ledger.db.execute("SELECT p.*,a.initial_balance,r.planned_risk,r.initial_stop,r.margin,r.leverage"+base+" ORDER BY p.entry_ts DESC,p.id LIMIT ? OFFSET ?",tuple(args+[limit,offset])).fetchall()
         return {"trades":[dict(r) for r in rows],"total":total,"offset":offset,"limit":limit}
     finally: ledger.db.close()
 
