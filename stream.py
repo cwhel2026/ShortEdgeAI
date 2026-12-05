@@ -1,0 +1,77 @@
+"""Public market data collector; run python -m stream."""
+import asyncio
+import json
+import logging
+import os
+import time
+import uuid
+from datetime import datetime
+import httpx
+from websockets.asyncio.client import connect
+from recorder import Recorder
+from reversal import Trade
+
+URL = "wss://fapi.bitunix.com/public/"
+log = logging.getLogger(__name__)
+
+def parse_trades(message):
+    if message.get("ch") != "trade":
+        return
+    symbol = message["symbol"]
+    for row in message["data"]:
+        raw = row["t"]
+        ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+        yield symbol, Trade(ts, float(row["p"]), float(row["v"]), row["s"].lower())
+
+async def symbols():
+    async with httpx.AsyncClient(timeout=15) as client:
+        res = await client.get("https://fapi.bitunix.com/api/v1/futures/market/tickers")
+        res.raise_for_status()
+        payload = res.json()
+        if str(payload.get("code")) != "0":
+            raise RuntimeError("Ticker discovery failed")
+        result = sorted({x["symbol"] for x in payload["data"] if x["symbol"].endswith("USDT")})
+        if not result:
+            raise RuntimeError("Empty universe")
+        return result
+
+async def collect(group, recorder):
+    delay = 1
+    while True:
+        try:
+            async with connect(URL, ping_interval=20, max_queue=128) as ws:
+                for start in range(0, len(group), 50):
+                    await ws.send(json.dumps({"op":"subscribe","args":[{"symbol":s,"ch":"trade"} for s in group[start:start+50]]}))
+                    await asyncio.sleep(0.5)
+                next_ping = time.monotonic() + 20
+                while True:
+                    if time.monotonic() >= next_ping:
+                        await ws.send(json.dumps({"op":"ping","ping":int(time.time())}))
+                        next_ping = time.monotonic() + 20
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=5)
+                    except TimeoutError:
+                        continue
+                    message = json.loads(raw)
+                    # Feed has no documented unique trade ID. Preserve each
+                    # received occurrence; reconnect duplicates remain possible.
+                    batch = uuid.uuid4().hex
+                    for i, (symbol, trade) in enumerate(parse_trades(message)):
+                        recorder.append(symbol, f"{batch}:{i}", trade)
+                    delay = 1
+        except Exception:
+            log.exception("Collector disconnected; possible data gap")
+            await asyncio.sleep(delay)
+            delay = min(delay*2, 60)
+
+async def main():
+    universe = await symbols()
+    recorder = Recorder(os.environ.get("TRADE_DB", "trades.sqlite"))
+    try:
+        await asyncio.gather(*(collect(universe[i:i+200], recorder) for i in range(0,len(universe),200)))
+    finally:
+        recorder.close()
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(main())
