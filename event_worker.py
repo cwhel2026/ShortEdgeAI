@@ -66,7 +66,7 @@ def main():
                     refresh_at=time.monotonic()+5
                 active_venue=bus.get("shortedge:active_venue") or "BITUNIX"
                 for event_id,symbol,trade_id,trade in batch:
-                    if legacy_enabled or symbol in legacy_exposed:
+                    if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
                         worker.observe(symbol,trade)
                     else:
                         worker.heartbeat()
@@ -131,6 +131,14 @@ def main():
                 oldest=bus.xrange(STREAM,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",count/(time.monotonic()-last),lag,{k:round(v,2) for k,v in timings.items()})
+                readiness={}
+                now=time.time()
+                for (symbol,frame),bars in features.history.items():
+                    venue=symbol.split(":",1)[0] if ":" in symbol else "BITUNIX"
+                    counts=readiness.setdefault(venue,{}).setdefault(frame,{"series":0,"ready":0})
+                    counts["series"]+=1
+                    if len(bars)>=26 and bars[-1][0]==int(now//frame)-1: counts["ready"]+=1
+                log.info("INDICATOR READINESS | %s",readiness)
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
                 warm_recovered=0
                 if dirty_symbols:
