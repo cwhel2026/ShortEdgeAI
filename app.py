@@ -100,3 +100,13 @@ def trade_detail(trade_id: str):
         return result
     finally:
         account.db.close()
+
+
+@app.get("/paper/strategies")
+def strategy_performance():
+    from performance import leaderboard
+    account=PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        return {"strategies":leaderboard(account.positions()),"execution_enabled":False}
+    finally:
+        account.db.close()
