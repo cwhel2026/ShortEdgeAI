@@ -79,7 +79,7 @@ class Factory:
                 (id,parent_id,body,hypothesis,time.time()))
         return id
     def evidence(self,strategy_id,phase,start,end,metrics):
-        if phase not in ("backtest","holdout","forward") or not math.isfinite(start) or not math.isfinite(end) or end<=start:
+        if phase not in ("screen","backtest","holdout","forward") or not math.isfinite(start) or not math.isfinite(end) or end<=start:
             raise ValueError("Invalid evaluation window")
         body=json.dumps(metrics,sort_keys=True,allow_nan=False)
         id=hashlib.sha256(json.dumps([strategy_id,phase,start,end,body]).encode()).hexdigest()
