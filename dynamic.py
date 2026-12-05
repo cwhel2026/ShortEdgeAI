@@ -2,6 +2,8 @@
 import json
 import hashlib
 import operator
+import logging
+log=logging.getLogger(__name__)
 from universal import UniversalLedger
 from factory import validate
 
@@ -28,6 +30,7 @@ class DynamicWorker:
         CREATE TABLE IF NOT EXISTS dynamic_pending(id TEXT PRIMARY KEY, account_id TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL, ts REAL NOT NULL, UNIQUE(account_id,symbol));
         CREATE TABLE IF NOT EXISTS dynamic_sequence(account_id TEXT NOT NULL,symbol TEXT NOT NULL,side TEXT NOT NULL,stage INTEGER NOT NULL,started REAL NOT NULL,last_ts REAL NOT NULL,PRIMARY KEY(account_id,symbol,side));
         CREATE TABLE IF NOT EXISTS research_prices(symbol TEXT PRIMARY KEY, ts REAL NOT NULL, price REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS dynamic_signal_clock(account_id TEXT NOT NULL,symbol TEXT NOT NULL,bar_ts REAL NOT NULL,PRIMARY KEY(account_id,symbol));
         CREATE TABLE IF NOT EXISTS dynamic_marks(symbol TEXT PRIMARY KEY, ts REAL NOT NULL);
         """)
         self.db.commit()
@@ -92,8 +95,19 @@ class DynamicWorker:
         for row in self.db.execute("SELECT * FROM dynamic_active").fetchall():
             account=row["id"]
             if self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol=? AND exit_ts IS NULL",(account,symbol)).fetchone(): continue
-            side=self.sequential_direction(account,symbol,ts,json.loads(row["definition"]),features)
+            spec=json.loads(row["definition"])
+            frames={r["frame"] for rules in spec["entries"].values() for r in rules}
+            frames.update(r["frame"] for stages in spec.get("sequence",{}).values() for rules in stages for r in rules)
+            times=[features.get(("_bar_end",frame),-1) for frame in frames]
+            if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)): continue
+            event=max(times)
+            clock=self.db.execute("SELECT bar_ts FROM dynamic_signal_clock WHERE account_id=? AND symbol=?",(account,symbol)).fetchone()
+            if clock and event<=clock[0]: continue
+            with self.db:
+                self.db.execute("INSERT INTO dynamic_signal_clock VALUES(?,?,?) ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts",(account,symbol,event))
+            side=self.sequential_direction(account,symbol,ts,spec,features)
             if not side: continue
             id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
             with self.db:
-                self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
+                cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
+                if cur.rowcount: log.info("SIGNAL | strategy=%s | symbol=%s | side=%s",account[:12],symbol,side)
