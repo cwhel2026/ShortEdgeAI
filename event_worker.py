@@ -24,6 +24,7 @@ def main():
     dynamic=DynamicWorker(path,buffered=True)
     features=Features()
     count=0
+    timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.)
     last=time.monotonic()
     log.info("Redis execution worker started; single replica required")
     try:
@@ -35,21 +36,33 @@ def main():
                 rows=incoming[0][1] if incoming else []
             if rows:
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
+                started=time.monotonic()
                 recorder.import_batch((symbol,trade_id,trade) for _,symbol,trade_id,trade in batch)
+                timings["record"]+=time.monotonic()-started
+                started=time.monotonic()
                 for event_id,symbol,trade_id,trade in batch:
                     worker.observe(symbol,trade)
                     dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
                     count+=1
+                timings["execute"]+=time.monotonic()-started
+                started=time.monotonic()
                 worker.flush()
                 dynamic.flush_prices()
+                timings["checkpoint"]+=time.monotonic()-started
+                started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
                 with bus.pipeline(transaction=True) as pipe:
                     pipe.xack(STREAM,GROUP,*ids)
                     pipe.xdel(STREAM,*ids)
                     pipe.execute()
+                timings["redis"]+=time.monotonic()-started
             if time.monotonic()-last>=60:
                 log.info("EXECUTION | processed=%d | queue=%d",count,bus.xlen(STREAM))
+                oldest=bus.xrange(STREAM,count=1)
+                lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
+                log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",count/(time.monotonic()-last),lag,{k:round(v,2) for k,v in timings.items()})
                 count=0
+                timings=dict.fromkeys(timings,0.)
                 last=time.monotonic()
     finally:
         recorder.close()
