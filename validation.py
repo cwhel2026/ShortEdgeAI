@@ -54,6 +54,21 @@ def evaluate(rows,id,spec,start,end,progress=None):
             pnl=sum(p["realized"] for p in closed)
             from feedback import metrics
             summary=metrics(positions)
+            import math
+            from collections import defaultdict
+            daily=defaultdict(float)
+            by_symbol=defaultdict(float)
+            for p in closed:
+                daily[int(p["exit_ts"]//86400)]+=p["realized"]
+                by_symbol[p["symbol"]]+=p["realized"]
+            days=[daily.get(d,0.) for d in range(int(start//86400),int((end-1)//86400)+1)]
+            positive=sum(max(0,x) for x in by_symbol.values())
+            concentration=max((max(0,x) for x in by_symbol.values()),default=0)/positive if positive else None
+            summary["robustness"]={"active_days":len(daily),"profitable_days":sum(x>0 for x in days),"calendar_days":len(days),"symbols_traded":len(by_symbol),"largest_positive_symbol_share":concentration,"worst_day_usd":min(days,default=0),"daily_pnl":days}
+            if len(days)>=3:
+                import statistics
+                sd=statistics.stdev(days)
+                summary["robustness"]["daily_mean_lower_bound_approx"]=statistics.mean(days)-2*sd/math.sqrt(len(days))
             return {**summary,"diagnostics":{"ticks":ticks,"markets":len(markets),"seconds":round(time.monotonic()-started,2),"rules":{k:{"checked":n,"passed":passed[k],"missing":missing[k]} for k,n in checks.items()}},"closed":len(closed),"open":len(positions)-len(closed),"net_pnl_before_funding":pnl,
                     "expectancy_usd":pnl/len(closed) if closed else None,
                     "funding_modelled":False}
@@ -173,7 +188,18 @@ def run(path,trade_path=None,max_candidates=5):
             report(id,"holdout",split,end,split,0,0)
             holdout=evaluate(replay(),id,spec,split,end,lambda ts,n,m:report(id,"holdout",split,end,ts,n,m))
             f.evidence(id,"backtest",start,split,train)
-            eligible=all(m["closed"]>=30 and m["expectancy_usd"]>0 and m["open"]==0 for m in (train,holdout))
+            reasons=[]
+            for label,m in (("train",train),("holdout",holdout)):
+                if m["closed"]<30: reasons.append(label+":insufficient_trades")
+                if m["expectancy_usd"] is None or m["expectancy_usd"]<=0: reasons.append(label+":nonpositive_expectancy")
+                if m["open"]: reasons.append(label+":unresolved_positions")
+                robustness=m["robustness"]
+                if robustness["active_days"]<2: reasons.append(label+":insufficient_active_days")
+                if robustness["symbols_traded"]<3: reasons.append(label+":insufficient_symbol_diversity")
+                share=robustness["largest_positive_symbol_share"]
+                if share is not None and share>.75: reasons.append(label+":concentrated_profit")
+            eligible=not reasons
+            holdout["admission_reasons"]=reasons
             holdout["eligible_for_paper"]=eligible
             f.evidence(id,"holdout",split,end,holdout)
             if eligible: live.activate(id,spec)
