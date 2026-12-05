@@ -28,20 +28,23 @@ def main():
     log.info("Redis execution worker started; single replica required")
     try:
         while True:
-            pending=bus.xreadgroup(GROUP,"primary",{STREAM:"0"},count=100)
+            pending=bus.xreadgroup(GROUP,"primary",{STREAM:"0"},count=250)
             rows=pending[0][1] if pending else []
             if not rows:
                 incoming=bus.xreadgroup(GROUP,"primary",{STREAM:">"},count=100,block=1000)
                 rows=incoming[0][1] if incoming else []
-            for event_id,data in rows:
-                trade=Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])
-                symbol=data["symbol"]
-                recorder.append(symbol,data["id"],trade)
-                worker.observe(symbol,trade)
-                dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
-                bus.xack(STREAM,GROUP,event_id)
-                bus.xdel(STREAM,event_id)
-                count+=1
+            if rows:
+                batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
+                recorder.import_batch((symbol,trade_id,trade) for _,symbol,trade_id,trade in batch)
+                for event_id,symbol,trade_id,trade in batch:
+                    worker.observe(symbol,trade)
+                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
+                    count+=1
+                ids=[event_id for event_id,_,_,_ in batch]
+                with bus.pipeline(transaction=True) as pipe:
+                    pipe.xack(STREAM,GROUP,*ids)
+                    pipe.xdel(STREAM,*ids)
+                    pipe.execute()
             if time.monotonic()-last>=60:
                 log.info("EXECUTION | processed=%d | queue=%d",count,bus.xlen(STREAM))
                 count=0
