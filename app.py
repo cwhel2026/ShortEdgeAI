@@ -24,3 +24,29 @@ async def tickers():
         return {"source": "bitunix", "count": len(data), "tickers": data}
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         raise HTTPException(status_code=502, detail="Market data unavailable") from exc
+
+
+import os
+import time
+from paper_view import PaperAccount
+
+@app.get("/paper/account")
+def paper_account():
+    account = PaperAccount(os.environ.get("PAPER_DB", "paper.sqlite"))
+    try:
+        return account.snapshot(time.time())
+    finally:
+        account.db.close()
+
+@app.get("/paper/trades")
+def paper_trades(limit: int = 100, offset: int = 0):
+    if not 1 <= limit <= 1000 or offset < 0:
+        raise HTTPException(status_code=422, detail="Invalid pagination")
+    account = PaperAccount(os.environ.get("PAPER_DB", "paper.sqlite"))
+    try:
+        rows = account.db.execute(
+            "SELECT * FROM paper_positions ORDER BY entry_ts DESC,id LIMIT ? OFFSET ?",
+            (limit, offset))
+        return {"trades": [dict(row) for row in rows], "limit": limit, "offset": offset}
+    finally:
+        account.db.close()
