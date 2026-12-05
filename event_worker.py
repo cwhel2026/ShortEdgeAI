@@ -33,6 +33,9 @@ def main():
     from candles import Candles
     candle_store=Candles(path)
     warmed=set()
+    import json
+    state_key="shortedge:completed_features:v1"
+    dirty_symbols=set()
     legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
     legacy_exposed=set()
     refresh_at=0
@@ -65,17 +68,26 @@ def main():
                     else:
                         worker.heartbeat()
                     if dynamic.catalog and symbol not in warmed:
+                        saved=bus.hget(state_key,symbol)
+                        if saved:
+                            for frame,bars in json.loads(saved):
+                                frame=int(frame)
+                                for bar in bars:
+                                    if (bar[0]+1)*frame<=trade.ts:
+                                        features.history[symbol,frame].append(bar)
+                                        features.calculate(symbol,frame,features.history[symbol,frame])
                         for frame in (60,300,900,3600,14400,86400):
-                            if frame not in dynamic.frame_index: continue
+                            if frame not in dynamic.frame_index or features.history[symbol,frame]: continue
                             end=int(trade.ts//frame)*frame
                             features.warm(symbol,frame,candle_store.series(symbol,frame,end-64*frame,end),trade.ts)
                         warmed.add(symbol)
                     dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {})
+                    if dynamic.catalog: dirty_symbols.add(symbol)
                     count+=1
                 timings["execute"]+=time.monotonic()-started
                 started=time.monotonic()
                 worker.flush()
-                dynamic.flush_prices()
+                if time.monotonic()-dynamic.flush_at>=2: dynamic.flush_prices()
                 timings["checkpoint"]+=time.monotonic()-started
                 started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
@@ -89,6 +101,13 @@ def main():
                 oldest=bus.xrange(STREAM,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",count/(time.monotonic()-last),lag,{k:round(v,2) for k,v in timings.items()})
+                if dirty_symbols:
+                    with bus.pipeline(transaction=False) as pipe:
+                        for symbol in dirty_symbols:
+                            state=[[frame,list(bars)] for (sym,frame),bars in features.history.items() if sym==symbol and bars]
+                            if state: pipe.hset(state_key,symbol,json.dumps(state))
+                        pipe.execute()
+                    dirty_symbols.clear()
                 count=0
                 timings=dict.fromkeys(timings,0.)
                 last=time.monotonic()
