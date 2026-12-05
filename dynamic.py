@@ -278,7 +278,11 @@ class DynamicWorker:
                 counts["stale"]+=1
                 continue
             rules=[r for group in spec["entries"].values() for r in group]+[r for stages in spec.get("sequence",{}).values() for group in stages for r in group]
-            if any((r["feature"],r["frame"]) not in features for r in rules): counts["missing"]+=1
+            missing={f'{r["feature"]}@{r["frame"]}s' for r in rules if (r["feature"],r["frame"]) not in features}
+            if missing:
+                counts["missing"]+=1
+                details=counts.setdefault("missing_features",{})
+                for name in missing: details[name]=details.get(name,0)+1
             event=max(times)
             key=(account,symbol)
             if not self.buffered or key not in self.clocks:
