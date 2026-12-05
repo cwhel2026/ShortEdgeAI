@@ -287,4 +287,8 @@ class DynamicWorker:
             with self.db:
                 cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
                 self.pending_cache.pop(symbol,None)
-                if cur.rowcount: log.info("SIGNAL | strategy=%s | symbol=%s | side=%s",account[:12],symbol,side)
+                if cur.rowcount:
+                    self.db.execute("CREATE TABLE IF NOT EXISTS research_entry_context(id TEXT PRIMARY KEY, context TEXT NOT NULL)")
+                    context={"signal_ts":ts,"signal_price":price,"regimes":sorted(regimes),"rules":[{**rule,"observed":features.get((rule["feature"],rule["frame"])),"bar_end":features.get(("_bar_end",rule["frame"]))} for rule in spec["entries"][side]],"sequence_definition":spec.get("sequence",{}).get(side,[])}
+                    self.db.execute("INSERT INTO research_entry_context VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(context)))
+                    log.info("SIGNAL | strategy=%s | symbol=%s | side=%s",account[:12],symbol,side)
