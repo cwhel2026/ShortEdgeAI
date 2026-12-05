@@ -70,6 +70,7 @@ def candle_screen(store,spec,start,end,max_symbols=30):
     frame=next(iter(frames))
     symbols=store.db.execute("SELECT symbol FROM historical_candles WHERE frame=? AND ts>=? AND ts<? GROUP BY symbol HAVING count(*)>=64 ORDER BY symbol LIMIT ?",(frame,start,end,max_symbols)).fetchall()
     pnls=[]
+    unresolved=0
     tested=0
     for row in symbols:
         symbol=row[0]
@@ -82,6 +83,10 @@ def candle_screen(store,spec,start,end,max_symbols=30):
         for b in store.series(symbol,frame,start,end):
             ts=b["ts"]
             if previous is not None and ts!=previous+frame:
+                if position:
+                    sign,entry,entered,stop,target=position
+                    fill=b["open"]*(1-sign*.0005)
+                    pnls.append(100*sign*(fill/entry-1)-.06-.06*fill/entry)
                 history.clear()
                 features.values.clear()
                 pending=None
@@ -108,7 +113,8 @@ def candle_screen(store,spec,start,end,max_symbols=30):
             features.calculate(symbol,frame,history)
             if position is None and len(history)>=26:
                 pending=direction(spec,features.values[symbol])
-    return {"status":"preliminary" if tested else "insufficient_candles","symbols":tested,"closed":len(pnls),"net_pnl_before_funding":sum(pnls),"expectancy_usd":sum(pnls)/len(pnls) if pnls else None,"funding_modelled":False,"independent_symbol_positions":True}
+        if position: unresolved+=1
+    return {"unresolved_positions":unresolved,"status":"preliminary" if tested else "insufficient_candles","symbols":tested,"closed":len(pnls),"net_pnl_before_funding":sum(pnls),"expectancy_usd":sum(pnls)/len(pnls) if pnls else None,"funding_modelled":False,"independent_symbol_positions":True}
 
 def run_screens(path,max_candidates=5):
     import time
