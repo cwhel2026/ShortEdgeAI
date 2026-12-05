@@ -1,7 +1,7 @@
 """Real PostgreSQL checks, enabled in CI. Never points at production."""
 import os
 import uuid
-from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode
+from urllib.parse import urlsplit,urlunsplit,parse_qsl,urlencode,quote
 import pytest
 
 @pytest.fixture
@@ -14,7 +14,7 @@ def pg_path():
     with psycopg.connect(url,autocommit=True) as admin:
         admin.execute(sql.SQL('CREATE SCHEMA {}').format(sql.Identifier(schema)))
         parts=urlsplit(url);query=dict(parse_qsl(parts.query));query['options']='-c search_path='+schema
-        try:yield urlunsplit((*parts[:3],urlencode(query),parts.fragment))
+        try:yield urlunsplit((*parts[:3],urlencode(query,quote_via=quote),parts.fragment))
         finally:admin.execute(sql.SQL('DROP SCHEMA {} CASCADE').format(sql.Identifier(schema)))
 
 def test_postgres_transactions_and_ledger(pg_path):

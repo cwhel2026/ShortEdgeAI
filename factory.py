@@ -30,7 +30,7 @@ def validate(spec):
         if not isinstance(rules,list) or not 1<=len(rules)<=20:
             raise ValueError("Invalid rule count")
         for rule in rules:
-            if set(rule)!={"feature","frame","op","value"} or rule["feature"] not in FEATURES or rule["frame"] not in FRAMES or rule["op"] not in OPS:
+            if set(rule)!={"feature","frame","op","value"} or rule["feature"] not in FEATURES or (type(rule["frame"]) is not int or rule["frame"] not in FRAMES) or rule["op"] not in OPS:
                 raise ValueError("Unsupported rule")
             if type(rule["value"]) not in (int,float) or not math.isfinite(rule["value"]):
                 raise ValueError("Invalid threshold")

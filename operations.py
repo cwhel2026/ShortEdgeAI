@@ -1,6 +1,7 @@
 """Bounded read models for research operations; all values come from stored state."""
 import json
 import time
+from functools import lru_cache
 from collections import defaultdict
 from storage import connect
 from jobs import Jobs
@@ -10,6 +11,7 @@ from lifecycle import Lifecycle
 from factory import Factory
 
 
+@lru_cache(maxsize=8)
 def initialize(path):
     for cls in (Factory,DynamicWorker,Jobs,Budget,Lifecycle):
         obj=cls(path);obj.db.close()

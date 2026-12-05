@@ -13,6 +13,11 @@ class Postgres:
         sql=sql.replace("?", "%s").replace("ORDER BY ts,rowid","ORDER BY ts,trade_id")
         if "INSERT OR IGNORE INTO" in sql:
             sql=sql.replace("INSERT OR IGNORE INTO","INSERT INTO")+" ON CONFLICT DO NOTHING"
+        if sql.lstrip().upper().startswith('CREATE '):
+            # PostgreSQL IF NOT EXISTS alone does not serialize concurrent catalog creation.
+            with self.conn.transaction():
+                self.conn.execute('SELECT pg_advisory_xact_lock(734820192)')
+                return Cursor(self.conn.execute(sql,params))
         return Cursor(self.conn.execute(sql,params))
     def executescript(self,sql):
         for statement in sql.split(";"):
