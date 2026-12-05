@@ -13,11 +13,13 @@ def binance_trade(message):
     if x.get("e")!="aggTrade": return None
     return trade("BINANCE",x["s"],x["a"],x["T"]/1000,x["p"],x["q"],"sell" if x["m"] else "buy")
 
+MEXC_SIZES={}
+
 def mexc_trades(message):
     if message.get("channel")!="push.deal": return []
     rows=message["data"]
     if isinstance(rows,dict): rows=[rows]
-    return [trade("MEXC",message["symbol"],x.get("id",str(x["t"])+":"+str(x["p"])+":"+str(x["v"])),x["t"]/1000,x["p"],x["v"],{1:"buy",2:"sell"}[x["T"]]) for x in rows]
+    return [trade("MEXC",message["symbol"],x.get("id",str(x["t"])+":"+str(x["p"])+":"+str(x["v"])),x["t"]/1000,x["p"],float(x["v"])*MEXC_SIZES.get(message["symbol"],1),{1:"buy",2:"sell"}[x["T"]]) for x in rows]
 
 async def discover(venue):
     async with httpx.AsyncClient(timeout=15) as c:
@@ -28,7 +30,9 @@ async def discover(venue):
         if venue=="MEXC":
             r=await c.get("https://api.mexc.com/api/v1/contract/detail")
             r.raise_for_status()
-            return sorted(x["symbol"] for x in r.json()["data"] if x["symbol"].endswith("_USDT") and x["state"]==0)
+            rows=[x for x in r.json()["data"] if x["symbol"].endswith("_USDT") and x["state"]==0 and float(x.get("contractSize",0))>0]
+            MEXC_SIZES.update({x["symbol"]:float(x["contractSize"]) for x in rows})
+            return sorted(x["symbol"] for x in rows)
         raise ValueError("Unknown venue")
 
 FRAMES={60:"1m",300:"5m",900:"15m",3600:"1h",14400:"4h",86400:"1d"}
@@ -53,7 +57,7 @@ async def candles(client,venue,symbol,frame,end):
         payload=r.json()
         if not payload.get("success"): raise ValueError("MEXC candle request failed")
         x=payload["data"]
-        rows=zip(*(x[k] for k in ("time","open","high","low","close","vol")))
+        rows=((t,o,h,l,c,float(v)*MEXC_SIZES[symbol]) for t,o,h,l,c,v in zip(*(x[k] for k in ("time","open","high","low","close","vol"))))
     else: raise ValueError("Unknown venue")
     return valid_candles(rows,frame,end)
 
@@ -151,6 +155,14 @@ async def warm_loop(venue,universe,path):
         await warm_venue(venue,universe,path)
         await asyncio.sleep(60)
 
+async def primary_recovery():
+    while True:
+        await asyncio.sleep(60)
+        try: await probe("BINANCE")
+        except Exception: continue
+        logging.info("PRIMARY RECOVERED | switching to BINANCE")
+        return
+
 async def production():
     import os
     from redis.asyncio import Redis
@@ -162,14 +174,17 @@ async def production():
                 try:
                     await probe(venue)
                     universe=await discover(venue)
+                    await bus.set("shortedge:active_venue",venue)
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
                     tasks=[asyncio.create_task(collect_group(venue,universe[i:i+50],bus)) for i in range(0,len(universe),50)]
                     tasks.append(asyncio.create_task(warm_loop(venue,universe,os.environ["DATABASE_URL"])))
+                    if venue=="MEXC": tasks.append(asyncio.create_task(primary_recovery()))
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done: task.result()
                 except Exception as exc:
                     logging.warning("FEED FAILED | venue=%s reason=%s",venue,str(exc))
                 finally:
+                    await bus.set("shortedge:active_venue","NONE")
                     for task in tasks: task.cancel()
                     await asyncio.gather(*tasks,return_exceptions=True)
             await asyncio.sleep(10)
