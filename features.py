@@ -3,6 +3,13 @@ from collections import defaultdict,deque
 from factory import FRAMES
 import statistics
 
+def wilder(values,period):
+    if len(values)<period: raise ValueError('Insufficient history')
+    result=sum(values[:period])/period
+    for value in values[period:]: result+=(value-result)/period
+    return result
+
+
 class Features:
     def __init__(self):
         self.current={}
@@ -86,9 +93,9 @@ class Features:
             closes=[x[2] for x in bars]
             avg=statistics.mean(x[3] for x in bars[-21:-1])
             if avg>0: v["volume_ratio",frame]=b[3]/avg
-            changes=[y-x for x,y in zip(closes[-15:-1],closes[-14:])]
-            gain=sum(max(x,0) for x in changes)
-            loss=sum(max(-x,0) for x in changes)
+            changes=[y-x for x,y in zip(closes,closes[1:])]
+            gain=wilder([max(x,0) for x in changes],14)
+            loss=wilder([max(-x,0) for x in changes],14)
             v["rsi",frame]=100*gain/(gain+loss) if gain+loss else 50
             ema=closes[0]
             for c in closes[1:]: ema+=2/21*(c-ema)
@@ -131,9 +138,9 @@ class Features:
             v["premium_zone",frame]=int(b[2]>(resistance+support)/2)
             v["range_position",frame]=(b[2]-support)/(resistance-support) if resistance>support else .5
             v["bear_breakout_pct",frame]=(support/b[2]-1)*100
-            bars=list(h)[-15:]
+            bars=list(h)
             tr=[max(y[5]-y[6],abs(y[5]-x[2]),abs(y[6]-x[2])) for x,y in zip(bars,bars[1:])]
-            v["atr_pct",frame]=statistics.mean(tr)/b[2]*100
+            v["atr_pct",frame]=wilder(tr,14)/b[2]*100
 
         if len(h)>=21:
             bars=list(h)[-21:]
