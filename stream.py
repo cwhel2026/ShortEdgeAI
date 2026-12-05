@@ -65,6 +65,8 @@ async def collect(group, recorder, worker, dynamic, features):
                     except TimeoutError:
                         continue
                     message = json.loads(raw)
+                    if message.get("op")=="subscribe" or message.get("event")=="subscribe":
+                        log.info("Subscription response | %s",str(message)[:500])
                     # Feed has no documented unique trade ID. Preserve each
                     # received occurrence; reconnect duplicates remain possible.
                     batch = uuid.uuid4().hex
@@ -88,7 +90,22 @@ async def main():
     dynamic=DynamicWorker(os.environ.get('DATABASE_URL') or os.environ.get('PAPER_DB','paper.sqlite'))
     features=Features()
     try:
-        await asyncio.gather(*(collect(universe[i:i+200], recorder, worker, dynamic, features) for i in range(0,len(universe),200)))
+        while True:
+            tasks=[asyncio.create_task(collect(universe[i:i+200],recorder,worker,dynamic,features)) for i in range(0,len(universe),200)]
+            try:
+                while True:
+                    await asyncio.sleep(900)
+                    try: updated=await symbols()
+                    except Exception:
+                        log.warning("Universe refresh failed; retaining subscriptions")
+                        continue
+                    if updated!=universe:
+                        log.info("Universe changed | old=%d | new=%d",len(universe),len(updated))
+                        universe=updated
+                        break
+            finally:
+                for task in tasks: task.cancel()
+                await asyncio.gather(*tasks,return_exceptions=True)
     finally:
         dynamic.db.close()
         recorder.close()
