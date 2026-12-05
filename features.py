@@ -18,8 +18,8 @@ class Features:
                 h=self.history[key]
                 if bucket!=bar[0]+1:
                     h.clear()
-                    for feature in ("rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct"):
-                        self.values[symbol].pop((feature,frame),None)
+                    for feature in list(self.values[symbol]):
+                        if feature[1]==frame: self.values[symbol].pop(feature,None)
                 else:
                     h.append(bar)
                     self.calculate(symbol,frame,h)
@@ -36,6 +36,16 @@ class Features:
     def calculate(self,symbol,frame,h):
         b=h[-1]
         v=self.values[symbol]
+        v["_bar_end",frame]=(b[0]+1)*frame
+        span=b[5]-b[6]
+        v["body_pct",frame]=abs(b[2]-b[1])/b[1]*100
+        v["upper_wick_ratio",frame]=(b[5]-max(b[1],b[2]))/span if span else 0
+        v["lower_wick_ratio",frame]=(min(b[1],b[2])-b[6])/span if span else 0
+        if len(h)>=2:
+            p=h[-2]
+            v["bull_engulfing",frame]=int(p[2]<p[1] and b[2]>b[1] and b[1]<=p[2] and b[2]>=p[1])
+            v["bear_engulfing",frame]=int(p[2]>p[1] and b[2]<b[1] and b[1]>=p[2] and b[2]<=p[1])
+            v["inside_bar",frame]=int(b[5]<=p[5] and b[6]>=p[6])
         v["return_pct",frame]=(b[2]/b[1]-1)*100
         v["cvd_imbalance",frame]=b[4]/b[3] if b[3] else 0
         if len(h)>=21:
@@ -63,3 +73,11 @@ class Features:
             v["resistance_distance",frame]=(resistance/b[2]-1)*100
             v["support_distance",frame]=(b[2]/support-1)*100
             v["breakout_pct",frame]=(b[2]/resistance-1)*100
+
+            v["bull_sweep",frame]=int(b[6]<support and b[2]>support)
+            v["bear_sweep",frame]=int(b[5]>resistance and b[2]<resistance)
+            v["range_position",frame]=(b[2]-support)/(resistance-support) if resistance>support else .5
+            v["bear_breakout_pct",frame]=(support/b[2]-1)*100
+            bars=list(h)[-15:]
+            tr=[max(y[5]-y[6],abs(y[5]-x[2]),abs(y[6]-x[2])) for x,y in zip(bars,bars[1:])]
+            v["atr_pct",frame]=statistics.mean(tr)/b[2]*100
