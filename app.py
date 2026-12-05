@@ -347,3 +347,76 @@ def research_trade_chart(trade_id:str):
     finally:
         store.close()
         ledger.db.close()
+
+
+@app.get("/research/v2/trades")
+def global_trade_journal(status:str="closed",symbol:str="",side:str="",legacy:bool=False,offset:int=0,limit:int=100):
+    from universal import UniversalLedger
+    ledger=UniversalLedger(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        clauses=["1=1"]
+        args=[]
+        if status=="closed": clauses.append("p.exit_ts IS NOT NULL")
+        elif status=="open": clauses.append("p.exit_ts IS NULL")
+        elif status!="all": raise HTTPException(400,"Invalid status")
+        if not legacy: clauses.append("a.initial_balance=1000")
+        if symbol: clauses.append("p.symbol LIKE ?"); args.append("%"+symbol.upper()+"%")
+        if side in ("long","short"): clauses.append("p.side=?"); args.append(side)
+        elif side: raise HTTPException(400,"Invalid side")
+        limit=max(1,min(200,limit)); offset=max(0,offset)
+        base=" FROM research_positions p JOIN research_accounts a ON a.id=p.account_id LEFT JOIN research_position_risk r ON r.id=p.id WHERE "+" AND ".join(clauses)
+        total=ledger.db.execute("SELECT count(*)"+base,tuple(args)).fetchone()[0]
+        rows=ledger.db.execute("SELECT p.*,a.initial_balance,r.planned_risk,r.initial_stop,r.margin,r.leverage"+base+" ORDER BY p.entry_ts DESC,p.id LIMIT ? OFFSET ?",tuple(args+[limit,offset])).fetchall()
+        return {"trades":[dict(r) for r in rows],"total":total,"offset":offset,"limit":limit}
+    finally: ledger.db.close()
+
+
+@app.get("/research/v2/analytics/{account_id}")
+def strategy_analytics(account_id:str):
+    from universal import UniversalLedger
+    from collections import defaultdict
+    ledger=UniversalLedger(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        a=ledger.db.execute("SELECT * FROM research_accounts WHERE id=?",(account_id,)).fetchone()
+        if not a: raise HTTPException(404,"Account not found")
+        rows=ledger.db.execute("SELECT * FROM research_positions WHERE account_id=? AND exit_ts IS NOT NULL ORDER BY exit_ts,id",(account_id,)).fetchall()
+        groups=defaultdict(list)
+        balance=peak=a["initial_balance"]
+        drawdown=0
+        curve=[]
+        for p in rows:
+            pnl=p["realized"]
+            balance+=pnl
+            peak=max(peak,balance)
+            drawdown=max(drawdown,(peak-balance)/peak if peak>0 else 0)
+            curve.append({"ts":p["exit_ts"],"balance":balance})
+            groups[("market",p["symbol"])].append(pnl)
+            groups[("direction",p["side"])].append(pnl)
+            groups[("entry_hour_utc",str(int(p["entry_ts"]//3600)%24))].append(pnl)
+            groups[("exit_reason",p["reason"] or "unknown")].append(pnl)
+        def stats(values):
+            n=len(values); gain=sum(x for x in values if x>0); loss=-sum(x for x in values if x<0)
+            return {"trades":n,"net":sum(values),"expectancy":sum(values)/n if n else None,"win_rate":sum(x>0 for x in values)/n if n else None,"profit_factor":gain/loss if loss else None}
+        return {"account_id":account_id,"initial_balance":a["initial_balance"],"summary":stats([p["realized"] for p in rows]),"realized_drawdown_pct":drawdown*100,"sample_status":"limited" if len(rows)<50 else "observed","curve":curve[-2000:],"breakdowns":[{"dimension":k[0],"group":k[1],**stats(v)} for k,v in sorted(groups.items())],"failure_observations":[{"dimension":k[0],"group":k[1],**stats(v)} for k,v in sorted(groups.items()) if len(v)>=10 and sum(v)<0],"funding_modelled":False}
+    finally: ledger.db.close()
+
+
+from fastapi import WebSocket, WebSocketDisconnect
+import asyncio
+
+@app.websocket("/research/v2/live")
+async def live_research(websocket:WebSocket):
+    await websocket.accept()
+    try:
+        supplied=await asyncio.wait_for(websocket.receive_text(),timeout=5)
+        token=os.environ.get("DASHBOARD_TOKEN")
+        if not token or not secrets.compare_digest(supplied.encode(),token.encode()):
+            await websocket.close(code=1008)
+            return
+        while True:
+            data=await asyncio.to_thread(research_equity)
+            health=await asyncio.to_thread(worker_status)
+            await websocket.send_json({"accounts":data["accounts"],"health":health,"ts":time.time()})
+            await asyncio.sleep(5)
+    except (WebSocketDisconnect,asyncio.TimeoutError):
+        return
