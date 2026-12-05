@@ -65,10 +65,16 @@ def opportunity_score(features,ts):
     return round(score,2)
 
 class DynamicWorker:
-    def __init__(self,path,notional=100):
+    def __init__(self,path,notional=100,buffered=False):
         self.ledger=UniversalLedger(path)
         self.db=self.ledger.db
         self.notional=notional
+        self.buffered=buffered
+        self.marks={}
+        self.dirty_prices={}
+        self.open_cache={}
+        self.pending_cache={}
+        self.flush_at=time.monotonic()
         self.catalog={}
         self.frame_index=defaultdict(set)
         self.last_bars={}
@@ -87,6 +93,22 @@ class DynamicWorker:
         self.db.execute("CREATE INDEX IF NOT EXISTS dynamic_pending_symbol ON dynamic_pending(symbol)")
         self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
         self.db.commit()
+    def flush_prices(self):
+        if not self.dirty_prices: return
+        with self.db:
+            for symbol,(ts,price) in self.dirty_prices.items():
+                self.db.execute("INSERT INTO research_prices VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=research_prices.ts",(symbol,ts,price))
+                self.db.execute("INSERT INTO dynamic_marks VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts WHERE excluded.ts>=dynamic_marks.ts",(symbol,ts))
+        self.dirty_prices.clear()
+        self.flush_at=time.monotonic()
+    def positions(self,symbol):
+        if not self.buffered or symbol not in self.open_cache:
+            self.open_cache[symbol]=self.db.execute("SELECT * FROM research_positions WHERE symbol=? AND exit_ts IS NULL",(symbol,)).fetchall()
+        return self.open_cache[symbol]
+    def pending(self,symbol):
+        if not self.buffered or symbol not in self.pending_cache:
+            self.pending_cache[symbol]=self.db.execute("SELECT * FROM dynamic_pending WHERE symbol=?",(symbol,)).fetchall()
+        return self.pending_cache[symbol]
     def refresh_catalog(self):
         now=time.monotonic()
         if now<self.refresh_at: return
@@ -140,20 +162,22 @@ class DynamicWorker:
         import math
         if not math.isfinite(ts) or not math.isfinite(price) or price<=0:
             raise ValueError("Invalid tick")
-        last=self.db.execute("SELECT ts FROM dynamic_marks WHERE symbol=?",(symbol,)).fetchone()
-        if last and ts<last[0]:
-            return
-        with self.db:
-            self.db.execute("INSERT INTO research_prices VALUES(?,?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=research_prices.ts",(symbol,ts,price))
-            self.db.execute("INSERT INTO dynamic_marks VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts",(symbol,ts))
-        for p in self.db.execute("SELECT * FROM research_positions WHERE symbol=? AND exit_ts IS NULL",(symbol,)).fetchall():
+        if not self.buffered or symbol not in self.marks:
+            last=self.db.execute("SELECT ts FROM dynamic_marks WHERE symbol=?",(symbol,)).fetchone()
+            self.marks[symbol]=last[0] if last else float("-inf")
+        if ts<self.marks[symbol]: return
+        self.marks[symbol]=ts
+        self.dirty_prices[symbol]=(ts,price)
+        if not self.buffered or time.monotonic()-self.flush_at>=2: self.flush_prices()
+        for p in self.positions(symbol):
             if ts<=p["entry_ts"]: continue
             long=p["side"]=="long"
             reason="stop" if (price<=p["stop"] if long else price>=p["stop"]) else "target" if (price>=p["target"] if long else price<=p["target"]) else "timeout" if ts>=p["expires"] else None
             if reason:
                 fill=price*(.9995 if long else 1.0005)
                 self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
-        for p in self.db.execute("SELECT * FROM dynamic_pending WHERE symbol=?",(symbol,)).fetchall():
+                self.open_cache.pop(symbol,None)
+        for p in self.pending(symbol):
             if ts<=p["ts"]: continue
             row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
             if row and ts-p["ts"]<=30:
@@ -161,8 +185,10 @@ class DynamicWorker:
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
                 self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*spec["stop_pct"]),fill*(1+sign*spec["target_pct"]),ts+spec["hold_seconds"])
+            self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
+            self.pending_cache.pop(symbol,None)
         self.refresh_catalog()
         bars={frame:features.get(("_bar_end",frame)) for frame in self.frame_index}
         previous=self.last_bars.get(symbol,{})
@@ -182,7 +208,7 @@ class DynamicWorker:
             # Sequence strategies may need quiet setup stages.
             candidates={account for account in candidates if self.catalog[account][0].get("sequence")}
             if not candidates: return
-        occupied={p[0] for p in self.db.execute("SELECT account_id FROM research_positions WHERE symbol=? AND exit_ts IS NULL",(symbol,))}
+        occupied={p["account_id"] for p in self.positions(symbol)}
         for account in sorted(candidates):
             if account in occupied: continue
             spec,frames=self.catalog[account]
@@ -199,4 +225,5 @@ class DynamicWorker:
             id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
             with self.db:
                 cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
+                self.pending_cache.pop(symbol,None)
                 if cur.rowcount: log.info("SIGNAL | strategy=%s | symbol=%s | side=%s",account[:12],symbol,side)
