@@ -30,6 +30,9 @@ def main():
     worker=Worker(path,buffered=True)
     dynamic=DynamicWorker(path,buffered=True)
     features=Features()
+    from candles import Candles
+    candle_store=Candles(path)
+    warmed=set()
     legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
     legacy_exposed=set()
     refresh_at=0
@@ -61,6 +64,12 @@ def main():
                         worker.observe(symbol,trade)
                     else:
                         worker.heartbeat()
+                    if dynamic.catalog and symbol not in warmed:
+                        for frame in (60,300,900,3600,14400,86400):
+                            if frame not in dynamic.frame_index: continue
+                            end=int(trade.ts//frame)*frame
+                            features.warm(symbol,frame,candle_store.series(symbol,frame,end-64*frame,end),trade.ts)
+                        warmed.add(symbol)
                     dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {})
                     count+=1
                 timings["execute"]+=time.monotonic()-started
@@ -84,6 +93,7 @@ def main():
                 timings=dict.fromkeys(timings,0.)
                 last=time.monotonic()
     finally:
+        candle_store.close()
         recorder.close()
         worker.paper.account.db.close()
         dynamic.db.close()
