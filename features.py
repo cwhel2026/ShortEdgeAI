@@ -6,6 +6,8 @@ import statistics
 class Features:
     def __init__(self):
         self.current={}
+        self.zones={}
+        self.structure={}
         self.history=defaultdict(lambda:deque(maxlen=64))
         self.values=defaultdict(dict)
     def observe(self,symbol,trade):
@@ -18,6 +20,8 @@ class Features:
                 h=self.history[key]
                 if bucket!=bar[0]+1:
                     h.clear()
+                    self.zones.pop(key,None)
+                    self.structure.pop(key,None)
                     for feature in list(self.values[symbol]):
                         if feature[1]==frame: self.values[symbol].pop(feature,None)
                 else:
@@ -67,6 +71,24 @@ class Features:
             first=h[-3]
             v["bull_fvg_pct",frame]=max(0,(b[6]/first[5]-1)*100)
             v["bear_fvg_pct",frame]=max(0,(1-b[5]/first[6])*100)
+        key=(symbol,frame)
+        zones=self.zones.setdefault(key,{})
+        for side in ("bull","bear"):
+            v[side+"_fvg_retest",frame]=0
+            zone=zones.get(side)
+            if zone:
+                low,high,created=zone
+                if b[0]-created>64 or (b[2]<low if side=="bull" else b[2]>high):
+                    zones.pop(side,None)
+                elif b[0]>created and b[6]<=high and b[5]>=low:
+                    v[side+"_fvg_retest",frame]=1
+            if len(h)>=3:
+                first=h[-3]
+                if side=="bull" and b[6]>first[5]:
+                    zones[side]=(first[5],b[6],b[0])
+                elif side=="bear" and b[5]<first[6]:
+                    zones[side]=(b[5],first[6],b[0])
+            v[side+"_fvg_active",frame]=int(side in zones)
         if len(h)>=21:
             prior=list(h)[-21:-1]
             resistance=max(x[5] for x in prior)
@@ -77,6 +99,8 @@ class Features:
 
             v["bull_sweep",frame]=int(b[6]<support and b[2]>support)
             v["bear_sweep",frame]=int(b[5]>resistance and b[2]<resistance)
+            v["discount_zone",frame]=int(b[2]<(resistance+support)/2)
+            v["premium_zone",frame]=int(b[2]>(resistance+support)/2)
             v["range_position",frame]=(b[2]-support)/(resistance-support) if resistance>support else .5
             v["bear_breakout_pct",frame]=(support/b[2]-1)*100
             bars=list(h)[-15:]
@@ -111,6 +135,11 @@ class Features:
                 v["swing_low_distance",frame]=(b[2]/troughs[-1]-1)*100
             if len(peaks)>=2 and len(troughs)>=2:
                 v["swing_trend",frame]=int(peaks[-1]>peaks[-2] and troughs[-1]>troughs[-2])-int(peaks[-1]<peaks[-2] and troughs[-1]<troughs[-2])
+            previous=self.structure.get(key,0)
+            v["choch_bull",frame]=int(previous==-1 and bool(peaks) and b[2]>peaks[-1])
+            v["choch_bear",frame]=int(previous==1 and bool(troughs) and b[2]<troughs[-1])
+            trend=v.get(("swing_trend",frame),0)
+            if trend: self.structure[key]=trend
             v["equal_highs",frame]=int(len(peaks)>=2 and abs(peaks[-1]/peaks[-2]-1)<=.001)
             v["equal_lows",frame]=int(len(troughs)>=2 and abs(troughs[-1]/troughs[-2]-1)<=.001)
         if len(h)>=6:
