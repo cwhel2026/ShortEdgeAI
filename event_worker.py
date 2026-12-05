@@ -20,7 +20,7 @@ def main():
     except redis.ResponseError as e:
         if "BUSYGROUP" not in str(e): raise
     recorder=Recorder(path)
-    worker=Worker(path)
+    worker=Worker(path,buffered=True)
     dynamic=DynamicWorker(path,buffered=True)
     features=Features()
     count=0
@@ -31,7 +31,7 @@ def main():
             pending=bus.xreadgroup(GROUP,"primary",{STREAM:"0"},count=250)
             rows=pending[0][1] if pending else []
             if not rows:
-                incoming=bus.xreadgroup(GROUP,"primary",{STREAM:">"},count=100,block=1000)
+                incoming=bus.xreadgroup(GROUP,"primary",{STREAM:">"},count=250,block=1000)
                 rows=incoming[0][1] if incoming else []
             if rows:
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
@@ -40,6 +40,7 @@ def main():
                     worker.observe(symbol,trade)
                     dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
                     count+=1
+                worker.flush()
                 dynamic.flush_prices()
                 ids=[event_id for event_id,_,_,_ in batch]
                 with bus.pipeline(transaction=True) as pipe:
