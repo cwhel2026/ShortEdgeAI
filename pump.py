@@ -24,8 +24,8 @@ class PumpRadar:
     def observe(self, symbol: str, timestamp: float, price: float):
         if not isfinite(price) or price <= 0 or not isfinite(timestamp):
             raise ValueError("Invalid observation")
-        if timestamp <= self.last.get(symbol, float("-inf")):
-            raise ValueError("Duplicate or out-of-order observation")
+        if timestamp < self.last.get(symbol, float("-inf")):
+            raise ValueError("Out-of-order observation")
         self.last[symbol] = timestamp
         signals = []
         for window in WINDOWS:
