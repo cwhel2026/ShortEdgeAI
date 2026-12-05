@@ -15,6 +15,9 @@ def direction(spec,features):
             matches.append(side)
     return matches[0] if len(matches)==1 else None
 
+def matches_rules(rules,features):
+    return all((r["feature"],r["frame"]) in features and OPS[r["op"]](features[r["feature"],r["frame"]],r["value"]) for r in rules)
+
 class DynamicWorker:
     def __init__(self,path,notional=100):
         self.ledger=UniversalLedger(path)
@@ -23,6 +26,7 @@ class DynamicWorker:
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS dynamic_active(id TEXT PRIMARY KEY, definition TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS dynamic_pending(id TEXT PRIMARY KEY, account_id TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL, ts REAL NOT NULL, UNIQUE(account_id,symbol));
+        CREATE TABLE IF NOT EXISTS dynamic_sequence(account_id TEXT NOT NULL,symbol TEXT NOT NULL,side TEXT NOT NULL,stage INTEGER NOT NULL,started REAL NOT NULL,last_ts REAL NOT NULL,PRIMARY KEY(account_id,symbol,side));
         CREATE TABLE IF NOT EXISTS dynamic_marks(symbol TEXT PRIMARY KEY, ts REAL NOT NULL);
         """)
         self.db.commit()
@@ -31,6 +35,28 @@ class DynamicWorker:
         self.ledger.account(id)
         with self.db:
             self.db.execute("INSERT INTO dynamic_active VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(spec)))
+    def sequential_direction(self,account,symbol,ts,spec,features):
+        if "sequence" not in spec:
+            return direction(spec,features)
+        ready=[]
+        with self.db:
+            for side,stages in spec["sequence"].items():
+                row=self.db.execute("SELECT * FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side)).fetchone()
+                if row and ts<=row["last_ts"]: continue
+                if row and ts-row["started"]>spec["sequence_timeout"]:
+                    self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
+                    row=None
+                stage=row["stage"] if row else 0
+                if stage<len(stages):
+                    if matches_rules(stages[stage],features):
+                        self.db.execute("""INSERT INTO dynamic_sequence VALUES(?,?,?,?,?,?)
+                            ON CONFLICT(account_id,symbol,side) DO UPDATE SET stage=excluded.stage,started=excluded.started,last_ts=excluded.last_ts""",
+                            (account,symbol,side,stage+1,row["started"] if row else ts,ts))
+                elif matches_rules(spec["entries"][side],features):
+                    ready.append(side)
+            for side in ready:
+                self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
+        return ready[0] if len(ready)==1 else None
     def observe(self,symbol,ts,price,features):
         import math
         if not math.isfinite(ts) or not math.isfinite(price) or price<=0:
@@ -58,10 +84,10 @@ class DynamicWorker:
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
         for row in self.db.execute("SELECT * FROM dynamic_active").fetchall():
-            side=direction(json.loads(row["definition"]),features)
-            if not side: continue
             account=row["id"]
             if self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol=? AND exit_ts IS NULL",(account,symbol)).fetchone(): continue
+            side=self.sequential_direction(account,symbol,ts,json.loads(row["definition"]),features)
+            if not side: continue
             id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
             with self.db:
                 self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
