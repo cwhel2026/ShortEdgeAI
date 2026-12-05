@@ -110,14 +110,22 @@ return 1
 
 async def collect_group(venue,group,bus):
     url=("wss://fstream.binance.com/market/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
-    async with connect(url,open_timeout=45) as ws:
+    async with connect(url,open_timeout=45,ping_interval=None,max_queue=256) as ws:
         if venue=="MEXC":
             for symbol in group:
                 await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
                 await asyncio.sleep(.05)
         last=time.monotonic()
         ping=last
+        report=last
+        received=0
+        active=set()
         while True:
+            if time.monotonic()-report>=30:
+                logging.info("LIVE GROUP | venue=%s subscribed=%d active=%d trades=%d",venue,len(group),len(active),received)
+                report=time.monotonic()
+                received=0
+                active.clear()
             if time.monotonic()-last>60: raise RuntimeError("Trade feed stalled")
             if venue=="MEXC" and time.monotonic()-ping>15:
                 await ws.send(json.dumps({"method":"ping"}))
@@ -133,6 +141,8 @@ async def collect_group(venue,group,bus):
                     else:
                         await bus.xadd("shortedge:trades",row)
                     last=time.monotonic()
+                    received+=1
+                    active.add(row["symbol"])
 
 def persist_candles(path,symbol,frame,rows,end):
     from candles import Candles
