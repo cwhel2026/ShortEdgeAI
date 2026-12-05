@@ -132,29 +132,37 @@ async def collect_group(venue,group,bus):
                         pipe.xadd("shortedge:trades",row)
                 await pipe.execute()
             pending.clear()
-        while True:
-            if pending and (len(pending)>=128 or time.monotonic()-flush_at>=.1):
-                await flush()
-                flush_at=time.monotonic()
-            if time.monotonic()-report>=30:
-                logging.info("LIVE GROUP | venue=%s subscribed=%d active=%d trades=%d",venue,len(group),len(active),received)
-                report=time.monotonic()
-                received=0
-                active.clear()
-            if time.monotonic()-last>60: raise RuntimeError("Trade feed stalled")
-            if venue=="MEXC" and time.monotonic()-ping>15:
-                await ws.send(json.dumps({"method":"ping"}))
-                ping=time.monotonic()
-            try: raw=await asyncio.wait_for(ws.recv(),.1 if pending else 5)
-            except TimeoutError: continue
-            msg=json.loads(raw)
-            rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
-            for row in rows:
-                if row and abs(time.time()-row["ts"])<30:
-                    pending.append(row)
-                    last=time.monotonic()
-                    received+=1
-                    active.add(row["symbol"])
+        try:
+            while True:
+                if pending and (len(pending)>=128 or time.monotonic()-flush_at>=.1):
+                    await flush()
+                    flush_at=time.monotonic()
+                if time.monotonic()-report>=30:
+                    logging.info("LIVE GROUP | venue=%s subscribed=%d active=%d trades=%d",venue,len(group),len(active),received)
+                    report=time.monotonic()
+                    received=0
+                    active.clear()
+                if time.monotonic()-last>60: raise RuntimeError("Trade feed stalled")
+                if venue=="MEXC" and time.monotonic()-ping>15:
+                    await ws.send(json.dumps({"method":"ping"}))
+                    ping=time.monotonic()
+                try: raw=await asyncio.wait_for(ws.recv(),.1 if pending else 5)
+                except TimeoutError: continue
+                msg=json.loads(raw)
+                rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
+                for row in rows:
+                    if row and abs(time.time()-row["ts"])<30:
+                        pending.append(row)
+                        last=time.monotonic()
+                        received+=1
+                        active.add(row["symbol"])
+        finally:
+            if pending:
+                try:
+                    await asyncio.wait_for(flush(),5)
+                except Exception:
+                    logging.exception("TRADE BUFFER FLUSH FAILED | venue=%s buffered=%d",venue,len(pending))
+
 
 def persist_candles(path,symbol,frame,rows,end):
     from candles import Candles
