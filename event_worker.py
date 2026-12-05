@@ -69,6 +69,9 @@ def main():
                 eligible=set(json.loads(eligible_raw)) if eligible_raw else set()
                 rank_raw=bus.get("shortedge:market_ranks")
                 market_ranks=json.loads(rank_raw) if rank_raw else {}
+                def reference_lookup(raw):
+                    value=bus.get("shortedge:bitunix_reference:"+raw)
+                    return json.loads(value) if value else None
                 for event_id,symbol,trade_id,trade in batch:
                     if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
                         worker.observe(symbol,trade)
@@ -116,7 +119,7 @@ def main():
                                 history.append(bar)
                                 features.calculate(symbol,frame,history)
                             warm_recovered+=1
-                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {},allow_entries=(symbol.split(":",1)[0] if ":" in symbol else "BITUNIX")==active_venue and (active_venue=="BITUNIX" or symbol in eligible),market_ranks=market_ranks)
+                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {},allow_entries=(symbol.split(":",1)[0] if ":" in symbol else "BITUNIX")==active_venue and (active_venue=="BITUNIX" or symbol in eligible),market_ranks=market_ranks,reference_lookup=reference_lookup)
                     if dynamic.catalog: dirty_symbols.add(symbol)
                     count+=1
                 timings["execute"]+=time.monotonic()-started
