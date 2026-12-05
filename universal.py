@@ -41,6 +41,12 @@ class UniversalLedger:
             used,count=self.db.execute("SELECT coalesce(sum(entry*qty),0),count(*) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()
             if count>=max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3"))):
                 return False
+            # Cooldown is based on the most recent completed position in this market.
+            hold=expires-ts
+            cooldown=60 if hold<=300 else 900 if hold<=14400 else 3600
+            last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol=?",(account,symbol)).fetchone()[0]
+            if last is not None and ts-last<cooldown:
+                return False
             if used+price*qty>min(a["max_exposure"],a["balance"]-fee):
                 return False
             cur=self.db.execute("""INSERT INTO research_positions
