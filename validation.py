@@ -12,6 +12,16 @@ def evaluate(rows,id,spec,start,end):
     with tempfile.TemporaryDirectory() as tmp:
         worker=DynamicWorker(os.path.join(tmp,"replay.sqlite"),buffered=True)
         features=Features()
+        import time
+        from collections import Counter
+        from dynamic import OPS
+        started=time.monotonic()
+        ticks=0
+        markets=set()
+        clocks={}
+        checks=Counter()
+        passed=Counter()
+        missing=Counter()
         try:
             for row in rows:
                 ts=row["ts"]
@@ -19,6 +29,20 @@ def evaluate(rows,id,spec,start,end):
                 trade=Trade(ts,row["price"],row["size"],row["aggressor"])
                 values=features.observe(row["symbol"],trade)
                 if ts>=start:
+                    ticks+=1
+                    markets.add(row["symbol"])
+                    for side,rules in spec["entries"].items():
+                        for i,rule in enumerate(rules):
+                            frame=rule["frame"]
+                            key=(rule["feature"],frame)
+                            bar=values.get(("_bar_end",frame))
+                            label=f"{side}:{i}:{rule['feature']}:{frame}"
+                            clock=(row["symbol"],label)
+                            if bar is None or not 0<=ts-bar<frame or clocks.get(clock)==bar: continue
+                            clocks[clock]=bar
+                            checks[label]+=1
+                            if key not in values: missing[label]+=1
+                            elif OPS[rule["op"]](values[key],rule["value"]): passed[label]+=1
                     if not getattr(worker,"_activated",False):
                         worker.activate(id,spec)
                         worker._activated=True
@@ -27,7 +51,9 @@ def evaluate(rows,id,spec,start,end):
             positions=worker.db.execute("SELECT * FROM research_positions").fetchall()
             closed=[p for p in positions if p["exit_ts"] is not None]
             pnl=sum(p["realized"] for p in closed)
-            return {"closed":len(closed),"open":len(positions)-len(closed),"net_pnl_before_funding":pnl,
+            from feedback import metrics
+            summary=metrics(positions)
+            return {**summary,"diagnostics":{"ticks":ticks,"markets":len(markets),"seconds":round(time.monotonic()-started,2),"rules":{k:{"checked":n,"passed":passed[k],"missing":missing[k]} for k,n in checks.items()}},"closed":len(closed),"open":len(positions)-len(closed),"net_pnl_before_funding":pnl,
                     "expectancy_usd":pnl/len(closed) if closed else None,
                     "funding_modelled":False}
         finally:
