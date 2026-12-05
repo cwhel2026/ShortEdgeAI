@@ -21,7 +21,7 @@ def main():
         if "BUSYGROUP" not in str(e): raise
     recorder=Recorder(path)
     worker=Worker(path)
-    dynamic=DynamicWorker(path)
+    dynamic=DynamicWorker(path,buffered=True)
     features=Features()
     count=0
     last=time.monotonic()
@@ -40,6 +40,7 @@ def main():
                     worker.observe(symbol,trade)
                     dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
                     count+=1
+                dynamic.flush_prices()
                 ids=[event_id for event_id,_,_,_ in batch]
                 with bus.pipeline(transaction=True) as pipe:
                     pipe.xack(STREAM,GROUP,*ids)
