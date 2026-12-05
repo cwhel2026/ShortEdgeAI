@@ -27,14 +27,10 @@ class Recorder:
 
     def replay(self, symbol):
         pump, reversal = PumpRadar(), ReversalRadar()
-        last_ts = None
         for ts, price, size, side in self.db.execute(
             "SELECT ts,price,size,aggressor FROM trades WHERE symbol=? ORDER BY ts,rowid", (symbol,)):
             trade = Trade(ts, price, size, side)
-            # Pump detector requires strictly increasing timestamps.
-            # Equal-time trades still feed the order-flow model.
-            pumps = pump.observe(symbol, ts, price) if ts != last_ts else []
-            last_ts = ts
+            pumps = pump.observe(symbol, ts, price)
             yield {"trade": trade, "pumps": pumps, "features": reversal.observe(symbol, trade)}
 
     def close(self):
