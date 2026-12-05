@@ -15,6 +15,11 @@ def main():
     logging.basicConfig(level=logging.INFO)
     log=logging.getLogger(__name__)
     path=os.environ["DATABASE_URL"]
+    from storage import connect
+    guard=connect(path)
+    if not guard.execute("SELECT pg_try_advisory_lock(734820191)").fetchone()[0]:
+        log.warning("Another execution worker holds the database lock; waiting")
+        guard.execute("SELECT pg_advisory_lock(734820191)")
     bus=redis.Redis.from_url(os.environ["REDIS_URL"],decode_responses=True)
     try: bus.xgroup_create(STREAM,GROUP,id="0",mkstream=True)
     except redis.ResponseError as e:
@@ -69,5 +74,6 @@ def main():
         worker.paper.account.db.close()
         dynamic.db.close()
         bus.close()
+        guard.close()
 if __name__=="__main__":
     main()
