@@ -284,6 +284,7 @@ class DynamicWorker:
                 counts["missing"]+=1
                 details=counts.setdefault("missing_features",{})
                 for name in missing: details[name]=details.get(name,0)+1
+                continue
             event=max(times)
             key=(account,symbol)
             if not self.buffered or key not in self.clocks:
