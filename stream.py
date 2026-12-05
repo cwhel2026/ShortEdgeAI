@@ -11,6 +11,8 @@ from websockets.asyncio.client import connect
 from recorder import Recorder
 from reversal import Trade
 from worker import Worker
+from dynamic import DynamicWorker
+from features import Features
 
 URL = "wss://fapi.bitunix.com/public/"
 log = logging.getLogger(__name__)
@@ -36,7 +38,7 @@ async def symbols():
             raise RuntimeError("Empty universe")
         return result
 
-async def collect(group, recorder, worker):
+async def collect(group, recorder, worker, dynamic, features):
     delay = 1
     while True:
         try:
@@ -60,6 +62,7 @@ async def collect(group, recorder, worker):
                     for i, (symbol, trade) in enumerate(parse_trades(message)):
                         if recorder.append(symbol, f"{batch}:{i}", trade):
                             worker.observe(symbol, trade)
+                            dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
                     delay = 1
         except Exception:
             log.exception("Collector disconnected; possible data gap")
@@ -70,9 +73,12 @@ async def main():
     universe = await symbols()
     recorder = Recorder(os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB", "trades.sqlite"))
     worker = Worker(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
+    dynamic=DynamicWorker(os.environ.get('DATABASE_URL') or os.environ.get('PAPER_DB','paper.sqlite'))
+    features=Features()
     try:
-        await asyncio.gather(*(collect(universe[i:i+200], recorder, worker) for i in range(0,len(universe),200)))
+        await asyncio.gather(*(collect(universe[i:i+200], recorder, worker, dynamic, features) for i in range(0,len(universe),200)))
     finally:
+        dynamic.db.close()
         recorder.close()
         worker.paper.account.db.close()
 
