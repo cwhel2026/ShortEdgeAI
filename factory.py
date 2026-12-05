@@ -10,7 +10,7 @@ OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
 def validate(spec):
-    if set(spec)-{"management"} not in ({"direction","entries","stop_pct","target_pct","hold_seconds"},{"direction","entries","stop_pct","target_pct","hold_seconds","sequence","sequence_timeout"}):
+    if set(spec)-{"management","hold_seconds"} not in ({"direction","entries","stop_pct","target_pct"},{"direction","entries","stop_pct","target_pct","sequence","sequence_timeout"}):
         raise ValueError("Unexpected strategy fields")
     direction=spec["direction"]
     if direction not in ("long","short","both"):
@@ -37,7 +37,7 @@ def validate(spec):
     for key in ("stop_pct","target_pct"):
         if type(spec[key]) not in (int,float) or not 0<spec[key]<1:
             raise ValueError("Invalid risk parameter")
-    if type(spec["hold_seconds"]) is not int or not 5<=spec["hold_seconds"]<=86400:
+    if spec.get("hold_seconds") is not None and (type(spec["hold_seconds"]) is not int or not 5<=spec["hold_seconds"]<=86400):
         raise ValueError("Invalid hold")
     management=spec.get("management",{})
     if not isinstance(management,dict) or set(management)-{"trail_pct","breakeven_trigger_pct","atr_frame","atr_stop_multiple","atr_target_multiple"}:
