@@ -11,6 +11,7 @@ class Recorder:
             ts REAL NOT NULL, price REAL NOT NULL, size REAL NOT NULL,
             aggressor TEXT NOT NULL, PRIMARY KEY(symbol, trade_id))""")
         self.db.execute("CREATE INDEX IF NOT EXISTS trade_time ON trades(symbol, ts)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS trade_global_time ON trades(ts,symbol,trade_id)")
         self.db.commit()
 
     def append(self, symbol, trade_id, trade):
@@ -35,3 +36,14 @@ class Recorder:
 
     def close(self):
         self.db.close()
+
+    def import_batch(self, rows):
+        from math import isfinite
+        count=0
+        with self.db:
+            for symbol,trade_id,trade in rows:
+                if not symbol or not trade_id or not all(isfinite(v) for v in (trade.ts,trade.price,trade.size)) or trade.price<=0 or trade.size<=0 or trade.aggressor not in ("buy","sell"):
+                    raise ValueError("Invalid historical trade")
+                cur=self.db.execute("INSERT INTO trades VALUES (?,?,?,?,?,?) ON CONFLICT(symbol,trade_id) DO NOTHING",(symbol,trade_id,trade.ts,trade.price,trade.size,trade.aggressor))
+                count+=cur.rowcount
+        return count
