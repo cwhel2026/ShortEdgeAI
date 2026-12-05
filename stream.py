@@ -10,6 +10,7 @@ import httpx
 from websockets.asyncio.client import connect
 from recorder import Recorder
 from reversal import Trade
+from worker import Worker
 
 URL = "wss://fapi.bitunix.com/public/"
 log = logging.getLogger(__name__)
@@ -35,7 +36,7 @@ async def symbols():
             raise RuntimeError("Empty universe")
         return result
 
-async def collect(group, recorder):
+async def collect(group, recorder, worker):
     delay = 1
     while True:
         try:
@@ -57,7 +58,8 @@ async def collect(group, recorder):
                     # received occurrence; reconnect duplicates remain possible.
                     batch = uuid.uuid4().hex
                     for i, (symbol, trade) in enumerate(parse_trades(message)):
-                        recorder.append(symbol, f"{batch}:{i}", trade)
+                        if recorder.append(symbol, f"{batch}:{i}", trade):
+                            worker.observe(symbol, trade)
                     delay = 1
         except Exception:
             log.exception("Collector disconnected; possible data gap")
@@ -67,10 +69,12 @@ async def collect(group, recorder):
 async def main():
     universe = await symbols()
     recorder = Recorder(os.environ.get("TRADE_DB", "trades.sqlite"))
+    worker = Worker(os.environ.get("PAPER_DB", "paper.sqlite"))
     try:
-        await asyncio.gather(*(collect(universe[i:i+200], recorder) for i in range(0,len(universe),200)))
+        await asyncio.gather(*(collect(universe[i:i+200], recorder, worker) for i in range(0,len(universe),200)))
     finally:
         recorder.close()
+        worker.paper.account.db.close()
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
