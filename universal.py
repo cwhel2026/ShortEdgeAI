@@ -38,6 +38,10 @@ class UniversalLedger:
             a=self.db.execute("SELECT * FROM research_accounts WHERE id=?",(account,)).fetchone()
             if a is None:
                 raise ValueError("Unknown account")
+            day_start=math.floor(ts/86400)*86400
+            daily=self.db.execute("SELECT count(*) FROM research_positions WHERE account_id=? AND entry_ts>=? AND entry_ts<?",(account,day_start,day_start+86400)).fetchone()[0]
+            if daily>=6:
+                return False
             used,count=self.db.execute("SELECT coalesce(sum(entry*qty),0),count(*) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()
             if count>=max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3"))):
                 return False
