@@ -22,7 +22,8 @@ class PaperAccount(PaperLedger):
             raise ValueError("Invalid valuation settings")
         rows=[]
         with self.db:
-            self.db.execute("BEGIN")
+            if not hasattr(self.db, "conn"):
+                self.db.execute("BEGIN")
             summary=self.summary()
             for row in self.db.execute("""SELECT p.*,m.ts AS mark_ts,m.price AS mark
                 FROM paper_positions p LEFT JOIN paper_marks m ON p.symbol=m.symbol
