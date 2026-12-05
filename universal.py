@@ -22,7 +22,7 @@ class UniversalLedger:
         """)
         self.db.commit()
 
-    def account(self,id,balance=10000,max_exposure=2000):
+    def account(self,id,balance=1000,max_exposure=1000):
         if not all(math.isfinite(x) for x in (balance,max_exposure)) or not 0<max_exposure<=balance:
             raise ValueError("Invalid account")
         with self.db:
@@ -51,7 +51,18 @@ class UniversalLedger:
             last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol=?",(account,symbol)).fetchone()[0]
             if last is not None and ts-last<cooldown:
                 return False
-            if used+price*qty>min(a["max_exposure"],a["balance"]-fee):
+            # Legacy accounts are preserved but cannot take new entries.
+            if a["initial_balance"]!=1000 or a["balance"]<=0:
+                return False
+            sign=1 if side=="long" else -1
+            stop_fill=stop*(1-sign*.0005)
+            risk_per_unit=abs(price-stop_fill)+.0006*(price+stop_fill)
+            # Reject stops beyond a conservative isolated-margin loss boundary.
+            if abs(price-stop_fill)/price>=.09:
+                return False
+            qty=.05*a["balance"]/risk_per_unit
+            fee=qty*price*.0006
+            if (used+price*qty)/10+fee>a["balance"]:
                 return False
             cur=self.db.execute("""INSERT INTO research_positions
               (id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires)
