@@ -16,7 +16,7 @@ class Features:
         self.partial=set()
         self.zones={}
         self.structure={}
-        self.history=defaultdict(lambda:deque(maxlen=64))
+        self.history=defaultdict(lambda:deque(maxlen=256))
         self.values=defaultdict(dict)
     def warm(self,symbol,frame,rows,as_of):
         key=(symbol,frame)
