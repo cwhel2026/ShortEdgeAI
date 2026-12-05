@@ -40,9 +40,18 @@ def validate(spec):
     if type(spec["hold_seconds"]) is not int or not 5<=spec["hold_seconds"]<=86400:
         raise ValueError("Invalid hold")
     management=spec.get("management",{})
-    if not isinstance(management,dict) or set(management)-{"trail_pct","breakeven_trigger_pct"}:
+    if not isinstance(management,dict) or set(management)-{"trail_pct","breakeven_trigger_pct","atr_frame","atr_stop_multiple","atr_target_multiple"}:
         raise ValueError("Invalid management")
-    for value in management.values():
+    atr_keys={"atr_frame","atr_stop_multiple","atr_target_multiple"}
+    if atr_keys & set(management):
+        if not atr_keys <= set(management) or type(management["atr_frame"]) is not int or management["atr_frame"] not in FRAMES:
+            raise ValueError("Invalid ATR configuration")
+        for key in ("atr_stop_multiple","atr_target_multiple"):
+            value=management[key]
+            if type(value) not in (int,float) or not .1<=value<=10:
+                raise ValueError("Invalid ATR multiple")
+    for key,value in management.items():
+        if key in atr_keys: continue
         if type(value) not in (int,float) or not 0<value<1:
             raise ValueError("Invalid management fraction")
     return spec
