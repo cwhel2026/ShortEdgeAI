@@ -18,7 +18,8 @@ def main():
         except Exception:
             logging.error("Daily generation failed; inspect architect run status")
         try:
-            from validation import run
+            from validation import run,run_screens
+            logging.info("Candle screening result: %s",run_screens(path))
             result=run(path,os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB","trades.sqlite"))
             logging.info("Validation result: %s",result)
         except Exception:
