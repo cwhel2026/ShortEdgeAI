@@ -155,8 +155,8 @@ def research_batches():
 def research_console():
     return """<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Short Edge AI</title>
     <style>body{font:16px system-ui;background:#10151d;color:#eee;max-width:700px;margin:40px auto;padding:20px}button,input{font:inherit;padding:12px;margin:6px 0;border-radius:8px}button{background:#b6efcc;color:#102419;border:0}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
-    <h1>Short Edge AI</h1><p>Strategy Factory · Paper research only</p><label>Dashboard token <input id="token" type="password" autocomplete="off"></label><p><button id="generate">Generate 20 strategies</button> <button id="refresh">Refresh batches</button></p><pre id="status"></pre>
-    <script>const out=document.getElementById('status');async function call(path,method){try{const r=await fetch(path,{method,headers:{Authorization:'Bearer '+document.getElementById('token').value}});out.textContent=JSON.stringify(await r.json(),null,2)}catch(e){out.textContent='Request failed'}}document.getElementById('generate').onclick=async function(){this.disabled=true;await call('/research/generate','POST');this.disabled=false};document.getElementById('refresh').onclick=()=>call('/research/batches','GET');</script></html>"""
+    <h1>Short Edge AI</h1><p>Strategy Factory · Paper research only</p><label>Dashboard token <input id="token" type="password" autocomplete="off"></label><p><button id="generate">Generate 20 strategies</button> <button id="refresh">Refresh batches</button> <button id="leaderboard">Leaderboard</button> <button id="equity">Account equity</button></p><pre id="status"></pre>
+    <script>const out=document.getElementById('status');async function call(path,method){try{const r=await fetch(path,{method,headers:{Authorization:'Bearer '+document.getElementById('token').value}});out.textContent=JSON.stringify(await r.json(),null,2)}catch(e){out.textContent='Request failed'}}document.getElementById('generate').onclick=async function(){this.disabled=true;await call('/research/generate','POST');this.disabled=false};document.getElementById('refresh').onclick=()=>call('/research/batches','GET');document.getElementById('leaderboard').onclick=()=>call('/research/leaderboard','GET');document.getElementById('equity').onclick=()=>call('/research/equity','GET');</script></html>"""
 
 
 @app.get("/research/leaderboard")
@@ -200,3 +200,9 @@ def universal_strategy(strategy_id:str,limit:int=100,offset:int=0):
     finally:
         ledger.db.close()
         f.db.close()
+
+
+@app.get("/research/equity")
+def research_equity():
+    from equity import snapshot
+    return {"accounts":snapshot(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"),time.time()),"funding_modelled":False}
