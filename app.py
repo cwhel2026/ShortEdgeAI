@@ -58,7 +58,7 @@ from fastapi.responses import JSONResponse
 
 @app.middleware("http")
 async def protect_research(request: Request, call_next):
-    if request.url.path.startswith(("/paper/", "/system/")):
+    if request.url.path.startswith(("/paper/", "/system/", "/research/")):
         token = os.environ.get("DASHBOARD_TOKEN")
         supplied = request.headers.get("Authorization", "")
         if not token or not secrets.compare_digest(supplied.encode(), ("Bearer "+token).encode()):
@@ -110,3 +110,50 @@ def strategy_performance():
         return {"strategies":leaderboard(account.positions()),"execution_enabled":False}
     finally:
         account.db.close()
+
+
+from fastapi.responses import HTMLResponse
+from fastapi import BackgroundTasks
+import uuid
+
+@app.post("/research/generate",status_code=202)
+def generate_strategies(background: BackgroundTasks):
+    from architect import generate
+    if not os.environ.get("OPENAI_API_KEY") or not os.environ.get("STRATEGY_MODEL"):
+        raise HTTPException(503,"AI configuration missing")
+    from storage import connect
+    path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
+    db=connect(path)
+    batch="manual-"+uuid.uuid4().hex
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS manual_batches(id TEXT PRIMARY KEY, created REAL NOT NULL)")
+        db.commit()
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS generation_lock(id INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO generation_lock VALUES(1) ON CONFLICT DO NOTHING")
+            db.execute("UPDATE generation_lock SET id=id WHERE id=1")
+            count=db.execute("SELECT count(*) FROM manual_batches WHERE created>?",(time.time()-86400,)).fetchone()[0]
+            if count>=3: raise HTTPException(429,"Manual batch limit reached")
+            db.execute("INSERT INTO manual_batches VALUES(?,?)",(batch,time.time()))
+    finally:
+        db.close()
+    background.add_task(generate,path,batch)
+    return {"batch":batch,"status":"queued","max_candidates":20}
+
+@app.get("/research/batches")
+def research_batches():
+    from storage import connect
+    db=connect(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        db.execute("CREATE TABLE IF NOT EXISTS architect_runs(day TEXT PRIMARY KEY,status TEXT NOT NULL,detail TEXT)")
+        db.commit()
+        return {"runs":[dict(r) for r in db.execute("SELECT * FROM architect_runs")]}
+    finally:
+        db.close()
+
+@app.get("/",response_class=HTMLResponse)
+def research_console():
+    return """<!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Short Edge AI</title>
+    <style>body{font:16px system-ui;background:#10151d;color:#eee;max-width:700px;margin:40px auto;padding:20px}button,input{font:inherit;padding:12px;margin:6px 0;border-radius:8px}button{background:#b6efcc;color:#102419;border:0}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
+    <h1>Short Edge AI</h1><p>Strategy Factory · Paper research only</p><label>Dashboard token <input id="token" type="password" autocomplete="off"></label><p><button id="generate">Generate 20 strategies</button> <button id="refresh">Refresh batches</button></p><pre id="status"></pre>
+    <script>const out=document.getElementById('status');async function call(path,method){try{const r=await fetch(path,{method,headers:{Authorization:'Bearer '+document.getElementById('token').value}});out.textContent=JSON.stringify(await r.json(),null,2)}catch(e){out.textContent='Request failed'}}document.getElementById('generate').onclick=async function(){this.disabled=true;await call('/research/generate','POST');this.disabled=false};document.getElementById('refresh').onclick=()=>call('/research/batches','GET');</script></html>"""
