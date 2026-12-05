@@ -347,3 +347,25 @@ def research_trade_chart(trade_id:str):
     finally:
         store.close()
         ledger.db.close()
+
+
+@app.get("/research/v2/trades")
+def global_trade_journal(status:str="closed",symbol:str="",side:str="",legacy:bool=False,offset:int=0,limit:int=100):
+    from universal import UniversalLedger
+    ledger=UniversalLedger(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        clauses=["1=1"]
+        args=[]
+        if status=="closed": clauses.append("p.exit_ts IS NOT NULL")
+        elif status=="open": clauses.append("p.exit_ts IS NULL")
+        elif status!="all": raise HTTPException(400,"Invalid status")
+        if not legacy: clauses.append("a.initial_balance=1000")
+        if symbol: clauses.append("p.symbol LIKE ?"); args.append("%"+symbol.upper()+"%")
+        if side in ("long","short"): clauses.append("p.side=?"); args.append(side)
+        elif side: raise HTTPException(400,"Invalid side")
+        limit=max(1,min(200,limit)); offset=max(0,offset)
+        base=" FROM research_positions p JOIN research_accounts a ON a.id=p.account_id WHERE "+" AND ".join(clauses)
+        total=ledger.db.execute("SELECT count(*)"+base,tuple(args)).fetchone()[0]
+        rows=ledger.db.execute("SELECT p.*,a.initial_balance"+base+" ORDER BY p.entry_ts DESC,p.id LIMIT ? OFFSET ?",tuple(args+[limit,offset])).fetchall()
+        return {"trades":[dict(r) for r in rows],"total":total,"offset":offset,"limit":limit}
+    finally: ledger.db.close()
