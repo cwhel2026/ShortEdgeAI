@@ -47,11 +47,15 @@ class DynamicWorker:
                     self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
                     row=None
                 stage=row["stage"] if row else 0
+                rules=stages[stage] if stage<len(stages) else spec["entries"][side]
+                event_times=[features.get(("_bar_end",r["frame"]),-1) for r in rules]
+                if not event_times or min(event_times)<0 or (row and max(event_times)<=row["last_ts"]): continue
+                event_ts=max(event_times)
                 if stage<len(stages):
                     if matches_rules(stages[stage],features):
                         self.db.execute("""INSERT INTO dynamic_sequence VALUES(?,?,?,?,?,?)
                             ON CONFLICT(account_id,symbol,side) DO UPDATE SET stage=excluded.stage,started=excluded.started,last_ts=excluded.last_ts""",
-                            (account,symbol,side,stage+1,row["started"] if row else ts,ts))
+                            (account,symbol,side,stage+1,row["started"] if row else ts,event_ts))
                 elif matches_rules(spec["entries"][side],features):
                     ready.append(side)
             for side in ready:
