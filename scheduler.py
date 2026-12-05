@@ -4,6 +4,27 @@ import time
 import logging
 from architect import generate
 
+def retire_overexposed(path):
+    from dynamic import DynamicWorker
+    w=DynamicWorker(path)
+    try:
+        with w.db:
+            w.db.execute("CREATE TABLE IF NOT EXISTS research_retired(id TEXT PRIMARY KEY, retired_ts REAL NOT NULL, reason TEXT NOT NULL)")
+            rows=w.db.execute("SELECT account_id FROM research_positions WHERE exit_ts IS NULL GROUP BY account_id HAVING count(*)>=20").fetchall()
+            # Explicitly retire the six accounts shown at 20 open in the supplied dashboard.
+            prefixes=("70f8baa5e326","343d6da5cad9","8771b90baec2","0fe8f5c10d9b","de95b398260d","dd3a1dfe3ab0")
+            ids={r[0] for r in rows}
+            for prefix in prefixes:
+                matches=w.db.execute("SELECT id FROM research_accounts WHERE id LIKE ?",(prefix+"%",)).fetchall()
+                if len(matches)==1: ids.add(matches[0][0])
+            for id in ids:
+                w.db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",(id,time.time(),"legacy_20_open_positions"))
+                w.db.execute("DELETE FROM dynamic_pending WHERE account_id=?",(id,))
+                w.db.execute("DELETE FROM dynamic_active WHERE id=?",(id,))
+            return sorted(ids)
+    finally:
+        w.db.close()
+
 def admit_forward(path):
     import json
     from factory import Factory,validate
@@ -14,7 +35,7 @@ def admit_forward(path):
     try:
         worker.db.execute("CREATE TABLE IF NOT EXISTS forward_admissions(id TEXT PRIMARY KEY, admitted_ts REAL NOT NULL)")
         worker.db.commit()
-        rows=f.db.execute("SELECT * FROM strategy_registry s WHERE NOT EXISTS (SELECT 1 FROM forward_admissions a WHERE a.id=s.id) ORDER BY created_ts,id").fetchall()
+        rows=f.db.execute("SELECT * FROM strategy_registry s WHERE NOT EXISTS (SELECT 1 FROM forward_admissions a WHERE a.id=s.id) AND NOT EXISTS (SELECT 1 FROM research_retired r WHERE r.id=s.id) ORDER BY created_ts,id").fetchall()
         for row in rows:
             spec=json.loads(row["definition"])
             try:
@@ -46,6 +67,7 @@ def main():
         except Exception:
             logging.error("Daily generation failed; inspect architect run status")
         try:
+            logging.info("Retired overexposed accounts: %s",retire_overexposed(path))
             logging.info("Forward admissions: %s",admit_forward(path))
         except Exception:
             logging.exception("Forward admission failed")
