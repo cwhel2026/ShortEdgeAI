@@ -285,7 +285,10 @@ def trade_alerts():
             n,net,gain,loss=(m[i] for i in range(4))
             if True:
                 alerts.append({**dict(p),"closed":n,"expectancy":net/n if n else None,"profit_factor":gain/loss if loss else None})
-        return {"alerts":alerts[:10]}
+        closed=ledger.db.execute("""SELECT p.*,s.hypothesis FROM research_positions p JOIN strategy_registry s ON s.id=p.account_id JOIN research_accounts ra ON ra.id=p.account_id
+          WHERE ra.initial_balance=1000 AND p.exit_ts>=? AND NOT EXISTS (SELECT 1 FROM research_alert_sent a WHERE a.id=p.id || ':closed')
+          ORDER BY p.exit_ts,p.id LIMIT 10""",(time.time()-3600,)).fetchall()
+        return {"alerts":alerts[:10],"closed_alerts":[dict(p) for p in closed]}
     finally:
         ledger.db.close()
 
