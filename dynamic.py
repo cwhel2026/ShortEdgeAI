@@ -222,7 +222,19 @@ class DynamicWorker:
             if spec and ts-p["ts"]<=max_delay:
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
-                self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*spec["stop_pct"]),fill*(1+sign*spec["target_pct"]),ts+spec["hold_seconds"])
+                stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
+                management=spec.get("management",{})
+                if "atr_frame" in management:
+                    frame=management["atr_frame"]
+                    atr=features.get(("atr_pct",frame))
+                    end=features.get(("_bar_end",frame),-1)
+                    if atr is not None and 0<=ts-end<frame:
+                        stop_pct=atr/100*management["atr_stop_multiple"]
+                        target_pct=atr/100*management["atr_target_multiple"]
+                    else:
+                        stop_pct=target_pct=0
+                if 0<stop_pct<1 and 0<target_pct<1:
+                    self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+spec["hold_seconds"])
             self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
