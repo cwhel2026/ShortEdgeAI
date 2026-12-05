@@ -3,6 +3,11 @@ import math
 import os
 from storage import connect
 
+def simulated_liquidation_price(entry,side,leverage=10,maintenance=.005):
+    # Simplified isolated-margin model, not exchange liquidation rules.
+    if not 0<=maintenance<1/leverage: raise ValueError("Invalid maintenance assumption")
+    return entry*(1-1/leverage)/(1-maintenance) if side=="long" else entry*(1+1/leverage)/(1+maintenance)
+
 class UniversalLedger:
     def __init__(self,path):
         self.db=connect(path)
