@@ -157,3 +157,46 @@ def research_console():
     <style>body{font:16px system-ui;background:#10151d;color:#eee;max-width:700px;margin:40px auto;padding:20px}button,input{font:inherit;padding:12px;margin:6px 0;border-radius:8px}button{background:#b6efcc;color:#102419;border:0}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style>
     <h1>Short Edge AI</h1><p>Strategy Factory · Paper research only</p><label>Dashboard token <input id="token" type="password" autocomplete="off"></label><p><button id="generate">Generate 20 strategies</button> <button id="refresh">Refresh batches</button></p><pre id="status"></pre>
     <script>const out=document.getElementById('status');async function call(path,method){try{const r=await fetch(path,{method,headers:{Authorization:'Bearer '+document.getElementById('token').value}});out.textContent=JSON.stringify(await r.json(),null,2)}catch(e){out.textContent='Request failed'}}document.getElementById('generate').onclick=async function(){this.disabled=true;await call('/research/generate','POST');this.disabled=false};document.getElementById('refresh').onclick=()=>call('/research/batches','GET');</script></html>"""
+
+
+@app.get("/research/leaderboard")
+def universal_leaderboard():
+    from universal import UniversalLedger
+    from factory import Factory
+    from feedback import metrics
+    path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
+    f=Factory(path)
+    ledger=UniversalLedger(path)
+    try:
+        results=[]
+        for s in f.db.execute("SELECT * FROM strategy_registry").fetchall():
+            account=ledger.db.execute("SELECT * FROM research_accounts WHERE id=?",(s["id"],)).fetchone()
+            positions=ledger.db.execute("SELECT * FROM research_positions WHERE account_id=?",(s["id"],)).fetchall()
+            m=metrics(positions)
+            results.append({"id":s["id"],"hypothesis":s["hypothesis"],"parent_id":s["parent_id"],"account":dict(account) if account else None,"metrics":m})
+        results.sort(key=lambda x:(x["metrics"]["closed"]>=30,x["metrics"]["expectancy_usd"] if x["metrics"]["expectancy_usd"] is not None else float("-inf")),reverse=True)
+        return {"strategies":results,"execution_enabled":False}
+    finally:
+        ledger.db.close()
+        f.db.close()
+
+@app.get("/research/strategies/{strategy_id}")
+def universal_strategy(strategy_id:str,limit:int=100,offset:int=0):
+    from factory import Factory
+    from universal import UniversalLedger
+    import json
+    if not 1<=limit<=1000 or offset<0: raise HTTPException(422,"Invalid pagination")
+    path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
+    f=Factory(path)
+    ledger=UniversalLedger(path)
+    try:
+        s=f.db.execute("SELECT * FROM strategy_registry WHERE id=?",(strategy_id,)).fetchone()
+        if not s: raise HTTPException(404,"Strategy not found")
+        result=dict(s)
+        result["definition"]=json.loads(result["definition"])
+        result["evidence"]=[dict(e) for e in f.db.execute("SELECT * FROM strategy_evidence WHERE strategy_id=? ORDER BY end_ts DESC LIMIT 100",(strategy_id,))]
+        result["trades"]=[dict(p) for p in ledger.db.execute("SELECT * FROM research_positions WHERE account_id=? ORDER BY entry_ts DESC,id LIMIT ? OFFSET ?",(strategy_id,limit,offset))]
+        return result
+    finally:
+        ledger.db.close()
+        f.db.close()
