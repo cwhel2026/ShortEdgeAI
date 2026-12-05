@@ -397,5 +397,26 @@ def strategy_analytics(account_id:str):
         def stats(values):
             n=len(values); gain=sum(x for x in values if x>0); loss=-sum(x for x in values if x<0)
             return {"trades":n,"net":sum(values),"expectancy":sum(values)/n if n else None,"win_rate":sum(x>0 for x in values)/n if n else None,"profit_factor":gain/loss if loss else None}
-        return {"account_id":account_id,"initial_balance":a["initial_balance"],"summary":stats([p["realized"] for p in rows]),"realized_drawdown_pct":drawdown*100,"sample_status":"limited" if len(rows)<50 else "observed","curve":curve[-2000:],"breakdowns":[{"dimension":k[0],"group":k[1],**stats(v)} for k,v in sorted(groups.items())],"funding_modelled":False}
+        return {"account_id":account_id,"initial_balance":a["initial_balance"],"summary":stats([p["realized"] for p in rows]),"realized_drawdown_pct":drawdown*100,"sample_status":"limited" if len(rows)<50 else "observed","curve":curve[-2000:],"breakdowns":[{"dimension":k[0],"group":k[1],**stats(v)} for k,v in sorted(groups.items())],"failure_observations":[{"dimension":k[0],"group":k[1],**stats(v)} for k,v in sorted(groups.items()) if len(v)>=10 and sum(v)<0],"funding_modelled":False}
     finally: ledger.db.close()
+
+
+from fastapi import WebSocket, WebSocketDisconnect
+import asyncio
+
+@app.websocket("/research/v2/live")
+async def live_research(websocket:WebSocket):
+    await websocket.accept()
+    try:
+        supplied=await asyncio.wait_for(websocket.receive_text(),timeout=5)
+        token=os.environ.get("DASHBOARD_TOKEN")
+        if not token or not secrets.compare_digest(supplied.encode(),token.encode()):
+            await websocket.close(code=1008)
+            return
+        while True:
+            data=await asyncio.to_thread(research_equity)
+            health=await asyncio.to_thread(worker_status)
+            await websocket.send_json({"accounts":data["accounts"],"health":health,"ts":time.time()})
+            await asyncio.sleep(5)
+    except (WebSocketDisconnect,asyncio.TimeoutError):
+        return
