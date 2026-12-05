@@ -328,6 +328,10 @@ async def universe_refresh(venue,universe,bus):
             raise RuntimeError("Tradable universe changed; rebuilding subscriptions")
         await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in current]),ex=420)
 
+async def bitunix_reference_group(symbols,bus):
+    from stream import collect
+    await collect(symbols,None,None,None,None,bus,reference_only=True)
+
 async def production():
     import os
     from redis.asyncio import Redis
@@ -347,6 +351,10 @@ async def production():
                     tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus)))
                     tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus)))
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
+                    if os.getenv("BITUNIX_REFERENCE_ENABLED","false").lower()=="true":
+                        for i in range(0,len(universe),100):
+                            tasks.append(asyncio.create_task(bitunix_reference_group([s.replace("_","") for s in universe[i:i+100]],bus)))
+                            await asyncio.sleep(.5)
                     for i in range(0,len(universe),50):
                         tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus)))
                         await asyncio.sleep(2)
