@@ -23,3 +23,17 @@ def snapshot(path,now,max_age=30):
         return result
     finally:
         ledger.db.close()
+
+
+def record_history(path,now):
+    rows=snapshot(path,now)
+    ledger=UniversalLedger(path)
+    try:
+        ledger.db.execute("CREATE TABLE IF NOT EXISTS research_equity_history(account_id TEXT NOT NULL,ts REAL NOT NULL,balance REAL NOT NULL,equity REAL,stale_positions INTEGER NOT NULL,PRIMARY KEY(account_id,ts))")
+        bucket=int(now//300)*300
+        with ledger.db:
+            for a in rows:
+                ledger.db.execute("INSERT INTO research_equity_history VALUES(?,?,?,?,?) ON CONFLICT(account_id,ts) DO NOTHING",(a["id"],bucket,a["balance"],a["equity_before_funding"],a["stale_positions"]))
+        return len(rows)
+    finally:
+        ledger.db.close()
