@@ -64,6 +64,7 @@ def main():
                 if time.monotonic()>=refresh_at:
                     legacy_exposed={r[0] for r in worker.db.execute("SELECT symbol FROM paper_positions WHERE exit_ts IS NULL UNION SELECT symbol FROM pending_signals")}
                     refresh_at=time.monotonic()+5
+                active_venue=bus.get("shortedge:active_venue") or "BITUNIX"
                 for event_id,symbol,trade_id,trade in batch:
                     if legacy_enabled or symbol in legacy_exposed:
                         worker.observe(symbol,trade)
@@ -110,7 +111,7 @@ def main():
                                 history.append(bar)
                                 features.calculate(symbol,frame,history)
                             warm_recovered+=1
-                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {})
+                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {},allow_entries=(symbol.split(":",1)[0] if ":" in symbol else "BITUNIX")==active_venue)
                     if dynamic.catalog: dirty_symbols.add(symbol)
                     count+=1
                 timings["execute"]+=time.monotonic()-started
