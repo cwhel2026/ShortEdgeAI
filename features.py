@@ -38,6 +38,7 @@ class Features:
         v=self.values[symbol]
         v["_bar_end",frame]=(b[0]+1)*frame
         span=b[5]-b[6]
+        v["body_range_ratio",frame]=abs(b[2]-b[1])/span if span else 0
         v["body_pct",frame]=abs(b[2]-b[1])/b[1]*100
         v["upper_wick_ratio",frame]=(b[5]-max(b[1],b[2]))/span if span else 0
         v["lower_wick_ratio",frame]=(min(b[1],b[2])-b[6])/span if span else 0
@@ -105,8 +106,21 @@ class Features:
             v["bos_bear",frame]=int(b[2]<min(lows))
             peaks=[highs[i] for i in range(1,len(highs)-1) if highs[i]>highs[i-1] and highs[i]>=highs[i+1]]
             troughs=[lows[i] for i in range(1,len(lows)-1) if lows[i]<lows[i-1] and lows[i]<=lows[i+1]]
+            if peaks and troughs:
+                v["swing_high_distance",frame]=(peaks[-1]/b[2]-1)*100
+                v["swing_low_distance",frame]=(b[2]/troughs[-1]-1)*100
+            if len(peaks)>=2 and len(troughs)>=2:
+                v["swing_trend",frame]=int(peaks[-1]>peaks[-2] and troughs[-1]>troughs[-2])-int(peaks[-1]<peaks[-2] and troughs[-1]<troughs[-2])
             v["equal_highs",frame]=int(len(peaks)>=2 and abs(peaks[-1]/peaks[-2]-1)<=.001)
             v["equal_lows",frame]=int(len(troughs)>=2 and abs(troughs[-1]/troughs[-2]-1)<=.001)
+        if len(h)>=6:
+            recent=list(h)[-6:]
+            signed=sum(x[4] for x in recent)
+            volume=sum(x[3] for x in recent)
+            move=recent[-1][2]/recent[0][1]-1
+            imbalance=signed/volume if volume else 0
+            v["bull_flow_divergence",frame]=int(move<0 and imbalance>0)
+            v["bear_flow_divergence",frame]=int(move>0 and imbalance<0)
         if len(h)>=26:
             closes=[x[2] for x in h]
             def ema(period):
