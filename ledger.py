@@ -1,12 +1,10 @@
 """Persistent simulated fills; no live exchange execution."""
-import sqlite3
+from storage import connect
 import math
 
 class PaperLedger:
     def __init__(self,path):
-        self.db=sqlite3.connect(path,timeout=30)
-        self.db.row_factory=sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db=connect(path)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS paper_positions(
           id TEXT PRIMARY KEY, strategy TEXT NOT NULL, symbol TEXT NOT NULL,
