@@ -1,0 +1,66 @@
+"""Bounded historical replay using the same paper execution logic as forward testing."""
+import json
+import tempfile
+import os
+from factory import Factory
+from dynamic import DynamicWorker
+from features import Features
+from recorder import Recorder
+from reversal import Trade
+
+def evaluate(rows,id,spec,start,end):
+    with tempfile.TemporaryDirectory() as tmp:
+        worker=DynamicWorker(os.path.join(tmp,"replay.sqlite"))
+        features=Features()
+        try:
+            for row in rows:
+                ts=row["ts"]
+                if ts>=end: break
+                trade=Trade(ts,row["price"],row["size"],row["aggressor"])
+                values=features.observe(row["symbol"],trade)
+                if ts>=start:
+                    if not getattr(worker,"_activated",False):
+                        worker.activate(id,spec)
+                        worker._activated=True
+                    worker.observe(row["symbol"],ts,trade.price,values)
+            positions=worker.db.execute("SELECT * FROM research_positions").fetchall()
+            closed=[p for p in positions if p["exit_ts"] is not None]
+            pnl=sum(p["realized"] for p in closed)
+            return {"closed":len(closed),"open":len(positions)-len(closed),"net_pnl_before_funding":pnl,
+                    "expectancy_usd":pnl/len(closed) if closed else None,
+                    "funding_modelled":False}
+        finally:
+            worker.db.close()
+
+def run(path,trade_path=None,max_candidates=5):
+    f=Factory(path)
+    recorder=Recorder(trade_path or path)
+    live=DynamicWorker(path)
+    try:
+        rows=recorder.db.execute("SELECT * FROM trades ORDER BY ts DESC,symbol DESC,trade_id DESC LIMIT 100001").fetchall()
+        if len(rows)<1000: return {"status":"insufficient_data"}
+        rows=list(reversed(rows[:100000]))
+        start=rows[0]["ts"]
+        end=rows[-1]["ts"]
+        if end-start<86400: return {"status":"insufficient_history"}
+        split=start+(end-start)*.7
+        candidates=f.db.execute("""SELECT * FROM strategy_registry s WHERE NOT EXISTS
+          (SELECT 1 FROM strategy_evidence e WHERE e.strategy_id=s.id AND e.phase='holdout')
+          ORDER BY created_ts,id LIMIT ?""",(max_candidates,)).fetchall()
+        results=[]
+        for candidate in candidates:
+            id=candidate["id"]
+            spec=json.loads(candidate["definition"])
+            train=evaluate(rows,id,spec,start,split)
+            holdout=evaluate(rows,id,spec,split,end)
+            f.evidence(id,"backtest",start,split,train)
+            eligible=all(m["closed"]>=30 and m["expectancy_usd"]>0 and m["open"]==0 for m in (train,holdout))
+            holdout["eligible_for_paper"]=eligible
+            f.evidence(id,"holdout",split,end,holdout)
+            if eligible: live.activate(id,spec)
+            results.append({"id":id,"eligible_for_paper":eligible})
+        return {"status":"complete","results":results}
+    finally:
+        live.db.close()
+        recorder.close()
+        f.db.close()
