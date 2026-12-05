@@ -8,6 +8,8 @@ from candles import Candles
 BASE="https://fapi.bitunix.com/api/v1/futures/market/"
 FRAMES={60:"1m",300:"5m",900:"15m",1800:"30m",3600:"1h",14400:"4h",86400:"1d"}
 
+class UnsupportedMarket(Exception): pass
+
 def request(client,endpoint,params=None):
     for attempt in range(5):
         time.sleep(.25)
@@ -15,7 +17,8 @@ def request(client,endpoint,params=None):
             response=client.get(BASE+endpoint,params=params)
             response.raise_for_status()
             payload=response.json()
-            if str(payload.get("code"))!="0": raise ValueError("Exchange error: "+str(payload.get("code")))
+            if str(payload.get("code")) in {"20015","20001"}: raise UnsupportedMarket(str(payload.get("msg",payload["code"])))
+            if str(payload.get("code"))!="0": raise ValueError("Exchange error: "+str(payload.get("code"))+" "+str(payload.get("msg","")))
             if not isinstance(payload.get("data"),list): raise ValueError("Invalid response")
             return payload["data"]
         except (httpx.HTTPError,ValueError):
@@ -23,7 +26,7 @@ def request(client,endpoint,params=None):
             time.sleep(2**attempt)
 
 def page(client,symbol,frame,end):
-    data=request(client,"kline",{"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000),"limit":200,"type":"LAST_PRICE"})
+    data=request(client,"kline",{"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000),"limit":64,"type":"LAST_PRICE"})
     rows=[]
     for x in data:
         ts=int(x["time"])/1000
@@ -63,9 +66,10 @@ def main():
                 try:
                     symbols=sorted({x["symbol"] for x in request(client,"tickers") if x["symbol"].endswith("USDT")})
                     logging.info("Candle warmup scan starting | markets=%d | target_days=%d",len(symbols),days)
-                    for symbol in symbols:
-                        for frame in FRAMES:
+                    for frame in FRAMES:
+                        for symbol in symbols:
                             try: sync(store,client,symbol,frame,days,time.time(),pages=pages)
+                            except UnsupportedMarket as exc: logging.warning("Unsupported candle market | %s %s | %s",symbol,frame,exc)
                             except Exception: logging.exception("Backfill failed for %s %s",symbol,frame)
                 except Exception: logging.exception("Universe discovery failed")
                 time.sleep(300)
@@ -73,4 +77,5 @@ def main():
 
 if __name__=="__main__":
     logging.basicConfig(level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     main()
