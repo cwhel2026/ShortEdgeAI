@@ -1,0 +1,67 @@
+"""Paper-only dynamic execution; unavailable features never trigger entries."""
+import json
+import hashlib
+import operator
+from universal import UniversalLedger
+from factory import validate
+
+OPS={">":operator.gt,">=":operator.ge,"<":operator.lt,"<=":operator.le}
+
+def direction(spec,features):
+    validate(spec)
+    matches=[]
+    for side,rules in spec["entries"].items():
+        if all((r["feature"],r["frame"]) in features and OPS[r["op"]](features[r["feature"],r["frame"]],r["value"]) for r in rules):
+            matches.append(side)
+    return matches[0] if len(matches)==1 else None
+
+class DynamicWorker:
+    def __init__(self,path,notional=100):
+        self.ledger=UniversalLedger(path)
+        self.db=self.ledger.db
+        self.notional=notional
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS dynamic_active(id TEXT PRIMARY KEY, definition TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS dynamic_pending(id TEXT PRIMARY KEY, account_id TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL, ts REAL NOT NULL, UNIQUE(account_id,symbol));
+        CREATE TABLE IF NOT EXISTS dynamic_marks(symbol TEXT PRIMARY KEY, ts REAL NOT NULL);
+        """)
+        self.db.commit()
+    def activate(self,id,spec):
+        validate(spec)
+        self.ledger.account(id)
+        with self.db:
+            self.db.execute("INSERT INTO dynamic_active VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(spec)))
+    def observe(self,symbol,ts,price,features):
+        import math
+        if not math.isfinite(ts) or not math.isfinite(price) or price<=0:
+            raise ValueError("Invalid tick")
+        last=self.db.execute("SELECT ts FROM dynamic_marks WHERE symbol=?",(symbol,)).fetchone()
+        if last and ts<last[0]:
+            return
+        with self.db:
+            self.db.execute("INSERT INTO dynamic_marks VALUES(?,?) ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts",(symbol,ts))
+        for p in self.db.execute("SELECT * FROM research_positions WHERE symbol=? AND exit_ts IS NULL",(symbol,)).fetchall():
+            if ts<=p["entry_ts"]: continue
+            long=p["side"]=="long"
+            reason="stop" if (price<=p["stop"] if long else price>=p["stop"]) else "target" if (price>=p["target"] if long else price<=p["target"]) else "timeout" if ts>=p["expires"] else None
+            if reason:
+                fill=price*(.9995 if long else 1.0005)
+                self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
+        for p in self.db.execute("SELECT * FROM dynamic_pending WHERE symbol=?",(symbol,)).fetchall():
+            if ts<=p["ts"]: continue
+            row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
+            if row and ts-p["ts"]<=30:
+                spec=json.loads(row[0])
+                sign=1 if p["side"]=="long" else -1
+                fill=price*(1+sign*.0005)
+                self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*spec["stop_pct"]),fill*(1+sign*spec["target_pct"]),ts+spec["hold_seconds"])
+            with self.db:
+                self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
+        for row in self.db.execute("SELECT * FROM dynamic_active").fetchall():
+            side=direction(json.loads(row["definition"]),features)
+            if not side: continue
+            account=row["id"]
+            if self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol=? AND exit_ts IS NULL",(account,symbol)).fetchone(): continue
+            id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
+            with self.db:
+                self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
