@@ -25,6 +25,8 @@ def main():
     except redis.ResponseError as e:
         if "BUSYGROUP" not in str(e): raise
     recorder=Recorder(path)
+    record_ticks=os.environ.get("RECORD_HISTORICAL_TICKS","false").lower()=="true"
+    log.info("Historical tick recording enabled=%s",record_ticks)
     worker=Worker(path,buffered=True)
     dynamic=DynamicWorker(path,buffered=True)
     features=Features()
@@ -46,7 +48,8 @@ def main():
             if rows:
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
                 started=time.monotonic()
-                recorder.import_batch((symbol,trade_id,trade) for _,symbol,trade_id,trade in batch)
+                if record_ticks:
+                    recorder.import_batch((symbol,trade_id,trade) for _,symbol,trade_id,trade in batch)
                 timings["record"]+=time.monotonic()-started
                 started=time.monotonic()
                 dynamic.refresh_catalog()
