@@ -38,7 +38,7 @@ async def symbols():
             raise RuntimeError("Empty universe")
         return result
 
-async def collect(group, recorder, worker, dynamic, features):
+async def collect(group, recorder, worker, dynamic, features, bus=None):
     delay = 1
     events=0
     active=set()
@@ -56,7 +56,7 @@ async def collect(group, recorder, worker, dynamic, features):
                     if time.monotonic()-last_trade>=90:
                         raise RuntimeError("No trade messages for 90 seconds; reconnecting")
                     if time.monotonic()-last_report>=60:
-                        log.info("SCAN | subscribed=%d | active_last_minute=%d | recorded_trades=%d",len(group),len(active),events)
+                        log.info("SCAN | subscribed=%d | active_last_minute=%d | received_trades=%d",len(group),len(active),events)
                         active.clear()
                         events=0
                         last_report=time.monotonic()
@@ -75,6 +75,11 @@ async def collect(group, recorder, worker, dynamic, features):
                     batch = uuid.uuid4().hex
                     for i, (symbol, trade) in enumerate(parse_trades(message)):
                         last_trade=time.monotonic()
+                        if bus is not None:
+                            await bus.xadd("shortedge:trades",{"symbol":symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor})
+                            events+=1
+                            active.add(symbol)
+                            continue
                         if recorder.append(symbol, f"{batch}:{i}", trade):
                             events+=1
                             active.add(symbol)
@@ -93,13 +98,19 @@ async def main():
     log.info("Collector boot | discovering Bitunix markets")
     universe = await symbols()
     log.info("Collector starting | USDT markets=%d | paper only",len(universe))
-    recorder = Recorder(os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB", "trades.sqlite"))
-    worker = Worker(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
-    dynamic=DynamicWorker(os.environ.get('DATABASE_URL') or os.environ.get('PAPER_DB','paper.sqlite'))
+    bus=None
+    if os.environ.get("MARKET_TRANSPORT")=="redis":
+        from redis.asyncio import Redis
+        bus=Redis.from_url(os.environ["REDIS_URL"])
+        await bus.ping()
+        log.info("Redis transport enabled; execution worker required")
+    recorder = None if bus else Recorder(os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB", "trades.sqlite"))
+    worker = None if bus else Worker(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
+    dynamic=None if bus else DynamicWorker(os.environ.get('DATABASE_URL') or os.environ.get('PAPER_DB','paper.sqlite'))
     features=Features()
     try:
         while True:
-            tasks=[asyncio.create_task(collect(universe[i:i+200],recorder,worker,dynamic,features)) for i in range(0,len(universe),200)]
+            tasks=[asyncio.create_task(collect(universe[i:i+200],recorder,worker,dynamic,features,bus)) for i in range(0,len(universe),200)]
             try:
                 while True:
                     await asyncio.sleep(900)
@@ -115,9 +126,12 @@ async def main():
                 for task in tasks: task.cancel()
                 await asyncio.gather(*tasks,return_exceptions=True)
     finally:
-        dynamic.db.close()
-        recorder.close()
-        worker.paper.account.db.close()
+        if bus is not None:
+            await bus.aclose()
+        else:
+            dynamic.db.close()
+            recorder.close()
+            worker.paper.account.db.close()
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
