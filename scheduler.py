@@ -20,8 +20,11 @@ def retire_overexposed(path):
             poor=w.db.execute("""SELECT account_id FROM research_positions WHERE exit_ts IS NOT NULL GROUP BY account_id HAVING count(*)>=100 AND sum(realized)<0 AND sum(CASE WHEN realized>0 THEN realized ELSE 0 END)<0.8*sum(CASE WHEN realized<0 THEN -realized ELSE 0 END)""").fetchall()
             poor_ids={r[0] for r in poor}
             ids.update(poor_ids)
+            excessive=w.db.execute("SELECT account_id FROM research_positions GROUP BY account_id HAVING count(*)>=20 AND max(entry_ts)-min(entry_ts)<86400").fetchall()
+            excessive_ids={r[0] for r in excessive}
+            ids.update(excessive_ids)
             for id in ids:
-                w.db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",(id,time.time(),"negative_forward_performance" if id in poor_ids else "legacy_20_open_positions"))
+                w.db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",(id,time.time(),"excessive_trade_frequency" if id in excessive_ids else "negative_forward_performance" if id in poor_ids else "legacy_20_open_positions"))
                 w.db.execute("DELETE FROM dynamic_pending WHERE account_id=?",(id,))
                 w.db.execute("DELETE FROM dynamic_active WHERE id=?",(id,))
             return sorted(ids)
