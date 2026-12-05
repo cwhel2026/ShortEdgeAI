@@ -50,8 +50,11 @@ async def collect(group, recorder, worker, dynamic, features):
                     await ws.send(json.dumps({"op":"subscribe","args":[{"symbol":s,"ch":"trade"} for s in group[start:start+50]]}))
                     await asyncio.sleep(0.5)
                 log.info("Subscription requests sent | markets=%d | sample=%s",len(group),",".join(group[:5]))
+                last_trade=time.monotonic()
                 next_ping = time.monotonic() + 20
                 while True:
+                    if time.monotonic()-last_trade>=90:
+                        raise RuntimeError("No trade messages for 90 seconds; reconnecting")
                     if time.monotonic()-last_report>=60:
                         log.info("SCAN | subscribed=%d | active_last_minute=%d | recorded_trades=%d",len(group),len(active),events)
                         active.clear()
@@ -71,9 +74,11 @@ async def collect(group, recorder, worker, dynamic, features):
                     # received occurrence; reconnect duplicates remain possible.
                     batch = uuid.uuid4().hex
                     for i, (symbol, trade) in enumerate(parse_trades(message)):
+                        last_trade=time.monotonic()
                         if recorder.append(symbol, f"{batch}:{i}", trade):
                             events+=1
                             active.add(symbol)
+                            if events==1: log.info("Trade received | symbol=%s | exchange_ts=%s",symbol,trade.ts)
                             worker.observe(symbol, trade)
                             dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
                     delay = 1
@@ -83,6 +88,9 @@ async def collect(group, recorder, worker, dynamic, features):
             delay = min(delay*2, 60)
 
 async def main():
+    if os.environ.get("RAILWAY_ENVIRONMENT") and not os.environ.get("DATABASE_URL"):
+        raise RuntimeError("Collector requires shared DATABASE_URL on Railway")
+    log.info("Collector boot | discovering Bitunix markets")
     universe = await symbols()
     log.info("Collector starting | USDT markets=%d | paper only",len(universe))
     recorder = Recorder(os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB", "trades.sqlite"))
