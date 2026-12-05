@@ -188,6 +188,7 @@ class DynamicWorker:
         self.marks[symbol]=ts
         self.dirty_prices[symbol]=(ts,price)
         if not self.buffered or time.monotonic()-self.flush_at>=2: self.flush_prices()
+        self.refresh_catalog()
         for p in self.positions(symbol):
             if ts<=p["entry_ts"]: continue
             long=p["side"]=="long"
@@ -196,6 +197,23 @@ class DynamicWorker:
                 fill=price*(.9995 if long else 1.0005)
                 self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
                 self.open_cache.pop(symbol,None)
+            else:
+                spec=self.catalog.get(p["account_id"],({},()))[0]
+                management=spec.get("management",{})
+                sign=1 if long else -1
+                stop=p["stop"]
+                trail=management.get("trail_pct")
+                trigger=management.get("breakeven_trigger_pct")
+                candidates=[stop]
+                if trail: candidates.append(price*(1-sign*trail))
+                if trigger and sign*(price/p["entry"]-1)>=trigger:
+                    # Include entry and exit fees and assumed exit slippage.
+                    candidates.append((p["entry"]+sign*p["entry_fee"]/p["qty"])/((1-sign*.0006)*(1-sign*.0005)))
+                proposed=max(candidates) if long else min(candidates)
+                if sign*(proposed-stop)>0 and sign*(price-proposed)>0:
+                    with self.db:
+                        self.db.execute("UPDATE research_positions SET stop=? WHERE id=? AND exit_ts IS NULL",(proposed,p["id"]))
+                    self.open_cache.pop(symbol,None)
         for p in self.pending(symbol):
             if ts<=p["ts"]: continue
             row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
