@@ -163,10 +163,62 @@ async def primary_recovery():
         logging.info("PRIMARY RECOVERED | switching to BINANCE")
         return
 
+def exposed_symbols(path):
+    from storage import connect
+    db=connect(path)
+    try:
+        return {row[0] for row in db.execute("SELECT symbol FROM research_positions WHERE exit_ts IS NULL UNION SELECT symbol FROM paper_positions WHERE exit_ts IS NULL")}
+    finally: db.close()
+
+async def monitor_group(venue,group,bus):
+    while True:
+        try: await collect_group(venue,group,bus)
+        except Exception as exc:
+            logging.warning("EXIT FEED RETRY | venue=%s reason=%s",venue,str(exc))
+            await asyncio.sleep(5)
+
+async def exit_monitor(bus,path):
+    from stream import collect
+    tasks={}
+    try:
+        while True:
+            try:
+                exposed=await asyncio.to_thread(exposed_symbols,path)
+                active=await bus.get("shortedge:active_venue")
+                if isinstance(active,bytes): active=active.decode()
+                desired={}
+                for symbol in exposed:
+                    venue,raw=symbol.split(":",1) if ":" in symbol else ("BITUNIX",symbol)
+                    if venue==active: continue
+                    if venue=="MEXC": raw=raw[:-4]+"_USDT"
+                    desired.setdefault(venue,[]).append(raw)
+                for venue in set(tasks)|set(desired):
+                    group=tuple(sorted(desired.get(venue,[])))
+                    old,workers=tasks.get(venue,((),[]))
+                    if group==old and all(not t.done() for t in workers): continue
+                    for t in workers: t.cancel()
+                    await asyncio.gather(*workers,return_exceptions=True)
+                    if not group:
+                        tasks.pop(venue,None)
+                        continue
+                    if venue=="MEXC": await discover(venue)
+                    workers=[asyncio.create_task(collect(list(group[i:i+50]),None,None,None,None,bus) if venue=="BITUNIX" else monitor_group(venue,list(group[i:i+50]),bus)) for i in range(0,len(group),50)]
+                    tasks[venue]=(group,workers)
+                    logging.info("EXIT MONITOR | venue=%s markets=%d",venue,len(group))
+            except Exception:
+                logging.exception("EXIT MONITOR refresh failed")
+            await asyncio.sleep(5)
+    finally:
+        workers=[t for _,group in tasks.values() for t in group]
+        for t in workers: t.cancel()
+        await asyncio.gather(*workers,return_exceptions=True)
+
 async def production():
     import os
     from redis.asyncio import Redis
     bus=Redis.from_url(os.environ["REDIS_URL"])
+    await bus.set("shortedge:active_venue","NONE")
+    exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"]))
     try:
         while True:
             for venue in ("BINANCE","MEXC"):
@@ -188,7 +240,11 @@ async def production():
                     for task in tasks: task.cancel()
                     await asyncio.gather(*tasks,return_exceptions=True)
             await asyncio.sleep(10)
-    finally: await bus.aclose()
+    finally:
+        exits.cancel()
+        await asyncio.gather(exits,return_exceptions=True)
+        await bus.set("shortedge:active_venue","NONE")
+        await bus.aclose()
 
 if __name__=="__main__":
     logging.basicConfig(level=logging.INFO)
