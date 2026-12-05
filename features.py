@@ -10,6 +10,20 @@ class Features:
         self.structure={}
         self.history=defaultdict(lambda:deque(maxlen=64))
         self.values=defaultdict(dict)
+    def warm(self,symbol,frame,rows,as_of):
+        key=(symbol,frame)
+        h=self.history[key]
+        for row in rows:
+            bucket=int(row["ts"]//frame)
+            if (bucket+1)*frame>as_of: continue
+            if h and bucket!=h[-1][0]+1:
+                h.clear()
+                self.zones.pop(key,None)
+                self.structure.pop(key,None)
+                for feature in list(self.values[symbol]):
+                    if feature[1]==frame: self.values[symbol].pop(feature,None)
+            h.append([bucket,row["open"],row["close"],row["volume"],None,row["high"],row["low"]])
+            self.calculate(symbol,frame,h)
     def observe(self,symbol,trade):
         for frame in FRAMES:
             key=(symbol,frame)
@@ -29,6 +43,13 @@ class Features:
                     self.calculate(symbol,frame,h)
                 bar=None
             if bar is None:
+                h=self.history[key]
+                if h and bucket!=h[-1][0]+1:
+                    h.clear()
+                    self.zones.pop(key,None)
+                    self.structure.pop(key,None)
+                    for feature in list(self.values[symbol]):
+                        if feature[1]==frame: self.values[symbol].pop(feature,None)
                 bar=[bucket,trade.price,trade.price,0.,0.,trade.price,trade.price]
                 self.current[key]=bar
             bar[2]=trade.price
@@ -52,7 +73,8 @@ class Features:
             v["bear_engulfing",frame]=int(p[2]>p[1] and b[2]<b[1] and b[1]>=p[2] and b[2]<=p[1])
             v["inside_bar",frame]=int(b[5]<=p[5] and b[6]>=p[6])
         v["return_pct",frame]=(b[2]/b[1]-1)*100
-        v["cvd_imbalance",frame]=b[4]/b[3] if b[3] else 0
+        if b[4] is not None: v["cvd_imbalance",frame]=b[4]/b[3] if b[3] else 0
+        else: v.pop(("cvd_imbalance",frame),None)
         if len(h)>=21:
             bars=list(h)
             closes=[x[2] for x in bars]
@@ -160,7 +182,7 @@ class Features:
             if trend: self.structure[key]=trend
             v["equal_highs",frame]=int(len(peaks)>=2 and abs(peaks[-1]/peaks[-2]-1)<=.001)
             v["equal_lows",frame]=int(len(troughs)>=2 and abs(troughs[-1]/troughs[-2]-1)<=.001)
-        if len(h)>=6:
+        if len(h)>=6 and all(x[4] is not None for x in list(h)[-6:]):
             recent=list(h)[-6:]
             signed=sum(x[4] for x in recent)
             volume=sum(x[3] for x in recent)
