@@ -177,7 +177,13 @@ class DynamicWorker:
             for side in ready:
                 self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
         return ready[0] if len(ready)==1 else None
-    def observe(self,symbol,ts,price,features,allow_entries=True):
+    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None):
+        def market_allowed(spec):
+            mode=spec.get("execution",{}).get("market","all")
+            if mode=="all": return True
+            for key in ("gainers","losers","volume"):
+                if mode.startswith(key): return symbol in (market_ranks or {}).get(key,[])[:int(mode[len(key):])]
+            return False
         import math
         if not math.isfinite(ts) or not math.isfinite(price) or price<=0:
             raise ValueError("Invalid tick")
@@ -226,7 +232,7 @@ class DynamicWorker:
             row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
             spec=json.loads(row[0]) if row else None
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
-            if allow_entries and spec and ts-p["ts"]<=max_delay:
+            if allow_entries and spec and market_allowed(spec) and ts-p["ts"]<=max_delay:
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
@@ -273,6 +279,7 @@ class DynamicWorker:
                 counts["occupied"]+=1
                 continue
             spec,frames=self.catalog[account]
+            if not market_allowed(spec): continue
             scalp=(spec.get("hold_seconds") or 3153600000)<=300
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)):
