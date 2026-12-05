@@ -120,6 +120,8 @@ def main():
                 if time.monotonic()>=next_check:
                     next_check=time.monotonic()+60
                     try: check_notifications()
+                    except httpx.HTTPStatusError as exc:
+                        logging.warning("Notification check failed | status=%s path=%s",exc.response.status_code,exc.request.url.path)
                     except Exception as exc: logging.warning("Notification check failed | type=%s",type(exc).__name__)
                 updates=tg("getUpdates",{"offset":offset,"timeout":25,"allowed_updates":["message"]})
                 for u in updates:
