@@ -15,6 +15,12 @@ def main():
             logging.info("Daily generation result: %s",result)
         except Exception:
             logging.error("Daily generation failed; inspect architect run status")
+        try:
+            from validation import run
+            result=run(path,os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB","trades.sqlite"))
+            logging.info("Validation result: %s",result)
+        except Exception:
+            logging.exception("Validation failed")
         time.sleep(300)
 
 if __name__=="__main__":
