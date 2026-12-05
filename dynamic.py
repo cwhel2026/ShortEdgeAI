@@ -221,7 +221,7 @@ class DynamicWorker:
             if ts<=p["ts"]: continue
             row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
             spec=json.loads(row[0]) if row else None
-            max_delay=min(30,max(1,spec["hold_seconds"]*.1)) if spec else 0
+            max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
             if spec and ts-p["ts"]<=max_delay:
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
@@ -237,7 +237,7 @@ class DynamicWorker:
                     else:
                         stop_pct=target_pct=0
                 if 0<stop_pct<1 and 0<target_pct<1:
-                    self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+spec["hold_seconds"])
+                    self.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000))
             self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
@@ -259,13 +259,13 @@ class DynamicWorker:
             self.report_at=time.monotonic()
         if not regimes:
             # Sequence strategies may need quiet setup stages.
-            candidates={account for account in candidates if self.catalog[account][0].get("sequence") or self.catalog[account][0]["hold_seconds"]<=300}
+            candidates={account for account in candidates if self.catalog[account][0].get("sequence") or (self.catalog[account][0].get("hold_seconds") or 3153600000)<=300}
             if not candidates: return
         occupied={p["account_id"] for p in self.positions(symbol)}
         for account in sorted(candidates):
             if account in occupied: continue
             spec,frames=self.catalog[account]
-            scalp=spec["hold_seconds"]<=300
+            scalp=(spec.get("hold_seconds") or 3153600000)<=300
             if not scalp and not spec.get("sequence") and not (set(spec["entries"]) & allowed): continue
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)): continue
