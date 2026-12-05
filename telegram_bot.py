@@ -91,13 +91,19 @@ def main():
             if fresh: collector=True
             response=client.get(base+"/research/trade-alerts",headers=auth)
             response.raise_for_status()
-            alerts=response.json()["alerts"]
+            payload=response.json()
+            alerts=payload["alerts"]
             logging.info("Trade notification check | candidates=%d",len(alerts))
             for p in alerts:
                 notify("PAPER TRADE OPENED | "+p["symbol"]+" "+p["side"].upper()+"\n"+p["hypothesis"][:180]+f"\nEntry: {p['entry']:.8g}\nStop: {p['stop']:.8g}\nTarget: {p['target']:.8g}\nPrior closed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Not enough evidence'}\nSimulated trade only; funding not modelled.")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+"/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade notification delivered | id=%s",p["id"])
+            for p in payload.get("closed_alerts",[]):
+                notify(f"PAPER TRADE CLOSED | {p['symbol']} {p['side'].upper()}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\nNet P&L: ${p['realized']:.2f}\nSimulated trade only; funding not modelled.")
+                ack=client.post(base+"/research/trade-alerts/"+p["id"]+":closed/ack",headers=auth)
+                ack.raise_for_status()
+                logging.info("Trade closure notification delivered | id=%s",p["id"])
             response=client.get(base+"/research/batches",headers=auth)
             response.raise_for_status()
             runs=response.json()["runs"]
