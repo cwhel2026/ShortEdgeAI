@@ -5,6 +5,17 @@ import datetime
 import httpx
 from factory import Factory
 
+def rule_signature(spec):
+    return {(side,stage,r["feature"],r["frame"],r["op"],round(float(r["value"]),2)) for side,groups in spec["entries"].items() for stage,rules in enumerate([groups]+spec.get("sequence",{}).get(side,[])) for r in rules}
+
+def near_duplicate(a,b):
+    if a["direction"]!=b["direction"]: return False
+    if a.get("management")!=b.get("management") or a.get("sequence_timeout")!=b.get("sequence_timeout"): return False
+    for key in ("stop_pct","target_pct","hold_seconds"):
+        if abs((a.get(key) or 0)-(b.get(key) or 0))>max(abs(a.get(key) or 0),abs(b.get(key) or 0))*.05: return False
+    x,y=rule_signature(a),rule_signature(b)
+    return bool(x and y and len(x&y)/len(x|y)>=.9)
+
 def generate(path,day=None):
     day=day or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     f=Factory(path)
@@ -22,8 +33,11 @@ def generate(path,day=None):
             for e in memory["evidence"]:
                 if e["phase"]=="forward": latest[e["strategy_id"]]=json.loads(e["metrics"])
             failed=[k for k,m in latest.items() if m.get("closed",0)>=30 and (m.get("expectancy_usd") or 0)<=0][-20:]
-            successful=[k for k,m in latest.items() if m.get("closed",0)>=30 and (m.get("expectancy_usd") or 0)>0][-20:]
-            prompt={"research_plan":{"new":8,"failed_mutations":6 if failed else 0,"qualified_mutations":6 if successful else 0,"fallback":"Allocate unused mutation slots to distinct new ideas. Use only forward paper evidence; positive observed expectancy is not proof of future profitability.","failed_parents":failed,"qualified_parents":successful},"feature_units":{"rsi":"0 to 100","stochastic":"0 to 100","fib_retracement":"fraction 0 to 1","upper_wick_ratio":"fraction 0 to 1","lower_wick_ratio":"fraction 0 to 1","body_pct":"absolute open-to-close movement as percent of open, NOT candle range","bull_fvg_pct":"percentage points of price, zero if absent","bear_fvg_pct":"percentage points of price, zero if absent","cvd_imbalance":"-1 to 1","volume_ratio":"multiple of prior 20 bars average volume","binary_features":"bos, sweeps, engulfing, equal highs/lows and inside_bar are 0 or 1","risk":"stop_pct and target_pct are fractions; 0.01 means 1%"},"research_requirements":"Design selective strategies targeting 1 to 6 entries per UTC day across the entire market universe, not per coin. Zero trades is acceptable. No high-frequency scalping. Prefer 5 to 60 minute setups with higher timeframe context, specific triggers and confirmation; short-duration strategies must be equally selective. Explain why the setup should be rare. Mix long and short, momentum and reversal. Estimate plausible move relative to round-trip 0.22% fee and slippage assumptions; do not target moves smaller than costs. Also include intraday and swing hypotheses. body_range_ratio is 0 to 1; swing_trend is -1, 0 or 1 based on confirmed rolling swing extrema; swing distances are percentage points; flow divergence features are binary six-bar signed-volume proxies. Order block features are binary proxies based on a displacement break of structure and the last opposing candle, with first subsequent touch as mitigation. Use diverse families: liquidity sweep and reclaim, trend pullback, volatility compression breakout, failed breakout, order-flow divergence proxy, momentum continuation and mean reversion. Prefer coherent setup and confirmation over arbitrary indicator combinations. For mutations identify a specific evidence-supported change and retain parent_id. Zero trades is insufficient evidence, not proof of negative expectancy. Avoid unrealistic thresholds, contradictory conditions and near-identical variants. Account for fees and slippage. Do not assume unavailable historical data or guaranteed fills. Use multi-stage sequences only when logically necessary.","task":"Propose up to 20 distinct testable crypto paper strategy hypotheses, including original ideas and evidence-based improvements. Optional sequence maps each side to an ordered array of rule arrays (1 to 8 stages), with sequence_timeout in seconds; entries are final confirmation. Never claim untested profitability. Return JSON object with candidates array. Each candidate has spec, hypothesis, parent_id (null or existing id).",
+            successful=[k for k,m in latest.items() if m.get("closed",0)>=50 and (m.get("expectancy_usd") or 0)>0 and (m.get("profit_factor") or 0)>=1.3][-20:]
+            f.db.execute("CREATE TABLE IF NOT EXISTS research_rejections(fingerprint TEXT PRIMARY KEY, reason TEXT NOT NULL, attempts INTEGER NOT NULL)")
+            f.db.commit()
+            rejected_memory=[dict(x) for x in f.db.execute("SELECT * FROM research_rejections ORDER BY attempts DESC,fingerprint LIMIT 100")]
+            prompt={"rejected_memory":rejected_memory,"research_plan":{"new":8,"failed_mutations":6 if failed else 0,"qualified_mutations":6 if successful else 0,"fallback":"Allocate unused mutation slots to distinct new ideas. Use only forward paper evidence; positive observed expectancy is not proof of future profitability.","failed_parents":failed,"qualified_parents":successful},"feature_units":{"rsi":"0 to 100","stochastic":"0 to 100","fib_retracement":"fraction 0 to 1","upper_wick_ratio":"fraction 0 to 1","lower_wick_ratio":"fraction 0 to 1","body_pct":"absolute open-to-close movement as percent of open, NOT candle range","bull_fvg_pct":"percentage points of price, zero if absent","bear_fvg_pct":"percentage points of price, zero if absent","cvd_imbalance":"-1 to 1","volume_ratio":"multiple of prior 20 bars average volume","binary_features":"bos, sweeps, engulfing, equal highs/lows and inside_bar are 0 or 1","risk":"stop_pct and target_pct are fractions; 0.01 means 1%"},"research_requirements":"Design selective strategies targeting 1 to 6 entries per UTC day across the entire market universe, not per coin. Zero trades is acceptable. No high-frequency scalping. Prefer 5 to 60 minute setups with higher timeframe context, specific triggers and confirmation; short-duration strategies must be equally selective. Explain why the setup should be rare. Mix long and short, momentum and reversal. Estimate plausible move relative to round-trip 0.22% fee and slippage assumptions; do not target moves smaller than costs. Also include intraday and swing hypotheses. body_range_ratio is 0 to 1; swing_trend is -1, 0 or 1 based on confirmed rolling swing extrema; swing distances are percentage points; flow divergence features are binary six-bar signed-volume proxies. Order block features are binary proxies based on a displacement break of structure and the last opposing candle, with first subsequent touch as mitigation. Use diverse families: liquidity sweep and reclaim, trend pullback, volatility compression breakout, failed breakout, order-flow divergence proxy, momentum continuation and mean reversion. Prefer coherent setup and confirmation over arbitrary indicator combinations. For mutations identify a specific evidence-supported change and retain parent_id. Zero trades is insufficient evidence, not proof of negative expectancy. Avoid unrealistic thresholds, contradictory conditions and near-identical variants. Account for fees and slippage. Do not assume unavailable historical data or guaranteed fills. Use multi-stage sequences only when logically necessary.","task":"Propose up to 20 distinct testable crypto paper strategy hypotheses, including original ideas and evidence-based improvements. Optional sequence maps each side to an ordered array of rule arrays (1 to 8 stages), with sequence_timeout in seconds; entries are final confirmation. Never claim untested profitability. Return JSON object with candidates array. Each candidate has spec, hypothesis, parent_id (null or existing id).",
               "schema":{"direction":"long|short|both","entries":{"long":[{"feature":"rsi","frame":60,"op":"<","value":30}]},"stop_pct":.03,"target_pct":.06},
               "available_features":["bull_ob_active","bear_ob_active","bull_ob_mitigation","bear_ob_mitigation","bull_fvg_retest","bear_fvg_retest","bull_fvg_active","bear_fvg_active","discount_zone","premium_zone","choch_bull","choch_bear","body_range_ratio","swing_high_distance","swing_low_distance","swing_trend","bull_flow_divergence","bear_flow_divergence","rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct","bos_bull","bos_bear","equal_highs","equal_lows","stochastic","zscore","bollinger_width","vwap_distance","obv_change","macd_pct","fib_retracement","bull_sweep","bear_sweep","range_position","bear_breakout_pct","body_pct","upper_wick_ratio","lower_wick_ratio","atr_pct","bull_engulfing","bear_engulfing","inside_bar"],
               "frames":[5,15,30,60,300,900,3600,14400,86400],
@@ -35,12 +49,14 @@ def generate(path,day=None):
             from factory import canonical
             import hashlib
             accepted=[]
+            existing=[json.loads(r[0]) for r in f.db.execute("SELECT definition FROM strategy_registry")]
             allocation={"new":0,"failed_mutations":0,"qualified_mutations":0}
             limits={"failed_mutations":6 if failed else 0,"qualified_mutations":6 if successful else 0}
             limits["new"]=20-sum(limits.values())
             rejected=0
             reasons={}
             for c in candidates[:20]:
+                fingerprint=None
                 try:
                     if any(r["feature"] not in prompt["available_features"] for rules in list(c["spec"]["entries"].values())+[stage for stages in c["spec"].get("sequence",{}).values() for stage in stages] for r in rules):
                         raise ValueError("Unavailable feature")
@@ -53,12 +69,18 @@ def generate(path,day=None):
                     fingerprint=hashlib.sha256(canonical(c["spec"]).encode()).hexdigest()
                     if f.db.execute("SELECT 1 FROM strategy_registry WHERE id=?",(fingerprint,)).fetchone():
                         raise ValueError("Duplicate strategy")
+                    if any(near_duplicate(c["spec"],old) for old in existing):
+                        raise ValueError("Near duplicate strategy")
                     accepted.append(f.register(c["spec"],c["hypothesis"],parent))
+                    existing.append(c["spec"])
                     allocation[category]+=1
                 except (ValueError,KeyError,TypeError,AttributeError) as exc:
                     rejected+=1
                     reason=str(exc)[:160] if isinstance(exc,ValueError) else type(exc).__name__
                     reasons[reason]=reasons.get(reason,0)+1
+                    if fingerprint:
+                        with f.db:
+                            f.db.execute("INSERT INTO research_rejections VALUES(?,?,1) ON CONFLICT(fingerprint) DO UPDATE SET attempts=research_rejections.attempts+1,reason=excluded.reason",(fingerprint,reason))
             result={"accepted_ids":list(set(accepted)),"rejected":rejected,"rejection_reasons":reasons,"allocation":allocation}
             with f.db:
                 f.db.execute("UPDATE architect_runs SET status='complete',detail=? WHERE day=?",(json.dumps(result),day))
