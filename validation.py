@@ -8,7 +8,7 @@ from features import Features
 from recorder import Recorder
 from reversal import Trade
 
-def evaluate(rows,id,spec,start,end):
+def evaluate(rows,id,spec,start,end,progress=None):
     with tempfile.TemporaryDirectory() as tmp:
         worker=DynamicWorker(os.path.join(tmp,"replay.sqlite"),buffered=True)
         features=Features()
@@ -30,6 +30,7 @@ def evaluate(rows,id,spec,start,end):
                 values=features.observe(row["symbol"],trade)
                 if ts>=start:
                     ticks+=1
+                    if progress and ticks%100000==0: progress(ts,ticks,len(markets))
                     markets.add(row["symbol"])
                     for side,rules in spec["entries"].items():
                         for i,rule in enumerate(rules):
@@ -134,8 +135,8 @@ def run(path,trade_path=None,max_candidates=5):
     recorder=Recorder(trade_path or path)
     live=DynamicWorker(path)
     try:
-        bounds=recorder.db.execute("SELECT min(ts),max(ts),count(*) FROM trades").fetchone()
-        if bounds[2]<1000: return {"status":"insufficient_data"}
+        bounds=recorder.db.execute("SELECT min(ts),max(ts) FROM trades").fetchone()
+        if bounds[0] is None or bounds[1] is None: return {"status":"insufficient_data"}
         end=bounds[1]
         start=max(bounds[0],end-7*86400)
         def replay():
@@ -145,6 +146,12 @@ def run(path,trade_path=None,max_candidates=5):
         candidates=f.db.execute("""SELECT * FROM strategy_registry s WHERE NOT EXISTS
           (SELECT 1 FROM strategy_evidence e WHERE e.strategy_id=s.id AND e.phase='holdout')
           ORDER BY created_ts,id LIMIT ?""",(max_candidates,)).fetchall()
+        f.db.execute("CREATE TABLE IF NOT EXISTS backtest_progress(strategy_id TEXT PRIMARY KEY,phase TEXT NOT NULL,progress REAL NOT NULL,ticks INTEGER NOT NULL,markets INTEGER NOT NULL,updated_ts REAL NOT NULL)")
+        f.db.commit()
+        import time
+        def report(id,phase,start,end,ts,ticks,markets):
+            with f.db:
+                f.db.execute("INSERT INTO backtest_progress VALUES(?,?,?,?,?,?) ON CONFLICT(strategy_id) DO UPDATE SET phase=excluded.phase,progress=excluded.progress,ticks=excluded.ticks,markets=excluded.markets,updated_ts=excluded.updated_ts",(id,phase,max(0.,min(1.,(ts-start)/(end-start))),ticks,markets,time.time()))
         results=[]
         import logging
         log=logging.getLogger(__name__)
@@ -152,14 +159,17 @@ def run(path,trade_path=None,max_candidates=5):
             id=candidate["id"]
             spec=json.loads(candidate["definition"])
             log.info("BACKTEST | candidate=%s | phase=train",id[:12])
-            train=evaluate(replay(),id,spec,start,split)
+            report(id,"train",start,split,start,0,0)
+            train=evaluate(replay(),id,spec,start,split,lambda ts,n,m:report(id,"train",start,split,ts,n,m))
             log.info("BACKTEST | candidate=%s | phase=holdout | train=%s",id[:12],train)
-            holdout=evaluate(replay(),id,spec,split,end)
+            report(id,"holdout",split,end,split,0,0)
+            holdout=evaluate(replay(),id,spec,split,end,lambda ts,n,m:report(id,"holdout",split,end,ts,n,m))
             f.evidence(id,"backtest",start,split,train)
             eligible=all(m["closed"]>=30 and m["expectancy_usd"]>0 and m["open"]==0 for m in (train,holdout))
             holdout["eligible_for_paper"]=eligible
             f.evidence(id,"holdout",split,end,holdout)
             if eligible: live.activate(id,spec)
+            report(id,"complete",split,end,end,holdout["diagnostics"]["ticks"],holdout["diagnostics"]["markets"])
             results.append({"id":id,"eligible_for_paper":eligible,"train":train,"holdout":holdout})
         return {"status":"complete","results":results}
     finally:
