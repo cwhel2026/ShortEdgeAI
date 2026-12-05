@@ -10,14 +10,16 @@ def rule_signature(spec):
     return {(side,stage,r["feature"],r["frame"],r["op"],round(float(r["value"]),2)) for side,groups in spec["entries"].items() for stage,rules in enumerate([groups]+spec.get("sequence",{}).get(side,[])) for r in rules}
 
 def near_duplicate(a,b):
-    if a["direction"]!=b["direction"]: return False
+    if a["direction"]!=b["direction"] or a.get("execution",{})!=b.get("execution",{}): return False
     if a.get("management")!=b.get("management") or a.get("sequence_timeout")!=b.get("sequence_timeout"): return False
     for key in ("stop_pct","target_pct","hold_seconds"):
         if abs((a.get(key) or 0)-(b.get(key) or 0))>max(abs(a.get(key) or 0),abs(b.get(key) or 0))*.05: return False
     x,y=rule_signature(a),rule_signature(b)
     return bool(x and y and len(x&y)/len(x|y)>=.9)
 
-def generate(path,day=None):
+def generate(path,day=None,config=None):
+    config=config or {}
+    count=config.get('count',20)
     day=day or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
     f=Factory(path)
     try:
@@ -54,7 +56,10 @@ def generate(path,day=None):
             rejected=0
             reasons={}
             for attempt in range(2):
-                prompt["remaining_candidates"]=20-len(accepted)
+                prompt["remaining_candidates"]=count-len(accepted)
+                if config:
+                    prompt["experiment"]=config
+                    prompt["research_requirements"]="Follow experiment direction, style, strictness and daily target. Minimum trades are aspirational, never forced. Use only available features and coherent hypotheses. Execution settings are attached by the server, not by the model."
                 prompt["task"]="Return a JSON object with candidates array. Each candidate must have spec object, hypothesis string, parent_id null or existing ID. Return up to remaining_candidates distinct definitions. Forward testing only."
                 prompt["batch_rejection_reasons"]=reasons
                 prompt["accepted_this_batch"]=[x for x in existing[-len(accepted):]] if accepted else []
@@ -62,12 +67,22 @@ def generate(path,day=None):
                 res.raise_for_status()
                 candidates=json.loads(res.json()["choices"][0]["message"]["content"])["candidates"]
                 for c in candidates:
-                    if len(accepted)>=20: break
+                    if len(accepted)>=count: break
                     fingerprint=None
                     try:
                         if not isinstance(c,dict) or not isinstance(c.get("spec"),dict) or not isinstance(c.get("hypothesis"),str):
                             raise ValueError("Candidate must contain spec object and hypothesis string")
                         from factory import validate
+                        if config:
+                            spec=c["spec"]
+                            if config.get("direction","ai")!="ai" and spec.get("direction")!=config["direction"]:
+                                raise ValueError("Direction mismatch")
+                            spec["execution"]=config.get("execution",{})
+                            rr=config.get("rr",0)
+                            if rr:
+                                spec["target_pct"]=spec["stop_pct"]*rr
+                                if "atr_stop_multiple" in spec.get("management",{}):
+                                    spec["management"]["atr_target_multiple"]=spec["management"]["atr_stop_multiple"]*rr
                         validate(c["spec"])
                         if any(r["feature"] not in prompt["available_features"] for rules in list(c["spec"]["entries"].values())+[stage for stages in c["spec"].get("sequence",{}).values() for stage in stages] for r in rules):
                             raise ValueError("Unavailable feature")
@@ -93,8 +108,8 @@ def generate(path,day=None):
                         if fingerprint:
                             with f.db:
                                 f.db.execute("INSERT INTO research_rejections VALUES(?,?,1) ON CONFLICT(fingerprint) DO UPDATE SET attempts=research_rejections.attempts+1,reason=excluded.reason",(fingerprint,reason))
-                if len(accepted)>=20: break
-            result={"accepted_ids":list(set(accepted)),"rejected":rejected,"rejection_reasons":reasons,"allocation":allocation}
+                if len(accepted)>=count: break
+            result={"configuration":config,"accepted_ids":list(set(accepted)),"rejected":rejected,"rejection_reasons":reasons,"allocation":allocation}
             with f.db:
                 f.db.execute("UPDATE architect_runs SET status='complete',detail=? WHERE day=?",(json.dumps(result),day))
             return result
