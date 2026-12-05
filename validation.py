@@ -33,6 +33,76 @@ def evaluate(rows,id,spec,start,end):
         finally:
             worker.db.close()
 
+def candle_screen(store,spec,start,end,max_symbols=30):
+    """Preliminary single-timeframe OHLCV test, never an admission decision."""
+    from collections import deque
+    from dynamic import direction
+    frames={r["frame"] for rules in spec["entries"].values() for r in rules}
+    if len(frames)!=1 or "sequence" in spec or any(r["feature"] in {"cvd_imbalance","funding_rate","book_imbalance"} for rules in spec["entries"].values() for r in rules):
+        return {"status":"requires_tick_replay"}
+    frame=next(iter(frames))
+    symbols=store.db.execute("SELECT symbol FROM historical_candles WHERE frame=? AND ts>=? AND ts<? GROUP BY symbol HAVING count(*)>=64 ORDER BY symbol LIMIT ?",(frame,start,end,max_symbols)).fetchall()
+    pnls=[]
+    tested=0
+    for row in symbols:
+        symbol=row[0]
+        features=Features()
+        history=deque(maxlen=64)
+        pending=None
+        position=None
+        previous=None
+        tested+=1
+        for b in store.series(symbol,frame,start,end):
+            ts=b["ts"]
+            if previous is not None and ts!=previous+frame:
+                history.clear()
+                features.values.clear()
+                pending=None
+                position=None
+            previous=ts
+            if pending and position is None:
+                sign=1 if pending=="long" else -1
+                entry=b["open"]*(1+sign*.0005)
+                position=(sign,entry,ts,entry*(1-sign*spec["stop_pct"]),entry*(1+sign*spec["target_pct"]))
+            pending=None
+            if position:
+                sign,entry,entered,stop,target=position
+                hit_stop=b["low"]<=stop if sign==1 else b["high"]>=stop
+                hit_target=b["high"]>=target if sign==1 else b["low"]<=target
+                exit_price=None
+                if hit_stop: exit_price=min(stop,b["open"]) if sign==1 else max(stop,b["open"])
+                elif hit_target: exit_price=target
+                elif ts+frame-entered>=spec["hold_seconds"]: exit_price=b["close"]
+                if exit_price is not None:
+                    fill=exit_price*(1-sign*.0005)
+                    pnls.append(100*sign*(fill/entry-1)-.06-.06*fill/entry)
+                    position=None
+            history.append([int(ts//frame),b["open"],b["close"],b["volume"],0.,b["high"],b["low"]])
+            features.calculate(symbol,frame,history)
+            if position is None and len(history)>=26:
+                pending=direction(spec,features.values[symbol])
+    return {"status":"preliminary" if tested else "insufficient_candles","symbols":tested,"closed":len(pnls),"net_pnl_before_funding":sum(pnls),"expectancy_usd":sum(pnls)/len(pnls) if pnls else None,"funding_modelled":False,"independent_symbol_positions":True}
+
+def run_screens(path,max_candidates=5):
+    import time
+    from candles import Candles
+    f=Factory(path)
+    store=Candles(path)
+    try:
+        end=time.time()
+        start=end-30*86400
+        rows=f.db.execute("SELECT * FROM strategy_registry s WHERE NOT EXISTS (SELECT 1 FROM strategy_evidence e WHERE e.strategy_id=s.id AND e.phase='screen') ORDER BY created_ts,id LIMIT ?",(max_candidates,)).fetchall()
+        results=[]
+        for row in rows:
+            result=candle_screen(store,json.loads(row["definition"]),start,end)
+            if result["status"]!="insufficient_candles":
+                f.evidence(row["id"],"screen",start,end,result)
+            results.append({"id":row["id"],**result})
+        return results
+    finally:
+        store.close()
+        f.db.close()
+
 def run(path,trade_path=None,max_candidates=5):
     f=Factory(path)
     recorder=Recorder(trade_path or path)
