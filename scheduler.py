@@ -4,6 +4,34 @@ import time
 import logging
 from architect import generate
 
+def admit_forward(path):
+    import json
+    from factory import Factory,validate
+    from dynamic import DynamicWorker
+    f=Factory(path)
+    worker=DynamicWorker(path)
+    admitted=[]
+    try:
+        worker.db.execute("CREATE TABLE IF NOT EXISTS forward_admissions(id TEXT PRIMARY KEY, admitted_ts REAL NOT NULL)")
+        worker.db.commit()
+        rows=f.db.execute("SELECT * FROM strategy_registry s WHERE NOT EXISTS (SELECT 1 FROM forward_admissions a WHERE a.id=s.id) ORDER BY created_ts,id").fetchall()
+        for row in rows:
+            spec=json.loads(row["definition"])
+            try:
+                validate(spec)
+                rules=[r for group in spec["entries"].values() for r in group]+[r for stages in spec.get("sequence",{}).values() for group in stages for r in group]
+                if any(r["feature"] in {"funding_rate","book_imbalance"} for r in rules): continue
+                worker.activate(row["id"],spec)
+                with worker.db:
+                    worker.db.execute("INSERT INTO forward_admissions VALUES(?,?) ON CONFLICT(id) DO NOTHING",(row["id"],time.time()))
+                admitted.append(row["id"])
+            except (ValueError,KeyError,TypeError):
+                logging.warning("Invalid forward candidate: %s",row["id"])
+        return admitted
+    finally:
+        worker.db.close()
+        f.db.close()
+
 def main():
     logging.basicConfig(level=logging.INFO)
     path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
@@ -18,12 +46,9 @@ def main():
         except Exception:
             logging.error("Daily generation failed; inspect architect run status")
         try:
-            from validation import run,run_screens
-            logging.info("Candle screening result: %s",run_screens(path))
-            result=run(path,os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB","trades.sqlite"))
-            logging.info("Validation result: %s",result)
+            logging.info("Forward admissions: %s",admit_forward(path))
         except Exception:
-            logging.exception("Validation failed")
+            logging.exception("Forward admission failed")
         time.sleep(300)
 
 if __name__=="__main__":
