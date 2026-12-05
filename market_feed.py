@@ -96,6 +96,14 @@ async def shadow():
             logging.error("SHADOW FEED | no healthy provider")
         await asyncio.sleep(60)
 
+BINANCE_PUBLISH = """
+local old=redis.call('GET',KEYS[1])
+if old and tonumber(old)>=tonumber(ARGV[1]) then return 0 end
+redis.call('XADD',KEYS[2],'*',unpack(ARGV,2))
+redis.call('SET',KEYS[1],ARGV[1])
+return 1
+"""
+
 async def collect_group(venue,group,bus):
     url=("wss://fstream.binance.com/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
     async with connect(url,open_timeout=15) as ws:
@@ -116,7 +124,10 @@ async def collect_group(venue,group,bus):
             rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
             for row in rows:
                 if row and abs(time.time()-row["ts"])<30:
-                    await bus.xadd("shortedge:trades",row)
+                    if venue=="BINANCE":
+                        await bus.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],"shortedge:trades",row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
+                    else:
+                        await bus.xadd("shortedge:trades",row)
                     last=time.monotonic()
 
 async def warm_venue(venue,universe,path):
