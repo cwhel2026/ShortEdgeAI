@@ -20,7 +20,12 @@ def format_result(cmd,d):
     if cmd=="/data": return f"Candle series: {len(d['candles'])}\nCandles: {sum(x['bars'] for x in d['candles'])}\nTrade markets: {len(d['trades'])}"
     if cmd=="/markets": return f"Bitunix markets: {d['count']}"
     if cmd=="/leaderboard":
-        return "\n\n".join(f"{x['hypothesis'][:180]}\nClosed: {x['metrics']['closed']} | Expectancy: {x['metrics']['expectancy_usd']}" for x in d["strategies"][:10]) or "No strategies yet."
+        lines=[]
+        for i,x in enumerate(d["strategies"][:10],1):
+            m=x["metrics"]
+            e=m.get("expectancy_usd")
+            lines.append(f"{i:02d} | {x['hypothesis'][:140]}\n     Closed: {m['closed']} · Expectancy: "+(f"${e:+.2f}" if e is not None else "Pending evidence"))
+        return "\n\n".join(lines) or "No strategies yet."
     if cmd=="/accounts":
         return "\n".join(f"{x['id'][:10]} | Balance: {x['balance']:.2f} | Equity: {x['equity_before_funding']} | Open: {x['open_positions']}" for x in d["accounts"][:20]) or "No paper accounts yet."
     return "\n".join(f"{x['day']}: {x['status']}" for x in d["runs"][-15:]) or "No generation runs yet."
@@ -95,12 +100,19 @@ def main():
             alerts=payload["alerts"]
             logging.info("Trade notification check | candidates=%d",len(alerts))
             for p in alerts:
-                notify("PAPER TRADE OPENED | "+p["symbol"]+" "+p["side"].upper()+"\n"+p["hypothesis"][:180]+f"\nEntry: {p['entry']:.8g}\nStop: {p['stop']:.8g}\nTarget: {p['target']:.8g}\nPrior closed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Not enough evidence'}\nSimulated trade only; funding not modelled.")
+                age=max(0,int(time.time()-p["entry_ts"]))
+                venue,_,market=p["symbol"].partition(":")
+                if not market: market,venue=venue,"BITUNIX"
+                direction=p["side"].upper()
+                notify(f"{'🟢' if direction=='LONG' else '🔴'} PAPER TRADE | {direction}\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue}\n{'Delayed alert' if age>120 else 'New entry'} · {age//60}m {age%60}s ago\n\n📍 Entry     {p['entry']:.8g}\n🛑 Stop      {p['stop']:.8g}\n🎯 Target    {p['target']:.8g}\n\n🧠 STRATEGY\n{p['hypothesis'][:180]}\nClosed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Pending evidence'}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+"/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade notification delivered | id=%s",p["id"])
             for p in payload.get("closed_alerts",[]):
-                notify(f"PAPER TRADE CLOSED | {p['symbol']} {p['side'].upper()}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\nNet P&L: ${p['realized']:.2f}\nSimulated trade only; funding not modelled.")
+                age=max(0,int(time.time()-p["exit_ts"]))
+                venue,_,market=p["symbol"].partition(":")
+                if not market: market,venue=venue,"BITUNIX"
+                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 {p['hypothesis'][:180]}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+":closed/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade closure notification delivered | id=%s",p["id"])
