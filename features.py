@@ -81,3 +81,36 @@ class Features:
             bars=list(h)[-15:]
             tr=[max(y[5]-y[6],abs(y[5]-x[2]),abs(y[6]-x[2])) for x,y in zip(bars,bars[1:])]
             v["atr_pct",frame]=statistics.mean(tr)/b[2]*100
+
+        if len(h)>=21:
+            bars=list(h)[-21:]
+            closes=[x[2] for x in bars]
+            mean=statistics.mean(closes[-20:])
+            sd=statistics.pstdev(closes[-20:])
+            v["zscore",frame]=(b[2]-mean)/sd if sd else 0
+            v["bollinger_width",frame]=4*sd/mean*100
+            hi=max(x[5] for x in bars[-14:])
+            lo=min(x[6] for x in bars[-14:])
+            v["stochastic",frame]=100*(b[2]-lo)/(hi-lo) if hi>lo else 50
+            volume=sum(x[3] for x in bars)
+            if volume:
+                vwap=sum((x[5]+x[6]+x[2])/3*x[3] for x in bars)/volume
+                v["vwap_distance",frame]=(b[2]/vwap-1)*100
+                v["obv_change",frame]=sum(y[3]*(1 if y[2]>x[2] else -1 if y[2]<x[2] else 0) for x,y in zip(bars,bars[1:]))/volume
+            v["fib_retracement",frame]=(hi-b[2])/(hi-lo) if hi>lo else .5
+            prior=bars[:-1]
+            highs=[x[5] for x in prior]
+            lows=[x[6] for x in prior]
+            v["bos_bull",frame]=int(b[2]>max(highs))
+            v["bos_bear",frame]=int(b[2]<min(lows))
+            peaks=[highs[i] for i in range(1,len(highs)-1) if highs[i]>highs[i-1] and highs[i]>=highs[i+1]]
+            troughs=[lows[i] for i in range(1,len(lows)-1) if lows[i]<lows[i-1] and lows[i]<=lows[i+1]]
+            v["equal_highs",frame]=int(len(peaks)>=2 and abs(peaks[-1]/peaks[-2]-1)<=.001)
+            v["equal_lows",frame]=int(len(troughs)>=2 and abs(troughs[-1]/troughs[-2]-1)<=.001)
+        if len(h)>=26:
+            closes=[x[2] for x in h]
+            def ema(period):
+                result=closes[0]
+                for price in closes[1:]: result+=(price-result)*2/(period+1)
+                return result
+            v["macd_pct",frame]=(ema(12)-ema(26))/b[2]*100
