@@ -70,6 +70,12 @@ def main():
             snapshot(path)
             result=generate(path)
             logging.info("Daily generation result: %s",result)
+            if result.get("status")=="already_attempted" and result.get("run_status")=="complete":
+                import json,datetime
+                detail=json.loads(result.get("detail") or "{}")
+                if detail.get("rejected",0)>0 and detail.get("accepted_ids")==[]:
+                    day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+                    logging.info("Daily recovery: %s",generate(path,day+":recovery"))
         except Exception:
             logging.error("Daily generation failed; inspect architect run status")
         try:
