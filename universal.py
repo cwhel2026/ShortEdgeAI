@@ -1,0 +1,66 @@
+"""Single-writer research accounts. No exchange order execution."""
+import math
+from storage import connect
+
+class UniversalLedger:
+    def __init__(self,path):
+        self.db=connect(path)
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS research_accounts(
+          id TEXT PRIMARY KEY, initial_balance REAL NOT NULL, balance REAL NOT NULL,
+          max_exposure REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS research_positions(
+          id TEXT PRIMARY KEY, account_id TEXT NOT NULL REFERENCES research_accounts(id),
+          symbol TEXT NOT NULL, side TEXT NOT NULL CHECK(side IN ('long','short')),
+          entry_ts REAL NOT NULL, entry REAL NOT NULL, qty REAL NOT NULL,
+          entry_fee REAL NOT NULL, stop REAL NOT NULL, target REAL NOT NULL,
+          expires REAL NOT NULL, exit_ts REAL, exit_price REAL, exit_fee REAL,
+          funding REAL, realized REAL, reason TEXT);
+        CREATE UNIQUE INDEX IF NOT EXISTS research_one_open
+          ON research_positions(account_id,symbol) WHERE exit_ts IS NULL;
+        """)
+        self.db.commit()
+
+    def account(self,id,balance=10000,max_exposure=2000):
+        if not all(math.isfinite(x) for x in (balance,max_exposure)) or not 0<max_exposure<=balance:
+            raise ValueError("Invalid account")
+        with self.db:
+            self.db.execute("INSERT INTO research_accounts VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",(id,balance,balance,max_exposure))
+
+    def open(self,id,account,symbol,side,ts,price,qty,fee,stop,target,expires):
+        if side not in ("long","short") or not all(math.isfinite(x) for x in (ts,price,qty,fee,stop,target,expires)):
+            raise ValueError("Invalid fill")
+        if not (qty>0 and fee>=0 and expires>ts and (0<stop<price<target if side=="long" else 0<target<price<stop)):
+            raise ValueError("Invalid risk")
+        with self.db:
+            self.db.execute("UPDATE research_accounts SET balance=balance WHERE id=?",(account,))
+            a=self.db.execute("SELECT * FROM research_accounts WHERE id=?",(account,)).fetchone()
+            if a is None:
+                raise ValueError("Unknown account")
+            used=self.db.execute("SELECT coalesce(sum(entry*qty),0) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()[0]
+            if used+price*qty>min(a["max_exposure"],a["balance"]-fee):
+                return False
+            cur=self.db.execute("""INSERT INTO research_positions
+              (id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
+              (id,account,symbol,side,ts,price,qty,fee,stop,target,expires))
+            if cur.rowcount!=1:
+                return False
+            self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))
+            return True
+
+    def close(self,id,ts,price,fee,funding,reason):
+        if not all(math.isfinite(x) for x in (ts,price,fee,funding)) or price<=0 or fee<0 or not reason:
+            raise ValueError("Invalid exit")
+        with self.db:
+            p=self.db.execute("SELECT * FROM research_positions WHERE id=?",(id,)).fetchone()
+            if p is None or p["exit_ts"] is not None or ts<p["entry_ts"]:
+                return False
+            gross=(price-p["entry"])*p["qty"]*(1 if p["side"]=="long" else -1)
+            net=gross-p["entry_fee"]-fee-funding
+            cur=self.db.execute("""UPDATE research_positions SET exit_ts=?,exit_price=?,exit_fee=?,funding=?,realized=?,reason=?
+              WHERE id=? AND exit_ts IS NULL""",(ts,price,fee,funding,net,reason,id))
+            if cur.rowcount!=1:
+                return False
+            self.db.execute("UPDATE research_accounts SET balance=balance+? WHERE id=?",(gross-fee-funding,p["account_id"]))
+            return True
