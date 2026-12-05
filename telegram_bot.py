@@ -49,8 +49,44 @@ def main():
         tg("deleteWebhook",{"drop_pending_updates":True})
         tg("setMyCommands",{"commands":[{"command":k[1:],"description":v.split(" ",1)[-1].title()} for k,v in HEADINGS.items()]+[{"command":"start","description":"Open control centre"}]})
         logging.info("Telegram polling started")
+        seen={}
+        collector=None
+        failures=0
+        next_check=0
+        def notify(message):
+            tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
+        def check_notifications():
+            nonlocal collector,failures
+            try:
+                response=client.get(base+"/system/worker",headers=auth)
+                response.raise_for_status()
+                fresh=response.json()["status"]=="fresh"
+            except Exception:
+                fresh=False
+            failures=0 if fresh else failures+1
+            if fresh and collector is False:
+                notify("🟢 Collector recovered. Market data processing is reporting again.")
+            elif failures>=3 and collector is not False:
+                notify("⚠️ Collector unavailable or stale for three consecutive checks. Check Railway logs.")
+                collector=False
+            if fresh: collector=True
+            response=client.get(base+"/research/batches",headers=auth)
+            response.raise_for_status()
+            runs=response.json()["runs"]
+            initialized=bool(seen)
+            for run in runs:
+                key=run["day"]
+                status=run["status"]
+                previous=seen.get(key)
+                if previous!=status and status.lower() not in ("running","queued","pending","started") and (previous is not None or initialized):
+                    notify("🧠 Strategy factory | "+key+"\nStatus: "+status+"\nOpen AI laboratory for details.")
+                seen[key]=status
         while True:
             try:
+                if time.monotonic()>=next_check:
+                    next_check=time.monotonic()+60
+                    try: check_notifications()
+                    except Exception: logging.warning("Notification check failed")
                 updates=tg("getUpdates",{"offset":offset,"timeout":25,"allowed_updates":["message"]})
                 for u in updates:
                     offset=u["update_id"]+1
