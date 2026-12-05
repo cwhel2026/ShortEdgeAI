@@ -57,12 +57,16 @@ class UniversalLedger:
             used,count=exposure[0],exposure[1]
             if count>=config.get("max_positions",max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3")))):
                 return False
+            raw=symbol.split(":",1)[-1].replace("_","")
+            aliases=(raw,"BITUNIX:"+raw,"BINANCE:"+raw,"MEXC:"+raw)
+            if self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?) AND exit_ts IS NULL",(account,*aliases)).fetchone():
+                return False
             # Cooldown is based on the most recent completed position in this market.
             hold=expires-ts
             cooldown=config.get("cooldown",60 if hold<=300 else 900 if hold<=14400 else 3600)
-            if config.get("one_per_day") and self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol=? AND entry_ts>=? AND entry_ts<?",(account,symbol,day_start,day_start+86400)).fetchone():
+            if config.get("one_per_day") and self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?) AND entry_ts>=? AND entry_ts<?",(account,*aliases,day_start,day_start+86400)).fetchone():
                 return False
-            last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol=?",(account,symbol)).fetchone()[0]
+            last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?)",(account,*aliases)).fetchone()[0]
             if last is not None and ts-last<cooldown:
                 return False
             # Legacy accounts are preserved but cannot take new entries.
