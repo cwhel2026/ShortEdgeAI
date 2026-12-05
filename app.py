@@ -232,3 +232,36 @@ def data_coverage():
     finally:
         candles.close()
         trades.close()
+
+
+@app.get("/research/trade-alerts")
+def trade_alerts():
+    from universal import UniversalLedger
+    ledger=UniversalLedger(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        ledger.db.execute("CREATE TABLE IF NOT EXISTS research_alert_sent(id TEXT PRIMARY KEY)")
+        ledger.db.commit()
+        rows=ledger.db.execute("""SELECT p.*,s.hypothesis FROM research_positions p JOIN strategy_registry s ON s.id=p.account_id
+          WHERE p.entry_ts>=? AND NOT EXISTS (SELECT 1 FROM research_alert_sent a WHERE a.id=p.id)
+          ORDER BY p.entry_ts,p.id LIMIT 500""",(time.time()-180,)).fetchall()
+        alerts=[]
+        for p in rows:
+            m=ledger.db.execute("""SELECT count(*),coalesce(sum(realized),0),coalesce(sum(CASE WHEN realized>0 THEN realized ELSE 0 END),0),coalesce(sum(CASE WHEN realized<0 THEN -realized ELSE 0 END),0) FROM research_positions WHERE account_id=? AND exit_ts<?""",(p["account_id"],p["entry_ts"])).fetchone()
+            n,net,gain,loss=m
+            if n>=50 and net>0 and (loss==0 or gain/loss>=1.3):
+                alerts.append({**dict(p),"closed":n,"expectancy":net/n,"profit_factor":gain/loss if loss else None})
+        return {"alerts":alerts[:10]}
+    finally:
+        ledger.db.close()
+
+@app.post("/research/trade-alerts/{trade_id}/ack")
+def acknowledge_trade_alert(trade_id:str):
+    from universal import UniversalLedger
+    ledger=UniversalLedger(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        ledger.db.execute("CREATE TABLE IF NOT EXISTS research_alert_sent(id TEXT PRIMARY KEY)")
+        with ledger.db:
+            ledger.db.execute("INSERT INTO research_alert_sent VALUES(?) ON CONFLICT DO NOTHING",(trade_id,))
+        return {"acknowledged":True}
+    finally:
+        ledger.db.close()
