@@ -78,6 +78,7 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                         if reference_only:
                             if abs(time.time()-trade.ts)<=10:
                                 await bus.set("shortedge:bitunix_reference:"+symbol,json.dumps({"ts":trade.ts,"price":trade.price}),ex=15)
+                                await bus.xadd("shortedge:trades",{"symbol":"BITUNIX:"+symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor})
                             events+=1
                             active.add(symbol)
                             continue
