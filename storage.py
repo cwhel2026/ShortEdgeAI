@@ -18,7 +18,8 @@ class Postgres:
             if statement.strip():
                 self.execute(statement)
     def __enter__(self):
-        self.conn.execute("BEGIN")
+        if self.conn.info.transaction_status == 0:
+            self.conn.execute("BEGIN")
         return self
     def __exit__(self,t,v,b):
         self.conn.execute("ROLLBACK" if t else "COMMIT")
@@ -30,8 +31,6 @@ class Postgres:
 class Row(dict):
     def __getitem__(self,key):
         return tuple(self.values())[key] if isinstance(key,int) else super().__getitem__(key)
-    def __iter__(self):
-        return iter(self.values())
 
 class Cursor:
     def __init__(self,cursor):
