@@ -34,7 +34,7 @@ def page(client,symbol,frame,end):
 def sync(store,client,symbol,frame,days,now,pages=10):
     end=int(now//frame)*frame
     target=end-days*86400
-    store.ingest(symbol,frame,page(client,symbol,frame,end),now)
+    inserted=store.ingest(symbol,frame,page(client,symbol,frame,end),now)
     bounds=store.db.execute("SELECT min(ts),max(ts) FROM historical_candles WHERE symbol=? AND frame=?",(symbol,frame)).fetchone()
     cursor=bounds[0]
     if cursor is None: return
@@ -42,8 +42,9 @@ def sync(store,client,symbol,frame,days,now,pages=10):
         if cursor<=target: break
         rows=page(client,symbol,frame,cursor)
         if not rows: break
-        store.ingest(symbol,frame,rows,now)
+        inserted+=store.ingest(symbol,frame,rows,now)
         cursor=min(x[0] for x in rows)
+    logging.info("BACKFILL | symbol=%s | frame=%s | inserted=%d | oldest=%s",symbol,frame,inserted,cursor)
 
 def main():
     path=os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB","trades.sqlite")
@@ -54,6 +55,7 @@ def main():
             while True:
                 try:
                     symbols=sorted({x["symbol"] for x in request(client,"tickers") if x["symbol"].endswith("USDT")})
+                    logging.info("Historical scan starting | markets=%d | target_days=%d",len(symbols),days)
                     for symbol in symbols:
                         for frame in FRAMES:
                             try: sync(store,client,symbol,frame,days,time.time(),pages=2)
