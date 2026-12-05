@@ -178,15 +178,29 @@ def run(path,trade_path=None,max_candidates=5):
         results=[]
         import logging
         log=logging.getLogger(__name__)
-        for candidate in candidates:
+        # Each replay owns its database connection and temporary execution ledger.
+        from concurrent.futures import ThreadPoolExecutor
+        def test_candidate(candidate):
             id=candidate["id"]
             spec=json.loads(candidate["definition"])
-            log.info("BACKTEST | candidate=%s | phase=train",id[:12])
-            report(id,"train",start,split,start,0,0)
-            train=evaluate(replay(),id,spec,start,split,lambda ts,n,m:report(id,"train",start,split,ts,n,m))
-            log.info("BACKTEST | candidate=%s | phase=holdout | train=%s",id[:12],train)
-            report(id,"holdout",split,end,split,0,0)
-            holdout=evaluate(replay(),id,spec,split,end,lambda ts,n,m:report(id,"holdout",split,end,ts,n,m))
+            source=Recorder(trade_path or path)
+            try:
+                def rows():
+                    return source.db.execute("SELECT * FROM trades WHERE ts>=? AND ts<? ORDER BY ts,symbol,trade_id",(start,end))
+                train=evaluate(rows(),id,spec,start,split)
+                holdout=evaluate(rows(),id,spec,split,end)
+                return train,holdout
+            finally:
+                source.close()
+        workers=max(1,min(4,int(os.environ.get("BACKTEST_WORKERS","2"))))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for candidate in candidates:
+                report(candidate["id"],"queued",start,end,start,0,0)
+            futures=[pool.submit(test_candidate,candidate) for candidate in candidates]
+            evaluations=[future.result() for future in futures]
+        for candidate,(train,holdout) in zip(candidates,evaluations):
+            id=candidate["id"]
+            spec=json.loads(candidate["definition"])
             f.evidence(id,"backtest",start,split,train)
             reasons=[]
             for label,m in (("train",train),("holdout",holdout)):
