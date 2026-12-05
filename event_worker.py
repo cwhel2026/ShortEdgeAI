@@ -33,6 +33,8 @@ def main():
     from candles import Candles
     candle_store=Candles(path)
     warmed=set()
+    retry_at={}
+    warm_recovered=0
     import json
     state_key="shortedge:completed_features:v1"
     dirty_symbols=set()
@@ -81,6 +83,33 @@ def main():
                             end=int(trade.ts//frame)*frame
                             features.warm(symbol,frame,candle_store.series(symbol,frame,end-64*frame,end),trade.ts)
                         warmed.add(symbol)
+                    if dynamic.catalog:
+                        for frame in (60,300,900,3600,14400,86400):
+                            key=(symbol,frame)
+                            if frame not in dynamic.frame_index or time.monotonic()<retry_at.get(key,0): continue
+                            retry_at[key]=time.monotonic()+300
+                            end=int(trade.ts//frame)*frame
+                            history=features.history[key]
+                            if len(history)>=26 and history[-1][0]==int(end//frame)-1: continue
+                            rows=list(candle_store.series(symbol,frame,end-64*frame,end))
+                            merged={int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows}
+                            merged.update({bar[0]:bar for bar in history if (bar[0]+1)*frame<=end})
+                            contiguous=[]
+                            bucket=int(end//frame)-1
+                            while bucket in merged and len(contiguous)<64:
+                                contiguous.append(merged[bucket])
+                                bucket-=1
+                            if len(contiguous)<=len(history) and history and history[-1][0]==int(end//frame)-1: continue
+                            if not contiguous: continue
+                            history.clear()
+                            features.zones.pop(key,None)
+                            features.structure.pop(key,None)
+                            for feature in list(features.values[symbol]):
+                                if feature[1]==frame: features.values[symbol].pop(feature,None)
+                            for bar in reversed(contiguous):
+                                history.append(bar)
+                                features.calculate(symbol,frame,history)
+                            warm_recovered+=1
                     dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {})
                     if dynamic.catalog: dirty_symbols.add(symbol)
                     count+=1
@@ -101,6 +130,8 @@ def main():
                 oldest=bus.xrange(STREAM,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",count/(time.monotonic()-last),lag,{k:round(v,2) for k,v in timings.items()})
+                log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
+                warm_recovered=0
                 if dirty_symbols:
                     with bus.pipeline(transaction=False) as pipe:
                         for symbol in dirty_symbols:
