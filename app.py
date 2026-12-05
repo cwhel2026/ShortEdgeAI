@@ -369,3 +369,33 @@ def global_trade_journal(status:str="closed",symbol:str="",side:str="",legacy:bo
         rows=ledger.db.execute("SELECT p.*,a.initial_balance"+base+" ORDER BY p.entry_ts DESC,p.id LIMIT ? OFFSET ?",tuple(args+[limit,offset])).fetchall()
         return {"trades":[dict(r) for r in rows],"total":total,"offset":offset,"limit":limit}
     finally: ledger.db.close()
+
+
+@app.get("/research/v2/analytics/{account_id}")
+def strategy_analytics(account_id:str):
+    from universal import UniversalLedger
+    from collections import defaultdict
+    ledger=UniversalLedger(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        a=ledger.db.execute("SELECT * FROM research_accounts WHERE id=?",(account_id,)).fetchone()
+        if not a: raise HTTPException(404,"Account not found")
+        rows=ledger.db.execute("SELECT * FROM research_positions WHERE account_id=? AND exit_ts IS NOT NULL ORDER BY exit_ts,id",(account_id,)).fetchall()
+        groups=defaultdict(list)
+        balance=peak=a["initial_balance"]
+        drawdown=0
+        curve=[]
+        for p in rows:
+            pnl=p["realized"]
+            balance+=pnl
+            peak=max(peak,balance)
+            drawdown=max(drawdown,(peak-balance)/peak if peak>0 else 0)
+            curve.append({"ts":p["exit_ts"],"balance":balance})
+            groups[("market",p["symbol"])].append(pnl)
+            groups[("direction",p["side"])].append(pnl)
+            groups[("entry_hour_utc",str(int(p["entry_ts"]//3600)%24))].append(pnl)
+            groups[("exit_reason",p["reason"] or "unknown")].append(pnl)
+        def stats(values):
+            n=len(values); gain=sum(x for x in values if x>0); loss=-sum(x for x in values if x<0)
+            return {"trades":n,"net":sum(values),"expectancy":sum(values)/n if n else None,"win_rate":sum(x>0 for x in values)/n if n else None,"profit_factor":gain/loss if loss else None}
+        return {"account_id":account_id,"initial_balance":a["initial_balance"],"summary":stats([p["realized"] for p in rows]),"realized_drawdown_pct":drawdown*100,"sample_status":"limited" if len(rows)<50 else "observed","curve":curve[-2000:],"breakdowns":[{"dimension":k[0],"group":k[1],**stats(v)} for k,v in sorted(groups.items())],"funding_modelled":False}
+    finally: ledger.db.close()
