@@ -82,7 +82,7 @@ def risk_usage(db,owner,now):
 
 def refresh_exits(db,quote_provider,now):
     if quote_provider is None: return
-    from dry_run import exit_preview
+    from dry_run import exit_preview,trigger_evidence
     rows=db.execute("SELECT telegram_id,position_id,snapshot FROM live_shadow_signals").fetchall()
     quotes={}
     for row in rows:
@@ -97,6 +97,7 @@ def refresh_exits(db,quote_provider,now):
         except (ValueError,ArithmeticError,KeyError,TypeError): continue
         if result:
             s.update(result)
+            s['trigger_evidence']=trigger_evidence(s,quote,checked)
             db.execute("UPDATE live_shadow_signals SET snapshot=? WHERE telegram_id=? AND position_id=?",(json.dumps(s),row["telegram_id"],row["position_id"]))
 
 def diagnostics(store,now=None):
@@ -122,6 +123,20 @@ def fetch_quote(symbol):
         data=payload["data"]
         if time.time()-started>2: return None
         quote={"bid":data["bids"][0][0],"ask":data["asks"][0][0],"ts":started,"bids":data["bids"],"asks":data["asks"]}
+        # Ticker is a separate sample; its receipt time is not exchange event time.
+        try:
+            with httpx.Client(timeout=1,follow_redirects=False) as client:
+                ticker_started=time.time()
+                response=client.get("https://fapi.bitunix.com/api/v1/futures/market/tickers",params={"symbols":symbol})
+                response.raise_for_status()
+                payload=response.json()
+            if str(payload.get("code"))=="0":
+                row=next((r for r in payload["data"] if r.get("symbol")==symbol),{})
+                for field,key in (("lastPrice","last"),("markPrice","mark")):
+                    if field in row:
+                        quote[key]=row[field]
+                        quote[key+"_ts"]=ticker_started
+        except (httpx.HTTPError,ValueError,KeyError,TypeError): pass
         return quote
     except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):
         return None
