@@ -333,6 +333,10 @@ def trade_alerts():
                     account=strategy["account"]
                     if account:
                         alert.update(account_balance=account["balance"],account_return_pct=100*(account["balance"]/account["initial_balance"]-1),leaderboard_rank=rank,leaderboard_total=len(ranked),strategy_name=strategy["name"])
+                    config=strategy.get("execution") or {}
+                    day=int(time.time()//86400)*86400
+                    counts=ledger.db.execute("SELECT count(CASE WHEN entry_ts>=? AND entry_ts<? THEN 1 END) AS daily, count(CASE WHEN exit_ts IS NULL THEN 1 END) AS opened FROM research_positions WHERE account_id=?",(day,day+86400,alert["account_id"])).fetchone()
+                    alert.update(daily_trades=counts["daily"],open_positions=counts["opened"],daily_limit=config.get("daily_max",6),position_limit=config.get("max_positions",max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3")))))
                     break
         return {"alerts":alerts,"closed_alerts":closed_alerts}
     finally:
