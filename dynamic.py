@@ -364,8 +364,9 @@ class DynamicWorker:
         occupied={p["account_id"] for p in self.positions(symbol)}
         # One bounded read per candidate batch instead of one per strategy.
         from research_entry_eligibility import entry_blocks
-        blocked=entry_blocks(self.db,candidates,self.catalog,symbol,ts)
         capacity_states=self.capacity.states_of(candidates)
+        eligible_candidates=[account for account in candidates if account not in occupied and capacity_states.get(account,(None,None))[0] in (None,"active_forward_test","awaiting_indicators") and not self.catalog[account][0].get("sequence")]
+        blocked=entry_blocks(self.db,eligible_candidates,self.catalog,symbol,ts)
         for account in sorted(candidates):
             counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
             counts["evaluated"]+=1
