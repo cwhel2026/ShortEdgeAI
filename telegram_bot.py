@@ -35,6 +35,17 @@ def format_result(cmd,d):
         return "\n".join(f"{x['id'][:10]} | Balance: {x['balance']:.2f} | Equity: {x['equity_before_funding']} | Open: {x['open_positions']}" for x in d["accounts"][:20]) or "No paper accounts yet."
     return "\n".join(f"{x['day']}: {x['status']}" for x in d["runs"][-15:]) or "No generation runs yet."
 
+def trade_risk_summary(p):
+    entry=float(p["entry"])
+    if entry<=0: return ""
+    stop=abs(float(p["stop"])-entry)/entry*100
+    target=abs(float(p["target"])-entry)/entry*100
+    ratio=f"{target/stop:.2f}:1" if stop else "N/A"
+    qty=p.get("qty")
+    size=f"\nPosition: {qty:.8g} units · ${qty*entry:,.2f} notional" if qty is not None else ""
+    parent=f"\nOriginal strategy: {p['reverse_of'][:12]}" if p.get("reverse_of") else ""
+    return f"SL distance: {stop:.2f}% · TP distance: {target:.2f}%\nReward:risk (gross): {ratio}"+size+parent
+
 def command(text):
     if text.strip() in LABELS: return LABELS[text.strip()]
     if text.strip()=="✅ Confirm reversal": return "/confirmreverse"
@@ -136,7 +147,7 @@ def poll():
                 venue,_,market=p["symbol"].partition(":")
                 if not market: market,venue=venue,"BITUNIX"
                 direction=p["side"].upper()
-                notify(f"{'🟢' if direction=='LONG' else '🔴'} PAPER TRADE | {direction}\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue}\n{'Delayed alert' if age>120 else 'New entry'} · {age//60}m {age%60}s ago\n\n📍 Entry     {p['entry']:.8g}\n🛑 Stop      {p['stop']:.8g}\n🎯 Target    {p['target']:.8g}\n\n🧠 STRATEGY\n{p['hypothesis'][:180]}\nClosed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Pending evidence'}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
+                notify(f"{'🟢' if direction=='LONG' else '🔴'} PAPER TRADE | {direction}\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue}\n{'Delayed alert' if age>120 else 'New entry'} · {age//60}m {age%60}s ago\n\n📍 Entry     {p['entry']:.8g}\n🛑 Stop      {p['stop']:.8g}\n🎯 Target    {p['target']:.8g}\n{trade_risk_summary(p)}\n\n🧠 STRATEGY\n{p['hypothesis'][:180]}\nClosed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Pending evidence'}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+"/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade notification delivered | id=%s",p["id"])
