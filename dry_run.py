@@ -37,9 +37,15 @@ def execution_preview(settings,contract,entry,stop,target,side,available,quote,n
     deviation=abs(fill-entry)/entry
     if deviation>limit: raise ValueError("Entry deviation exceeds limit")
     sized=preview(settings,contract,fill,stop,target,side,available)
+    levels=quote.get("asks" if side=="long" else "bids")
+    if levels is not None:
+        # Reject if the intended quantity cannot execute at the quoted best price.
+        # Do not silently resize or assume liquidity deeper in the book.
+        depth_price=depth_fill(levels,sized["quantity"],side)
+        if depth_price!=fill: raise ValueError("Insufficient top-level liquidity")
     return dict(sized,signal_entry=str(entry),simulated_entry=str(fill),bid=str(bid),ask=str(ask),
                 quote_ts=str(ts),entry_deviation_pct=str(deviation*100),stop=str(stop),target=str(target),
-                reward_risk=str(abs(target-fill)/abs(fill-stop)),fill_model="top_of_book_not_guaranteed",
+                reward_risk=str(abs(target-fill)/abs(fill-stop)),fill_model="depth_snapshot_not_guaranteed" if levels is not None else "top_of_book_not_guaranteed",
                 exit_model="not_simulated")
 
 
@@ -54,3 +60,21 @@ def exit_preview(snapshot,quote,now):
     if reason is None: return None
     return {"shadow_exit_ts":float(now),"shadow_exit_price":str(price),"shadow_exit_reason":reason,
             "shadow_exit_bid":str(bid),"shadow_exit_ask":str(ask),"shadow_exit_model":"sampled_executable_side"}
+
+
+def depth_fill(levels,quantity,side):
+    remaining=number(quantity)
+    if remaining<=0 or side not in ("long","short"): raise ValueError("Invalid depth request")
+    total=remaining
+    cost=Decimal(0)
+    previous=None
+    for level in levels:
+        price,size=map(number,level[:2])
+        if price<=0 or size<0 or (previous is not None and (price<previous if side=="long" else price>previous)):
+            raise ValueError("Invalid depth")
+        previous=price
+        take=min(remaining,size)
+        cost+=take*price
+        remaining-=take
+        if remaining==0: return cost/total
+    raise ValueError("Insufficient depth")
