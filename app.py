@@ -78,6 +78,44 @@ async def protect_research(request: Request, call_next):
             return JSONResponse(status_code=401, content={"detail":"Unauthorized"})
     return await call_next(request)
 
+@app.get("/system/research-infrastructure")
+def research_infrastructure_status():
+    import os
+    from execution_metrics import read_metrics
+    from research_capacity import read_capacity_snapshot
+    from research_stats_incremental import leaderboard_snapshot
+    from research_leases import read_lease_status
+    account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
+    workers = []
+    worker_count = int(os.environ.get("RESEARCH_WORKER_COUNT", "1"))
+    redis_url = os.environ.get("REDIS_URL")
+    if redis_url:
+        import redis
+        from research_partition import list_heartbeats
+        bus = redis.Redis.from_url(redis_url, decode_responses=True)
+        try:
+            workers = list_heartbeats(bus, worker_count)
+        finally:
+            bus.close()
+    try:
+        metrics = read_metrics(account.db) or {}
+        leases = [
+            read_lease_status(account.db, pid)
+            for pid in range(max(1, worker_count))
+        ]
+        return {
+            "execution_enabled": False,
+            "worker_count": worker_count,
+            "workers": workers,
+            "partition_leases": [l for l in leases if l],
+            "research_capacity": read_capacity_snapshot(account.db),
+            "forward_stats_head": leaderboard_snapshot(account.db, limit=20),
+            "execution_metrics": metrics,
+        }
+    finally:
+        account.db.close()
+
+
 @app.get("/system/research-capacity")
 def research_capacity_status():
     from research_capacity import read_capacity_snapshot

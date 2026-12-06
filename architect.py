@@ -64,6 +64,8 @@ def generate(path,day=None,config=None):
             return {"status":"already_attempted","run_status":row[0],"detail":row[1]}
         try:
             memory=f.research_memory()
+            from research_stats_incremental import leaderboard_snapshot
+            memory["forward_leaderboard"]=leaderboard_snapshot(f.db,limit=30)
             failed,successful,parent_context=evolution_context(memory)
             f.db.execute("CREATE TABLE IF NOT EXISTS research_rejections(fingerprint TEXT PRIMARY KEY, reason TEXT NOT NULL, attempts INTEGER NOT NULL)")
             f.db.commit()
