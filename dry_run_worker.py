@@ -2,7 +2,7 @@
 import os,time,logging,json
 from live_accounts import LiveAccounts
 
-def scan(store,now=None):
+def scan(store,now=None,contracts=None):
     now=time.time() if now is None else now
     db=store.db
     db.execute("""CREATE TABLE IF NOT EXISTS live_shadow_signals(
@@ -23,6 +23,15 @@ def scan(store,now=None):
             snapshot["settings"]=json.loads(row["settings"])
             snapshot["execution_enabled"]=False
             snapshot["status"]="observed_only"
+            if contracts and row["symbol"].startswith("BITUNIX:"):
+                from dry_run import preview
+                contract=contracts.get(row["symbol"].split(":",1)[1])
+                if contract:
+                    try:
+                        snapshot["preview"]=preview(snapshot["settings"],contract,row["entry"],row["stop"],row["target"],row["side"],snapshot["settings"]["capital"])
+                        snapshot["status"]="hypothetical_sized"
+                    except (ValueError,ArithmeticError,KeyError,TypeError):
+                        snapshot["status"]="sizing_rejected"
             count+=db.execute("INSERT INTO live_shadow_signals VALUES(?,?,?,?) ON CONFLICT DO NOTHING",(row["telegram_id"],row["id"],now,json.dumps(snapshot))).rowcount
         return count
 
