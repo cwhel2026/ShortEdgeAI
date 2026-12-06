@@ -55,6 +55,8 @@ class UniversalLedger:
         if not (qty>0 and fee>=0 and expires>ts and (0<stop<price<target if side=="long" else 0<target<price<stop)):
             raise ValueError("Invalid risk")
         with self.db:
+            from research_account_guard import lock_strategy_account_for_entry
+            lock_strategy_account_for_entry(self.db, account)
             self.db.execute("UPDATE research_accounts SET balance=balance WHERE id=?",(account,))
             a=self.db.execute("SELECT * FROM research_accounts WHERE id=?",(account,)).fetchone()
             if a is None:
@@ -121,5 +123,10 @@ class UniversalLedger:
                 return False
             self.db.execute("UPDATE research_accounts SET balance=balance+? WHERE id=?",(gross-fee-funding,p["account_id"]))
             from research_stats_incremental import record_close
+            from research_evolution import refresh_profile
             record_close(self.db,p["account_id"],net,now=ts)
+            try:
+                refresh_profile(self.db,p["account_id"])
+            except Exception:
+                pass
             return True

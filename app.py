@@ -67,10 +67,12 @@ def paper_trades(limit: int = 100, offset: int = 0):
 
 import secrets
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 @app.middleware("http")
 async def protect_research(request: Request, call_next):
+    if request.url.path == "/research/infrastructure":
+        return await call_next(request)
     if request.url.path.startswith(("/paper/", "/system/", "/research/", "/live/admin/")):
         token = os.environ.get("DASHBOARD_TOKEN")
         supplied = request.headers.get("Authorization", "")
@@ -103,6 +105,8 @@ def research_infrastructure_status():
             read_lease_status(account.db, pid)
             for pid in range(max(1, worker_count))
         ]
+        from research_ops import ops_snapshot
+
         return {
             "execution_enabled": False,
             "worker_count": worker_count,
@@ -111,9 +115,17 @@ def research_infrastructure_status():
             "research_capacity": read_capacity_snapshot(account.db),
             "forward_stats_head": leaderboard_snapshot(account.db, limit=20),
             "execution_metrics": metrics,
+            "ops": ops_snapshot(account.db, metrics),
         }
     finally:
         account.db.close()
+
+
+@app.get("/research/infrastructure", response_class=HTMLResponse)
+def research_infrastructure_dashboard():
+    from research_dashboard import INFRASTRUCTURE_PAGE
+
+    return INFRASTRUCTURE_PAGE
 
 
 @app.get("/system/research-capacity")
