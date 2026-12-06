@@ -98,7 +98,7 @@ def main():
                                         features.history[symbol,frame].append(bar)
                                         features.calculate(symbol,frame,features.history[symbol,frame])
                         for frame in (60,300,900,3600,14400,86400):
-                            if frame not in dynamic.frame_index or features.history[symbol,frame]: continue
+                            if features.history[symbol,frame]: continue
                             end=int(trade.ts//frame)*frame
                             retry_at[symbol,frame]=time.monotonic()+30
                             features.warm(symbol,frame,candle_store.series(symbol,frame,end-256*frame,end),trade.ts)
@@ -107,7 +107,7 @@ def main():
                     if dynamic.catalog:
                         for frame in (60,300,900,3600,14400,86400):
                             key=(symbol,frame)
-                            if frame not in dynamic.frame_index or time.monotonic()<retry_at.get(key,0): continue
+                            if time.monotonic()<retry_at.get(key,0): continue
                             retry_at[key]=time.monotonic()+30
                             end=int(trade.ts//frame)*frame
                             history=features.history[key]
