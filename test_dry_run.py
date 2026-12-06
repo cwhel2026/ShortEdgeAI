@@ -46,3 +46,20 @@ def test_depth_fill():
     assert depth_fill([[100,1],[99,2]],2,"short")==Decimal("99.5")
     with pytest.raises(ValueError): depth_fill([[100,1]],2,"long")
     with pytest.raises(ValueError): depth_fill([[100,1],[99,2]],2,"long")
+
+
+def test_wick_evidence_and_trigger_sources():
+    from dry_run_worker import TradeEvidence
+    from dry_run import trigger_evidence
+    from types import SimpleNamespace
+    e=TradeEvidence()
+    e.watch(["BTCUSDT"])
+    s={"entry_ts":100,"preview":{"quote_ts":"101"},"side":"long","stop":97,"target":106}
+    for ts,p in [(100,90),(102,96),(103,107),(104,100)]:
+        e.record("BTCUSDT",SimpleNamespace(ts=ts,price=p))
+    result=e.evidence("BTCUSDT",s,104)
+    assert result["low"]==96 and result["high"]==107 and result["samples"]==3
+    assert result["stop_seen"] and result["target_seen"]
+    assert trigger_evidence(s,{"last":96,"last_ts":104,"mark":100,"mark_ts":104},104)=={"last":{"price":"96","ts":104.0,"trigger":"stop"},"mark":{"price":"100","ts":104.0,"trigger":None}}
+    e.watch([])
+    assert e.evidence("BTCUSDT",s,104) is None
