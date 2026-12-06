@@ -20,6 +20,7 @@ def scan(store,now=None,contracts=None,quote_provider=None):
             AND NOT EXISTS(SELECT 1 FROM live_paused s WHERE s.telegram_id=p.telegram_id)
             AND NOT EXISTS(SELECT 1 FROM live_shadow_signals s WHERE s.telegram_id=p.telegram_id AND s.position_id=r.id)
             ORDER BY r.entry_ts,r.id LIMIT 500""",(now-60,now)).fetchall()
+        refresh_exits(db,quote_provider,now)
         count=0
         for row in rows:
             snapshot={k:row[k] for k in ("symbol","side","entry","stop","target","entry_ts")}
@@ -51,6 +52,7 @@ def scan(store,now=None,contracts=None,quote_provider=None):
                         else:
                             snapshot["preview"]=sized
                             snapshot["status"]="hypothetical_sized"
+                            snapshot["independent_exit"]=True
                     except (ValueError,ArithmeticError,KeyError,TypeError):
                         if snapshot["status"]!="quote_unavailable" or quote_provider is not None:
                             snapshot["status"]="sizing_rejected"
@@ -59,21 +61,41 @@ def scan(store,now=None,contracts=None,quote_provider=None):
 
 def risk_usage(db,owner,now):
     """Conservative daily realised losses plus stop-risk reservations for open shadows."""
-    rows=db.execute("SELECT s.snapshot,r.exit_ts,r.exit_price FROM live_shadow_signals s JOIN research_positions r ON r.id=s.position_id WHERE s.telegram_id=? AND (r.exit_ts IS NULL OR r.exit_ts>=?)",(owner,int(now//86400)*86400)).fetchall()
+    rows=db.execute("SELECT s.snapshot,r.exit_ts,r.exit_price FROM live_shadow_signals s JOIN research_positions r ON r.id=s.position_id WHERE s.telegram_id=?",(owner,)).fetchall()
     used={"positions":0,"margin":0.,"reserved_loss":0.,"daily_loss":0.}
     for row in rows:
         s=json.loads(row["snapshot"])
         if s.get("status")!="hypothetical_sized": continue
         p=s["preview"]
-        if row["exit_ts"] is None:
+        exit_ts=s.get("shadow_exit_ts") if s.get("independent_exit") else row["exit_ts"]
+        if exit_ts is None:
             used["positions"]+=1
-            used["margin"]+=float(p["margin"])+float(p["quantity"])*float(s["entry"])*.0016
+            used["margin"]+=float(p["margin"])+float(p["quantity"])*float(p.get("simulated_entry",s["entry"]))* .0016
             used["reserved_loss"]+=float(p["estimated_loss"])
-        else:
-            entry,exit,qty=float(s["entry"]),float(row["exit_price"]),float(p["quantity"])
+        elif exit_ts>=int(now//86400)*86400:
+            entry,exit,qty=float(p.get("simulated_entry",s["entry"])),float(s["shadow_exit_price"] if s.get("independent_exit") else row["exit_price"]),float(p["quantity"])
             pnl=qty*((exit-entry)*(1 if s["side"]=="long" else -1)-(entry+exit)*.0016)
             used["daily_loss"]+=max(0,-pnl)
     return used
+
+def refresh_exits(db,quote_provider,now):
+    if quote_provider is None: return
+    from dry_run import exit_preview
+    rows=db.execute("SELECT telegram_id,position_id,snapshot FROM live_shadow_signals").fetchall()
+    quotes={}
+    for row in rows:
+        s=json.loads(row["snapshot"])
+        if not s.get("independent_exit") or s.get("shadow_exit_ts") is not None: continue
+        symbol=s["symbol"].split(":")[-1]
+        if symbol not in quotes: quotes[symbol]=quote_provider(symbol)
+        quote=quotes[symbol]
+        if quote is None: continue
+        checked=time.time() if quote_provider is fetch_quote else now
+        try: result=exit_preview(s,quote,checked)
+        except (ValueError,ArithmeticError,KeyError,TypeError): continue
+        if result:
+            s.update(result)
+            db.execute("UPDATE live_shadow_signals SET snapshot=? WHERE telegram_id=? AND position_id=?",(json.dumps(s),row["telegram_id"],row["position_id"]))
 
 def diagnostics(store,now=None):
     now=time.time() if now is None else now
