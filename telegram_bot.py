@@ -8,7 +8,7 @@ COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/ac
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
 MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour quantitative research command centre.\n\n🧪 Paper research only · Live trading disabled\n\nChoose a section below."
-BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"],["🔄 Reverse strategy"]]
+BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"],["🔄 Reverse strategy"],["🔗 Connect account"]]
 LABELS={"🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
@@ -169,7 +169,35 @@ def poll():
                 for u in updates:
                     offset=u["update_id"]+1
                     m=u.get("message",{})
-                    if str(m.get("chat",{}).get("id"))!=chat or m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=chat: continue
+                    owner=str(m.get("chat",{}).get("id"))
+                    if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
+                    raw=m.get("text","").strip()
+                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect") or raw=="🔗 Connect account":
+                        from live_accounts import LiveAccounts
+                        store=LiveAccounts(os.environ["DATABASE_URL"])
+                        try:
+                            if owner==chat and raw=="/invite":
+                                reply="Single-use invitation (10 minutes): /join "+store.issue(owner,"invite",600)
+                            elif raw.startswith("/join "):
+                                store.enroll(owner,raw.split(" ",1)[1])
+                                reply="Enrolled. Use /connect to securely save your exchange credentials."
+                            elif raw in ("/connect","🔗 Connect account"):
+                                if owner==chat and not store.member(owner):
+                                    with store.db: store.db.execute("INSERT INTO live_users VALUES(?,?) ON CONFLICT DO NOTHING",(owner,time.time()))
+                                if not store.member(owner): reply="Invitation required."
+                                elif not base.startswith("https://"): reply="Secure HTTPS connection unavailable."
+                                else: reply="Open this private single-use link within 5 minutes. Never send API credentials in chat. Exchange verification pending; orders disabled.\n"+base+"/live/connect#"+store.issue(owner,"connect")
+                            elif raw=="/disconnect":
+                                store.disconnect(owner)
+                                reply="Saved credentials removed. Revoke the API key on Bitunix as well."
+                            elif raw=="/mylive":
+                                status=store.status(owner)
+                                reply="Credentials saved: "+str(status["credentials_saved"])+"\nExchange verified: No\nOrders disabled."
+                            else: reply="Private account menu: /connect /mylive /disconnect" if store.member(owner) else "Invitation required."
+                        except Exception: reply="Account request unavailable or expired."
+                        finally: store.close()
+                        tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True}})
+                        continue
                     cmd=command(m.get("text",""))
                     reply=MENU
                     keyboard=KEYBOARD
