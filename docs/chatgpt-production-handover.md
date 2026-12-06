@@ -1,6 +1,6 @@
 # Short Edge AI — production handover (forward research)
 
-**Baseline:** `main` @ `7e1fcfa` + PR #28 (production readiness).  
+**Baseline:** `main` @ `9c11ddf` (PR #28 merged).  
 **Railway project:** `69561be3-b6b2-43a1-9719-c71eb4f1a3e1`  
 **Operator runbook:** [`railway-multi-worker-research.md`](railway-multi-worker-research.md)  
 **Infrastructure UI:** `/research/infrastructure` (APIs Bearer-gated via `DASHBOARD_TOKEN`)
