@@ -98,8 +98,9 @@ class Features:
             avg=statistics.mean(x[3] for x in bars[-21:-1])
             if avg>0: v["volume_ratio",frame]=b[3]/avg
             changes=[y-x for x,y in zip(closes,closes[1:])]
-            gain=wilder([max(x,0) for x in changes],14)
-            loss=wilder([max(-x,0) for x in changes],14)
+            rsi_period=min(14,len(changes))
+            gain=wilder([max(x,0) for x in changes],rsi_period)
+            loss=wilder([max(-x,0) for x in changes],rsi_period)
             v["rsi",frame]=100*gain/(gain+loss) if gain+loss else 50
             ema=closes[0]
             for c in closes[1:]: ema+=2/21*(c-ema)

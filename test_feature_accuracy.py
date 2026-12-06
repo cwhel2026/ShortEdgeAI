@@ -66,3 +66,9 @@ def test_fvg_invalidation():
     h.append([3,105,100,1,0,106,99])
     f.calculate("X",60,h)
     assert f.values["X"]["bull_fvg_active",60]==0
+
+def test_short_history_does_not_raise():
+    f=Features()
+    h=deque([[i,100+i,101+i,99+i,100.5+i,101+i,99+i] for i in range(14)])
+    f.calculate("SHORT",60,h)
+    assert ("rsi",60) in f.values["SHORT"]
