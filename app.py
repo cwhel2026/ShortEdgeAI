@@ -254,7 +254,6 @@ def reverse_strategy(strategy_id:str):
             return {"id":child,"created":True,"balance":1000,"original_paused":True}
     finally:
         worker.db.close()
-        worker.ledger.db.close()
         f.db.close()
 
 @app.get("/research/strategies/{strategy_id}/pause")
