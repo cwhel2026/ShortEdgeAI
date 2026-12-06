@@ -72,3 +72,14 @@ def test_daily_loss_cap_blocks_further_entries(tmp_path):
         "b", "strat", "BITUNIX:BUSDT", "long", day + 20, 100, 1, 5, 95, 110, day + 120, cfg
     )
     ledger.db.close()
+
+def test_overnight_loss_counts_on_close_day(tmp_path):
+    ledger = UniversalLedger(str(tmp_path / "overnight.sqlite"))
+    ledger.account("strat")
+    cfg = {"daily_max": 10, "max_positions": 5, "daily_loss_pct": 1}
+    day = 86400.0
+    assert ledger.open("a", "strat", "BITUNIX:AUSDT", "long", day-10, 100, 1, .06, 95, 110, day+100, cfg)
+    row = ledger.db.execute("SELECT qty FROM research_positions WHERE id='a'").fetchone()
+    assert ledger.close("a", day+1, 90, row["qty"]*90*.0006, 0, "stop")
+    assert not ledger.open("b", "strat", "BITUNIX:BUSDT", "long", day+2, 100, 1, .06, 95, 110, day+100, cfg)
+    ledger.db.close()
