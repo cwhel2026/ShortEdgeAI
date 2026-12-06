@@ -117,4 +117,7 @@ def main():
             if store: store.close()
         time.sleep(5)
 
-if __name__=="__main__": main()
+if __name__=="__main__":
+    from logging_setup import configure
+    configure()
+    main()

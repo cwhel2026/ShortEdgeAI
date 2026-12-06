@@ -108,6 +108,21 @@ def test_evolution_uses_latest_forward_not_backtest():
     with pytest.raises(ValueError): mutation_changes(SPEC,SPEC,'No actual change in specification')
     with pytest.raises(ValueError): mutation_changes(SPEC,{**SPEC,'target_pct':.08},'guess')
 
+def test_rejection_logging_is_rate_limited(tmp_path,caplog):
+    from universal import UniversalLedger
+    ledger=UniversalLedger(str(tmp_path/'ledger.db'))
+    account='b'*64
+    ledger.account(account)
+    try:
+        caplog.set_level('INFO')
+        assert ledger.open('seed',account,'BITUNIX:ETHUSDT','long',100,100,1,0,97,106,10000,{'daily_max':1}) is True
+        for i in range(5):
+            assert ledger.open(str(i),account,'BITUNIX:BTCUSDT','long',101+i,100,1,0,97,106,10000,{'daily_max':1}) is False
+        entries=[r for r in caplog.records if 'reason=daily_limit' in r.getMessage()]
+        assert len(entries)==1
+    finally:
+        ledger.db.close()
+
 def test_generation_records_mutation_evidence(store,monkeypatch):
     from factory import Factory
     from architect import generate

@@ -95,7 +95,8 @@ def repair_reversals(path):
         f.db.close()
 
 def main():
-    logging.basicConfig(level=logging.INFO)
+    from logging_setup import configure
+    configure()
     path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
     if not os.environ.get("OPENAI_API_KEY") or not os.environ.get("STRATEGY_MODEL"):
         raise RuntimeError("AI configuration required")
@@ -108,7 +109,10 @@ def main():
             from feedback import snapshot
             snapshot(path)
             result=generate(path)
-            logging.info("Daily generation result: %s",result)
+            if result.get("status")=="already_attempted":
+                logging.info("Daily generation already completed | status=%s",result.get("run_status"))
+            else:
+                logging.info("Daily generation | status=%s accepted=%d rejected=%d shortfall=%d",result.get("status","complete"),len(result.get("accepted_ids",[])),result.get("rejected",0),result.get("shortfall",0))
             import json,datetime
             day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
             detail=json.loads(result.get("detail") or "{}") if result.get("status")=="already_attempted" else result
