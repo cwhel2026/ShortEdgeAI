@@ -31,14 +31,16 @@ def test_risk_dialog_confirmation_restart_isolation(store):
     assert 'Review' in result[0]
     assert store.preferences('alice')['settings'] is None
     other=LiveAccounts(store.db.execute('PRAGMA database_list').fetchone()['file'])
-    try: assert 'saved' in risk_dialog(other,'alice','✅ Save shadow settings')[0]
+    try:
+        msg=risk_dialog(other,'alice','✅ Save strategy settings')[0]
+        assert 'strategy' in msg.lower()
     finally: other.close()
     assert store.preferences('alice')['settings']['max_positions']==2
     assert not store.preferences('alice')['settings']['execution_enabled']
 
 def test_risk_dialog_expiry_and_cancel(store):
     risk_dialog(store,'alice','Strategy ID: '+'a'*12,now=0)
-    assert 'expired' in risk_dialog(store,'alice','✅ Save shadow settings',now=601)[0]
+    assert 'expired' in risk_dialog(store,'alice','✅ Save strategy settings',now=601)[0]
     risk_dialog(store,'alice','Strategy ID: '+'a'*12)
     risk_dialog(store,'alice','❌ Cancel setup')
     assert risk_dialog(store,'alice','100') is None

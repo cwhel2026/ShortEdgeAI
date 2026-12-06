@@ -1,18 +1,19 @@
 """Read-only transport. No order placement, cancellation or account changes."""
-import hashlib
 import secrets
 import time
 import httpx
+
+from live_exchange_sign import auth_headers
 
 PATHS={"account":"/api/v1/futures/account",
        "positions":"/api/v1/futures/position/get_pending_positions",
        "orders":"/api/v1/futures/trade/get_pending_orders"}
 
+DEFAULT_ACCOUNT_PARAMS={"marginCoin":"USDT"}
+STALE_SECONDS=3
+
 def headers(key,secret,params,nonce,ts):
-    query="".join(k+str(params[k]) for k in sorted(params))
-    digest=lambda x:hashlib.sha256(x.encode()).hexdigest()
-    return {"api-key":key,"nonce":nonce,"timestamp":ts,
-            "sign":digest(digest(nonce+ts+key+query)+secret),"Content-Type":"application/json"}
+    return auth_headers(key,secret,query_params=params,nonce=nonce,timestamp=ts)
 
 def read(key,secret,resource,params=None,transport=None):
     if resource not in PATHS: raise ValueError("Unsupported read-only resource")
@@ -29,3 +30,10 @@ def read(key,secret,resource,params=None,transport=None):
     except Exception:
         raise ValueError("Exchange read failed or stale") from None
     return {"data":payload["data"],"observed_ts":started}
+
+def fetch_state(key,secret,*,account_params=None,transport=None):
+    """Account, open positions, and pending orders in one observation cycle."""
+    params=dict(account_params or DEFAULT_ACCOUNT_PARAMS)
+    return {"account":read(key,secret,"account",params,transport=transport),
+            "positions":read(key,secret,"positions",{},transport=transport),
+            "orders":read(key,secret,"orders",{},transport=transport)}

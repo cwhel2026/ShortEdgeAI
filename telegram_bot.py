@@ -11,8 +11,8 @@ MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━�
 BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"],["🔄 Reverse strategy"],["🔗 Connect account"]]
 LABELS={"🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
-LIVE_LABELS={"🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select strategy":"/select","⚙️ My settings":"/mysettings","📋 My trades":"/mytrades","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive"}
-LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select strategy","⚙️ My settings"],["📋 My trades","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
+LIVE_LABELS={"🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select live strategy":"/select","⚙️ Live strategy & risk":"/mysettings","👻 Shadow signals":"/mytrades","📈 Exchange status":"/exchangestatus","📊 Readiness review":"/readiness","✅ Enable live trading":"/activatelive","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive","🧾 Live fills (exchange)":"/livefills"}
+LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select live strategy","⚙️ Live strategy & risk"],["👻 Shadow signals","📈 Exchange status"],["🧾 Live fills (exchange)","📊 Readiness review"],["✅ Enable live trading","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
 HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
 
@@ -54,11 +54,11 @@ def command(text):
     if text.startswith("/"): return text.split()[0].split("@")[0]
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
 
-RISK_FIELDS=[("capital", "Shadow capital in USDT (up to 100,000)", ["100", "500", "1000"]),
+RISK_FIELDS=[("capital", "Live capital in USDT (up to 100,000) — used after activation", ["100", "500", "1000"]),
              ("risk", "Risk per trade in percent (above 0, up to 5)", ["0.5", "1", "2"]),
              ("leverage", "Leverage (whole number 1–10)", ["1", "3", "5"]),
-             ("positions", "Maximum open shadow positions (1–5)", ["1", "2", "3"]),
-             ("loss", "Daily shadow loss limit in percent (above 0, up to 10)", ["1", "3", "5"])]
+             ("positions", "Maximum open live positions (1–5)", ["1", "2", "3"]),
+             ("loss", "Daily loss limit in percent (above 0, up to 10)", ["1", "3", "5"])]
 
 def risk_dialog(store,owner,raw,now=None):
     """Persistent, owner-scoped wizard. Settings change only on confirmation."""
@@ -85,10 +85,10 @@ def risk_dialog(store,owner,raw,now=None):
     elif row and row["expires"]>now and not raw.startswith("/") and raw not in LIVE_LABELS:
         d=json.loads(row["payload"])
         if d["step"]==len(RISK_FIELDS):
-            if raw!="✅ Save shadow settings": return ("Confirm with Save shadow settings or cancel.",{"keyboard":[[{"text":"✅ Save shadow settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+            if raw!="✅ Save strategy settings": return ("Confirm with Save strategy settings or cancel.",{"keyboard":[[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             store.configure(owner,d["strategy"],d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"])
             clear()
-            return ("Shadow settings saved. Use Resume if paused, then My trades to view signals. Real orders disabled.",LIVE_KEYBOARD)
+            return ("Strategy bound for live execution intent.\nShadow signals: 👻 Shadow signals.\nLive orders only after 📊 Readiness + ✅ Enable live trading + worker.\nTrading not enabled yet.",LIVE_KEYBOARD)
         key=RISK_FIELDS[d["step"]][0]
         try:
             value=float(raw)
@@ -101,12 +101,12 @@ def risk_dialog(store,owner,raw,now=None):
         save(d)
     else:
         if row: clear()
-        if raw=="✅ Save shadow settings": return ("Setup expired. Select your strategy again.",LIVE_KEYBOARD)
+        if raw=="✅ Save strategy settings": return ("Setup expired. Select your strategy again.",LIVE_KEYBOARD)
         return None
     if d["step"]<len(RISK_FIELDS):
         _,question,choices=RISK_FIELDS[d["step"]]
         return (question+"\nChoose a button or type a number. Setup expires after 10 minutes of inactivity.",{"keyboard":[[{"text":x} for x in choices],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
-    return (f"Review shadow settings\nStrategy: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk: {d['risk']:g}%\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nSimulation only. No real orders.",{"keyboard":[[{"text":"✅ Save shadow settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+    return (f"Review live strategy settings\nStrategy ID: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk: {d['risk']:g}%\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nShadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
 
 def main():
     # Session-scoped lock prevents overlapping Railway polling deployments.
@@ -227,6 +227,17 @@ def poll():
                 if previous!=status and status.lower() not in ("running","queued","pending","started") and (previous is not None or initialized):
                     notify("🧠 Strategy factory | "+key+"\nStatus: "+status+"\nOpen AI laboratory for details.")
                 seen[key]=status
+        def check_live_execution_notices():
+            from live_accounts import LiveAccounts
+            from live_execution_worker import ensure_schema, mark_notice_delivered, pending_notices
+            store=LiveAccounts(os.environ["DATABASE_URL"])
+            try:
+                ensure_schema(store.db)
+                for row in pending_notices(store.db, limit=25):
+                    tg("sendMessage",{"chat_id":row["telegram_id"],"text":row["body"][:3900],"link_preview_options":{"is_disabled":True}})
+                    mark_notice_delivered(store.db, row["id"])
+                store.db.commit()
+            finally: store.close()
         def check_connections():
             from live_accounts import LiveAccounts
             store=LiveAccounts(os.environ["DATABASE_URL"])
@@ -237,7 +248,7 @@ def poll():
                     owner=row["telegram_id"]
                     try:
                         result=store.balance(owner)
-                        reply="✅ BITUNIX CONNECTION VERIFIED\nAvailable USDT: "+result["available_usdt"]+"\n\nChoose a strategy to configure shadow testing. Real orders disabled."
+                        reply="✅ BITUNIX CONNECTION VERIFIED\nAvailable USDT: "+result["available_usdt"]+"\n\nSelect live strategy to bind research signals to your account.\nConnect does not enable trading."
                     except Exception:
                         reply="🔐 API credentials saved securely. Bitunix verification unsuccessful or unavailable. Check API permissions and IP restrictions, then tap Check balance. Real orders disabled."
                     tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":LIVE_KEYBOARD})
@@ -263,6 +274,8 @@ def poll():
                     next_check=time.monotonic()+60
                     try: check_connections()
                     except Exception as exc: logging.warning("Connection notice check failed | type=%s",type(exc).__name__)
+                    try: check_live_execution_notices()
+                    except Exception as exc: logging.warning("Live execution notice check failed | type=%s",type(exc).__name__)
                     try: check_notifications()
                     except httpx.HTTPStatusError as exc:
                         logging.warning("Notification check failed | status=%s path=%s",exc.response.status_code,exc.request.url.path)
@@ -283,7 +296,7 @@ def poll():
                         tg("sendMessage",{"chat_id":owner,"text":dialog[0],"reply_markup":dialog[1]})
                         continue
                     raw=LIVE_LABELS.get(raw,raw)
-                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk","/mypause","/myresume","/mysettings","/mytrades") or raw=="🔗 Connect account":
+                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk","/mypause","/myresume","/mysettings","/mytrades","/readiness","/activatelive","/exchangestatus","/livefills") or raw in ("🔗 Connect account","📊 Readiness review","✅ Enable live trading","📈 Exchange status","👻 Shadow signals","🎯 Select live strategy","🧾 Live fills (exchange)"):
                         from live_accounts import LiveAccounts
                         store=LiveAccounts(os.environ["DATABASE_URL"])
                         keyboard=LIVE_KEYBOARD
@@ -298,7 +311,7 @@ def poll():
                                     with store.db: store.db.execute("INSERT INTO live_users VALUES(?,?) ON CONFLICT DO NOTHING",(owner,time.time()))
                                 if not store.member(owner): reply="Invitation required."
                                 elif not base.startswith("https://"): reply="Secure HTTPS connection unavailable."
-                                else: reply="Open this private single-use link within 5 minutes. Never send API credentials in chat. Exchange verification pending; orders disabled.\n"+base+"/live/connect#"+store.issue(owner,"connect")
+                                else: reply="Open this private single-use link within 5 minutes. Never send API credentials in chat. Saving credentials does not enable trading.\n"+base+"/live/connect#"+store.issue(owner,"connect")
                             elif raw=="/disconnect":
                                 store.disconnect(owner)
                                 reply="Saved credentials removed. Revoke the API key on Bitunix as well."
@@ -310,14 +323,14 @@ def poll():
                                 response.raise_for_status()
                                 rows=[x for x in response.json()["strategies"] if x.get("account") and x["account"]["initial_balance"]==1000 and not x.get("retirement") and not x.get("paused")]
                                 keyboard={"keyboard":[[{"text":"Strategy ID: "+x["id"][:12]}] for x in rows[:15]]+[[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
-                                reply="Select strategy for shadow configuration:\n"+"\n".join(f"{x['id'][:12]} | {x['name']}" for x in rows[:15])+"\nTap a strategy ID below to configure risk step by step."
+                                reply="Select strategy for LIVE execution intent (same ID drives shadow until you activate):\n"+"\n".join(f"{x['id'][:12]} | {x['name']}" for x in rows[:15])+"\nTap a strategy ID to set capital/risk. Activation is separate."
                             elif raw.startswith("/risk ") and store.member(owner):
                                 _,prefix,capital,risk,lev,pos,loss=raw.split()
                                 if len(prefix)<12: raise ValueError("Use strategy ID")
                                 rows=store.db.execute("SELECT id FROM research_accounts WHERE id LIKE ?",(prefix+"%",)).fetchall()
                                 if len(rows)!=1: raise ValueError("Ambiguous strategy")
-                                settings=store.configure(owner,rows[0]["id"],float(capital),float(risk),int(lev),int(pos),float(loss))
-                                reply="Dry-run preferences saved. No orders enabled."
+                                store.configure(owner,rows[0]["id"],float(capital),float(risk),int(lev),int(pos),float(loss))
+                                reply="Live strategy settings saved. Shadow runs now; Bitunix orders only after readiness + activation."
                             elif raw in ("/mypause","/myresume") and store.member(owner):
                                 store.pause(owner,raw=="/mypause")
                                 reply="Dry-run configuration "+("paused." if raw=="/mypause" else "resumed.")+" Real orders disabled."
@@ -332,14 +345,39 @@ def poll():
                                     s=json.loads(row["snapshot"])
                                     p=s.get("preview",{})
                                     lines.append(f"{s['symbol']} | {s['side']} | {s['status']}\nEntry: {s['entry']} | SL: {s['stop']} | TP: {s['target']}\nHypothetical quantity: {p.get('quantity','Unavailable')} | Planned loss: {p.get('estimated_loss','Unavailable')}")
-                                reply="Your shadow signals (not real trades)\n\n"+("\n\n".join(lines) or "No recorded signals yet.")
+                                reply="👻 SHADOW SIGNALS (hypothetical — not exchange fills)\n\n"+("\n\n".join(lines) or "No recorded signals yet.")+"\n\nFor Bitunix-confirmed state use 📈 Exchange status; live fills need the execution worker."
                             elif raw=="/mysettings" and store.member(owner):
                                 p=store.preferences(owner)
-                                reply="No strategy configured." if not p["settings"] else "Strategy: "+p["strategy_id"][:12]+"\n"+"\n".join(f"{k}: {v}" for k,v in p["settings"].items())+"\nPaused: "+str(p["paused"])
+                                reply="No live strategy configured." if not p["settings"] else store.profile_summary(owner)+"\n\nRisk settings:\n"+"\n".join(f"{k}: {v}" for k,v in p["settings"].items())
+                            elif raw in ("/readiness","📊 Readiness review") and store.member(owner):
+                                try: reply=store.readiness_text(owner)
+                                except Exception: reply="Readiness unavailable. Ensure credentials are saved and the exchange poller is running."
+                            elif raw in ("/exchangestatus","📈 Exchange status") and store.member(owner):
+                                try: reply=store.exchange_status_text(owner)
+                                except Exception: reply="Exchange status unavailable."
+                            elif raw in ("/livefills","🧾 Live fills (exchange)") and store.member(owner):
+                                if store.status(owner)["execution_enabled"]:
+                                    try: reply=store.live_fills_text(owner)
+                                    except Exception: reply="🧾 LIVE FILLS (exchange-confirmed)\nNo exchange-confirmed fills recorded yet."
+                                else:
+                                    reply="Live fills appear only after readiness, explicit activation, and the execution worker. Shadow signals are under 👻 Shadow signals."
+                            elif raw in ("/activatelive","✅ Enable live trading") and store.member(owner):
+                                try:
+                                    result=store.confirm_activation(owner,button_confirm=True)
+                                    prof=store.preferences(owner)["execution_profile"]
+                                    reply="✅ Live activation recorded for this account.\nStrategy in ⚙️ Live strategy & risk will drive Bitunix orders once the worker runs.\nworker_should_execute: "+str(prof["worker_should_execute"])+"\nTrading enabled flag: "+str(result["execution_enabled"])
+                                except ValueError as exc:
+                                    reply="Activation blocked: "+str(exc)+"\nRun Readiness review first. Configure does not enable trading."
+                            elif raw.startswith("/activatelive ") and store.member(owner):
+                                try:
+                                    result=store.confirm_activation(owner,phrase=raw.split(" ",1)[1])
+                                    reply="Live execution flag set. Enabled: "+str(result["execution_enabled"])
+                                except ValueError as exc:
+                                    reply="Activation blocked: "+str(exc)
                             elif raw=="/mylive":
                                 status=store.status(owner)
-                                reply="Credentials saved: "+str(status["credentials_saved"])+"\nExchange verified recently: "+str(status["exchange_verified"])+"\nLast check: "+status["verification_outcome"]+"\nUse Check balance to refresh. Orders disabled."
-                            else: reply="Private account menu: /connect /balance /select /risk /mysettings /mytrades /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
+                                reply=("Credentials saved: "+str(status["credentials_saved"])+"\nExchange verified recently: "+str(status["exchange_verified"])+"\nLast check: "+status["verification_outcome"]+"\nGlobal enabled: "+str(status["global_enabled"])+"\nAccount live flag: "+str(status["user_execution_enabled"])+"\nTrading enabled: "+str(status["execution_enabled"])+"\nConnect/configure never auto-enable trading.")
+                            else: reply="Private account menu: /connect /balance /select /readiness /activatelive /mysettings /mytrades /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
                         except Exception: reply="Account request unavailable or expired."
                         finally: store.close()
                         tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True},"reply_markup":keyboard})

@@ -1,0 +1,164 @@
+"""Periodic exchange state observer. Never places orders or enables execution."""
+import json
+import logging
+import os
+import time
+from decimal import Decimal
+
+from live_exchange_readonly import STALE_SECONDS, fetch_state
+
+ADVISORY_LOCK=824612063
+DEFAULT_INTERVAL=2.0
+
+def ensure_schema(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS live_exchange_snapshots(
+        telegram_id TEXT PRIMARY KEY, polled_at REAL NOT NULL,
+        account_ts REAL NOT NULL, position_ts REAL NOT NULL, quote_ts REAL NOT NULL,
+        state TEXT NOT NULL, raw TEXT NOT NULL)""")
+    db.commit()
+
+def load_api_keys(db,owner):
+    from cryptography.fernet import Fernet
+    row=db.execute("SELECT ciphertext FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()
+    if not row: raise ValueError("No credentials")
+    return json.loads(Fernet(os.environ["LIVE_CREDENTIAL_KEY"]).decrypt(row["ciphertext"].encode()))
+
+def _unwrap_account(data):
+    if isinstance(data,list):
+        return next(x for x in data if x.get("marginCoin")=="USDT")
+    return data
+
+def _available(account):
+    available=Decimal(str(account["available"]))
+    if not available.is_finite() or available<0: raise ValueError("Invalid balance")
+    return available
+
+def _position_qty(position):
+    for key in ("qty","quantity","holdVol","holdVolume","size"):
+        if key in position: return Decimal(str(position[key]))
+    return Decimal(0)
+
+def _count_positions(data):
+    if not isinstance(data,list): return 0
+    count=0
+    for row in data:
+        try:
+            if _position_qty(row)!=0: count+=1
+        except (ValueError,ArithmeticError,TypeError): continue
+    return count
+
+def _pending_orders(data):
+    if isinstance(data,list): return data
+    if isinstance(data,dict) and isinstance(data.get("orderList"),list): return data["orderList"]
+    if isinstance(data,dict) and isinstance(data.get("orders"),list): return data["orders"]
+    return []
+
+def normalize_reads(reads,*,paused=False,daily_loss=0,reserved_loss=0,global_enabled=False,
+                      reconciled=False,protection_verified=False,pending_unknown=None):
+    account=_unwrap_account(reads["account"]["data"])
+    account_ts=float(reads["account"]["observed_ts"])
+    position_ts=float(reads["positions"]["observed_ts"])
+    orders_ts=float(reads["orders"]["observed_ts"])
+    quote_ts=min(account_ts,position_ts,orders_ts)
+    orders=_pending_orders(reads["orders"]["data"])
+    if pending_unknown is None: pending_unknown=bool(orders)
+    state={"global_enabled":global_enabled,"paused":paused,"reconciled":reconciled,
+           "protection_verified":protection_verified,"account_ts":account_ts,"position_ts":position_ts,
+           "quote_ts":quote_ts,"pending_unknown":pending_unknown,"available":str(_available(account)),
+           "daily_loss":daily_loss,"reserved_loss":reserved_loss,"positions":_count_positions(reads["positions"]["data"])}
+    raw={"account":account,"positions":reads["positions"]["data"],"orders":orders,
+         "observed":{"account":account_ts,"positions":position_ts,"orders":orders_ts}}
+    return state,raw
+
+def is_fresh(state,now,*,limit=STALE_SECONDS):
+    for key in ("account_ts","position_ts","quote_ts"):
+        age=Decimal(str(now))-Decimal(str(state[key]))
+        if not age.is_finite() or not 0<=age<=limit: return False
+    return True
+
+def _write_snapshot(db,owner,polled_at,state,raw):
+    db.execute("""INSERT INTO live_exchange_snapshots VALUES(?,?,?,?,?,?,?)
+        ON CONFLICT(telegram_id) DO UPDATE SET polled_at=excluded.polled_at,
+        account_ts=excluded.account_ts,position_ts=excluded.position_ts,quote_ts=excluded.quote_ts,
+        state=excluded.state,raw=excluded.raw""",
+        (str(owner),polled_at,state["account_ts"],state["position_ts"],state["quote_ts"],
+         json.dumps(state,sort_keys=True),json.dumps(raw,sort_keys=True)))
+
+def persist_snapshot(db,owner,polled_at,state,raw):
+    with db:
+        _write_snapshot(db,owner,polled_at,state,raw)
+
+def load_snapshot(db,owner):
+    row=db.execute("SELECT polled_at,account_ts,position_ts,quote_ts,state,raw FROM live_exchange_snapshots WHERE telegram_id=?",
+                   (str(owner),)).fetchone()
+    if not row: return None
+    return {"polled_at":row["polled_at"],"timestamps":{"account":row["account_ts"],"positions":row["position_ts"],
+            "quote":row["quote_ts"]},"state":json.loads(row["state"]),"raw":json.loads(row["raw"])}
+
+def preflight_state(db,owner,now,*,global_enabled=False):
+    """Merge persisted exchange observation with pause flag for guard preflight."""
+    row=load_snapshot(db,owner)
+    if row is None: raise ValueError("No exchange snapshot")
+    state=dict(row["state"])
+    paused=bool(db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?",(str(owner),)).fetchone())
+    state["paused"]=paused
+    state["global_enabled"]=global_enabled
+    state["fresh"]=is_fresh(state,now)
+    return state
+
+def _poll_user_db(db,owner,*,transport=None,now,**normalize_kwargs):
+    keys=load_api_keys(db,owner)
+    reads=fetch_state(keys["key"],keys["secret"],transport=transport)
+    paused=bool(db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?",(str(owner),)).fetchone())
+    state,raw=normalize_reads(reads,paused=paused,**normalize_kwargs)
+    _write_snapshot(db,owner,now,state,raw)
+    return state
+
+def poll_user(store,owner,*,transport=None,now=None,**normalize_kwargs):
+    now=time.time() if now is None else now
+    with store.db:
+        return _poll_user_db(store.db,owner,transport=transport,now=now,**normalize_kwargs)
+
+def poll_all(store,*,transport=None,now=None):
+    now=time.time() if now is None else now
+    db=store.db
+    ensure_schema(db)
+    owners=[r["telegram_id"] for r in db.execute("SELECT telegram_id FROM live_credentials ORDER BY telegram_id").fetchall()]
+    if not owners:
+        return {"polled":0,"owners":0}
+    with db:
+        if hasattr(db,"conn"):
+            if not db.execute("SELECT pg_try_advisory_xact_lock(?) AS acquired",(ADVISORY_LOCK,)).fetchone()["acquired"]:
+                return {"polled":0,"skipped":"lock","owners":len(owners)}
+        polled=0
+        for owner in owners:
+            try:
+                _poll_user_db(db,owner,transport=transport,now=now)
+                polled+=1
+            except Exception:
+                logging.warning("Exchange poll failed for %s",owner,exc_info=True)
+    return {"polled":polled,"owners":len(owners)}
+
+def main():
+    if os.environ.get("LIVE_EXCHANGE_POLLER_ENABLED","").lower() not in ("1","true","yes"):
+        raise SystemExit("LIVE_EXCHANGE_POLLER_ENABLED is off")
+    logging.basicConfig(level=logging.INFO)
+    interval=float(os.environ.get("LIVE_EXCHANGE_POLL_INTERVAL",DEFAULT_INTERVAL))
+    path=os.environ["DATABASE_URL"]
+    from live_accounts import LiveAccounts
+    while True:
+        store=None
+        try:
+            store=LiveAccounts(path)
+            result=poll_all(store)
+            if result.get("polled"): logging.info("Exchange poll | %s",json.dumps(result,sort_keys=True))
+        except Exception:
+            logging.error("Exchange poller cycle failed",exc_info=True)
+        finally:
+            if store: store.close()
+        time.sleep(interval)
+
+if __name__=="__main__":
+    from logging_setup import configure
+    configure()
+    main()

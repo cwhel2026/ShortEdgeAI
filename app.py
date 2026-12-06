@@ -7,7 +7,20 @@ BASE = "https://fapi.bitunix.com"
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "execution_enabled": False}
+    from live_activation import env_global_armed, platform_global_enabled
+    from storage import connect
+    path = os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite")
+    db = connect(path)
+    try:
+        global_on = platform_global_enabled(db) if env_global_armed() else False
+    finally:
+        db.close()
+    return {
+        "status": "ok",
+        "execution_enabled": False,
+        "global_enabled": global_on,
+        "env_global_armed": env_global_armed(),
+    }
 
 @app.get("/market/tickers")
 async def tickers():
@@ -552,7 +565,133 @@ def live_connect_save(payload:dict):
     store=LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
     try:
         store.save(payload["token"],payload["key"],payload["secret"])
-        return {"saved":True,"exchange_verified":False}
+        return {"saved":True,"exchange_verified":False,"execution_enabled":False,"activation":"Connect never enables trading. Complete readiness review and explicit activation."}
     except Exception:
         raise HTTPException(400,"Connection unavailable or expired")
     finally: store.close()
+
+
+@app.get("/live/admin/platform")
+def live_admin_platform():
+    from live_activation import activation_status, env_global_armed, platform_global_enabled
+    from storage import connect
+    path = os.environ.get("DATABASE_URL") or "paper.sqlite"
+    db = connect(path)
+    try:
+        return {
+            "env_global_armed": env_global_armed(),
+            "global_enabled": platform_global_enabled(db),
+            "execution_enabled": False,
+        }
+    finally:
+        db.close()
+
+
+@app.post("/live/admin/platform/global")
+def live_admin_platform_global(payload: dict):
+    from live_accounts import LiveAccounts
+    if set(payload) - {"enabled", "phrase"} or "enabled" not in payload:
+        raise HTTPException(422, "Invalid payload")
+    store = LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
+    try:
+        return store.set_global_execution(bool(payload["enabled"]), phrase=payload.get("phrase"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        store.close()
+
+
+@app.get("/live/admin/users/{owner_id}/readiness")
+def live_admin_readiness(owner_id: str):
+    from live_accounts import LiveAccounts
+    store = LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
+    try:
+        return store.readiness_latest(owner_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    finally:
+        store.close()
+
+
+@app.post("/live/admin/users/{owner_id}/readiness/collect")
+def live_admin_readiness_collect(owner_id: str):
+    from live_accounts import LiveAccounts
+    store = LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
+    try:
+        return store.readiness_collect(owner_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    finally:
+        store.close()
+
+
+@app.get("/live/admin/users/{owner_id}/activation")
+def live_admin_activation(owner_id: str):
+    from live_accounts import LiveAccounts
+    from live_activation import activation_status
+    store = LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
+    try:
+        if not store.member(owner_id):
+            raise HTTPException(404, "Not enrolled")
+        return activation_status(store.db, owner_id)
+    finally:
+        store.close()
+
+
+@app.post("/live/admin/users/{owner_id}/activation/confirm")
+def live_admin_activation_confirm(owner_id: str, payload: dict):
+    from live_accounts import LiveAccounts
+    store = LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
+    try:
+        return store.confirm_activation(
+            owner_id,
+            phrase=payload.get("phrase"),
+            button_confirm=bool(payload.get("button_confirm")),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        store.close()
+
+
+@app.get("/live/admin/users/{owner_id}/execution-profile")
+def live_admin_execution_profile(owner_id: str):
+    from live_accounts import LiveAccounts
+    from live_execution_profile import execution_profile
+    store = LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
+    try:
+        if not store.member(owner_id):
+            raise HTTPException(404, "Not enrolled")
+        return execution_profile(store.db, owner_id)
+    finally:
+        store.close()
+
+
+@app.get("/live/admin/execution/worker-candidates")
+def live_admin_worker_candidates():
+    from live_execution_profile import list_worker_candidates
+    from storage import connect
+    path = os.environ.get("DATABASE_URL") or "paper.sqlite"
+    db = connect(path)
+    try:
+        enabled = os.environ.get("LIVE_EXECUTION_WORKER_ENABLED", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        return {"candidates": list_worker_candidates(db), "execution_enabled": enabled}
+    finally:
+        db.close()
+
+
+@app.post("/live/admin/users/{owner_id}/activation/revoke")
+def live_admin_activation_revoke(owner_id: str):
+    from live_accounts import LiveAccounts
+    store = LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
+    try:
+        return store.revoke_activation(owner_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    finally:
+        store.close()

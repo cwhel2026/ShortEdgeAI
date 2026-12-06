@@ -4,6 +4,18 @@ import os
 import secrets
 import time
 from storage import connect
+from live_activation import (
+    activation_status,
+    activate_user,
+    clear_user,
+    ensure_schema as ensure_activation_schema,
+    live_trading_enabled,
+    revoke_user,
+    set_platform_global,
+    verify_phrase,
+)
+from live_execution_profile import execution_profile, format_profile_summary, format_readiness_telegram
+from live_readiness_collector import collect_and_persist, load_report
 
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
@@ -19,7 +31,11 @@ class LiveAccounts:
         CREATE TABLE IF NOT EXISTS live_verifications(telegram_id TEXT PRIMARY KEY, credential_ts REAL NOT NULL, checked_ts REAL NOT NULL, outcome TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS live_paused(telegram_id TEXT PRIMARY KEY);
         """)
+        ensure_activation_schema(self.db)
         self.db.commit()
+
+    def _execution_enabled(self, owner):
+        return live_trading_enabled(self.db, owner)
     def close(self):
         self.db.close()
     def issue(self,owner,purpose,ttl=300):
@@ -49,13 +65,14 @@ class LiveAccounts:
     def status(self,owner):
         row=self.db.execute("SELECT v.checked_ts,v.outcome FROM live_verifications v JOIN live_credentials c ON c.telegram_id=v.telegram_id AND c.updated_ts=v.credential_ts WHERE v.telegram_id=?",(str(owner),)).fetchone()
         verified=bool(row and row["outcome"]=="verified" and 0<=time.time()-row["checked_ts"]<900)
-        return {"enrolled":self.member(owner),"credentials_saved":bool(self.db.execute("SELECT 1 FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()),"exchange_verified":verified,"verification_checked_at":row["checked_ts"] if row else None,"verification_outcome":row["outcome"] if row else "not_checked","execution_enabled":False}
+        return {"enrolled":self.member(owner),"credentials_saved":bool(self.db.execute("SELECT 1 FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()),"exchange_verified":verified,"verification_checked_at":row["checked_ts"] if row else None,"verification_outcome":row["outcome"] if row else "not_checked",**activation_status(self.db,owner)}
     def disconnect(self,owner):
         with self.db:
             self.db.execute("DELETE FROM live_credentials WHERE telegram_id=?",(str(owner),))
             self.db.execute("DELETE FROM live_preferences WHERE telegram_id=?",(str(owner),))
             self.db.execute("INSERT INTO live_paused VALUES(?) ON CONFLICT DO NOTHING",(str(owner),))
             self.db.execute("DELETE FROM live_tokens WHERE owner_id=? AND purpose='connect'",(str(owner),))
+            clear_user(self.db,owner)
 
     def balance(self,owner):
         row=self.db.execute("SELECT updated_ts FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()
@@ -79,11 +96,13 @@ class LiveAccounts:
         row=self.db.execute("SELECT ciphertext FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()
         if not row: raise ValueError("No credentials")
         keys=json.loads(Fernet(os.environ["LIVE_CREDENTIAL_KEY"]).decrypt(row["ciphertext"].encode()))
+        from live_exchange_sign import auth_headers
         nonce=secrets.token_hex(8)
         ts=str(int(time.time()*1000))
-        signature=digest(digest(nonce+ts+keys["key"]+"marginCoinUSDT")+keys["secret"])
+        params={"marginCoin":"USDT"}
         with httpx.Client(timeout=10,follow_redirects=False,trust_env=False) as client:
-            response=client.get("https://fapi.bitunix.com/api/v1/futures/account",params={"marginCoin":"USDT"},headers={"api-key":keys["key"],"nonce":nonce,"timestamp":ts,"sign":signature,"Content-Type":"application/json"})
+            response=client.get("https://fapi.bitunix.com/api/v1/futures/account",params=params,
+                headers=auth_headers(keys["key"],keys["secret"],query_params=params,nonce=nonce,timestamp=ts))
             response.raise_for_status()
             payload=response.json()
         if str(payload.get("code"))!="0": raise ValueError("Exchange rejected connection")
@@ -91,7 +110,7 @@ class LiveAccounts:
         if isinstance(data,list): data=next(x for x in data if x.get("marginCoin")=="USDT")
         available=Decimal(str(data["available"]))
         if not available.is_finite() or available<0: raise ValueError("Invalid balance")
-        return {"available_usdt":str(available),"verified_at":time.time(),"execution_enabled":False}
+        return {"available_usdt":str(available),"verified_at":time.time(),"execution_enabled":self._execution_enabled(owner)}
 
     def configure(self,owner,strategy,capital,risk,leverage,positions,loss):
         import math,json
@@ -105,13 +124,74 @@ class LiveAccounts:
         settings={"capital":capital,"risk_pct":risk,"leverage":leverage,"max_positions":positions,"daily_loss_pct":loss,"execution_enabled":False}
         with self.db:
             self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(str(owner),strategy,json.dumps(settings)))
-        return settings
+        return {"settings":settings,"strategy_id":strategy,"live_execution_intent":strategy,"execution_enabled":self._execution_enabled(owner),"note":"Strategy and risk apply to live Bitunix execution after readiness and explicit activation only."}
 
     def preferences(self,owner):
         import json
         row=self.db.execute("SELECT strategy_id,settings FROM live_preferences WHERE telegram_id=?",(str(owner),)).fetchone()
         paused=bool(self.db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?",(str(owner),)).fetchone())
-        return {"strategy_id":row["strategy_id"] if row else None,"settings":json.loads(row["settings"]) if row else None,"paused":paused,"execution_enabled":False}
+        strategy_id=row["strategy_id"] if row else None
+        return {"strategy_id":strategy_id,"live_execution_intent":strategy_id,"settings":json.loads(row["settings"]) if row else None,"paused":paused,"execution_enabled":self._execution_enabled(owner),"execution_profile":execution_profile(self.db,owner)}
+
+    def readiness_collect(self,owner,now=None):
+        if not self.member(owner): raise ValueError("Not enrolled")
+        report,evidence=collect_and_persist(self.db,owner,now=now)
+        return report
+
+    def readiness_latest(self,owner):
+        if not self.member(owner): raise ValueError("Not enrolled")
+        saved=load_report(self.db,owner)
+        if saved: return saved["report"]
+        return self.readiness_collect(owner)
+
+    def readiness_text(self,owner):
+        report=self.readiness_latest(owner)
+        return format_readiness_telegram(report,execution_profile(self.db,owner))
+
+    def live_fills_text(self, owner):
+        from live_execution_worker import format_live_fills_telegram
+
+        if not self._execution_enabled(owner):
+            raise ValueError("Live trading not enabled")
+        return format_live_fills_telegram(self.db, owner)
+
+    def exchange_status_text(self,owner):
+        from live_exchange_poller import load_snapshot
+        snap=load_snapshot(self.db,owner)
+        if not snap:
+            return "📈 EXCHANGE STATUS\nNo Bitunix snapshot yet. Run the exchange poller (LIVE_EXCHANGE_POLLER_ENABLED).\nThis is not shadow data."
+        state=snap["state"]
+        return ("\n".join([
+            "📈 EXCHANGE STATUS (Bitunix poll — exchange-confirmed)",
+            f"Available USDT: {state.get('available','?')}",
+            f"Open positions: {state.get('positions',0)}",
+            f"Pending unknown orders: {state.get('pending_unknown')}",
+            f"Reconciled: {state.get('reconciled')} | Protection verified: {state.get('protection_verified')}",
+            f"Snapshot age (s): {round(time.time()-snap['polled_at'],1)}",
+            "Shadow signals in My trades are separate from this view.",
+        ]))
+
+    def profile_summary(self,owner):
+        return format_profile_summary(execution_profile(self.db,owner))
+
+    def confirm_activation(self,owner,phrase=None,*,button_confirm=False,now=None):
+        if not self.member(owner): raise ValueError("Not enrolled")
+        if not button_confirm and not verify_phrase(phrase or ""): raise ValueError("Invalid activation phrase")
+        report,_=collect_and_persist(self.db,owner,now=now)
+        if not report["preflight_ready"]: raise ValueError("Readiness checks not satisfied")
+        activate_user(self.db,owner,now=now)
+        return activation_status(self.db,owner)
+
+    def revoke_activation(self,owner):
+        if not self.member(owner): raise ValueError("Not enrolled")
+        revoke_user(self.db,owner)
+        return activation_status(self.db,owner)
+
+    def set_global_execution(self,enabled,phrase=None,*,now=None):
+        from live_activation import env_global_armed, platform_global_enabled
+        if not verify_phrase(phrase or ""): raise ValueError("Invalid activation phrase")
+        set_platform_global(self.db,enabled,now=now)
+        return {"global_enabled":platform_global_enabled(self.db),"env_global_armed":env_global_armed()}
 
     def pause(self,owner,paused=True):
         if not self.member(owner): raise ValueError("Not enrolled")
