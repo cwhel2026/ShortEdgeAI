@@ -29,9 +29,15 @@ def page(client,symbol,frame,end,invalid_counts=None):
     data=request(client,"kline",{"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000),"limit":64,"type":"LAST_PRICE"})
     rows=[]
     for x in data:
-        ts=int(x["time"])/1000
+        try:
+            ts=int(x["time"])/1000
+            values=tuple(float(x[k]) for k in ("open","high","low","close","baseVol"))
+        except (KeyError,TypeError,ValueError,OverflowError):
+            if invalid_counts is not None:
+                key=(symbol,frame)
+                invalid_counts[key]=invalid_counts.get(key,0)+1
+            continue
         if ts>=end: continue
-        values=tuple(float(x[k]) for k in ("open","high","low","close","baseVol"))
         o,h,l,close,v=values
         import math
         if not all(math.isfinite(a) for a in (ts,*values)) or ts<0 or ts%frame or min(o,h,l,close)<=0 or l>min(o,close) or h<max(o,close) or v<0:
