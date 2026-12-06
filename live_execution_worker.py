@@ -540,12 +540,36 @@ def _load_keys(db, owner):
     return load_api_keys(db, owner)
 
 
-def main():
-    if not worker_enabled():
-        raise SystemExit("LIVE_EXECUTION_WORKER_ENABLED is off")
-    logging.basicConfig(level=logging.INFO)
-    interval = float(os.environ.get("LIVE_EXECUTION_WORKER_INTERVAL", DEFAULT_INTERVAL))
-    path = os.environ["DATABASE_URL"]
+def disabled_idle_interval():
+    from live_worker_health import DEFAULT_DISABLED_IDLE_SECONDS
+
+    raw = os.environ.get("LIVE_EXECUTION_WORKER_IDLE_INTERVAL", "")
+    if raw.strip():
+        return float(raw)
+    return DEFAULT_DISABLED_IDLE_SECONDS
+
+
+def run_disabled_idle(db_path, *, interval, stop_after=None):
+    """Heartbeat loop while LIVE_EXECUTION_WORKER_ENABLED is off (Railway stays running)."""
+    from live_worker_health import LIVE_EXECUTION_WORKER_ID, touch_health
+    from storage import connect
+
+    cycles = 0
+    while True:
+        db = connect(db_path)
+        try:
+            touch_health(db, LIVE_EXECUTION_WORKER_ID, mode="disabled", increment=0)
+            log.info("live execution worker disabled — idle heartbeat")
+        finally:
+            db.close()
+        cycles += 1
+        if stop_after is not None and cycles >= stop_after:
+            return cycles
+        time.sleep(interval)
+
+
+def run_enabled_loop(db_path, *, interval):
+    from live_worker_health import LIVE_EXECUTION_WORKER_ID, touch_health
     from storage import connect
 
     contracts = {}
@@ -559,7 +583,8 @@ def main():
                 contracts = {}
                 refresh_at = time.monotonic() + 15
                 log.warning("Contract metadata unavailable")
-        db = connect(path)
+        db = connect(db_path)
+        processed = 0
         try:
             base = os.environ.get("DASHBOARD_BASE_URL", "").strip()
             token = os.environ.get("DASHBOARD_TOKEN", "").strip()
@@ -575,13 +600,29 @@ def main():
                 quote_provider=fetch_quote,
                 candidates=candidates,
             )
-            if result.get("processed"):
+            processed = int(result.get("processed") or 0)
+            if processed:
                 log.info("Live execution cycle | %s", json.dumps(result, sort_keys=True))
+            touch_health(db, LIVE_EXECUTION_WORKER_ID, mode="ok", increment=processed)
         except Exception:
             log.exception("Live execution cycle failed")
+            try:
+                touch_health(db, LIVE_EXECUTION_WORKER_ID, mode="error", increment=0)
+            except Exception:
+                log.exception("Failed to record worker health after error")
         finally:
             db.close()
         time.sleep(interval)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    path = os.environ["DATABASE_URL"]
+    if not worker_enabled():
+        run_disabled_idle(path, interval=disabled_idle_interval())
+        return
+    interval = float(os.environ.get("LIVE_EXECUTION_WORKER_INTERVAL", DEFAULT_INTERVAL))
+    run_enabled_loop(db_path=path, interval=interval)
 
 
 if __name__ == "__main__":

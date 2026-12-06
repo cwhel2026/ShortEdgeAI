@@ -6,6 +6,7 @@ import time
 from decimal import Decimal
 
 from live_exchange_readonly import STALE_SECONDS, fetch_state
+from live_reconciliation import snapshot_reconcile_flags
 
 ADVISORY_LOCK=824612063
 DEFAULT_INTERVAL=2.0
@@ -111,6 +112,14 @@ def _poll_user_db(db,owner,*,transport=None,now,**normalize_kwargs):
     reads=fetch_state(keys["key"],keys["secret"],transport=transport)
     paused=bool(db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?",(str(owner),)).fetchone())
     state,raw=normalize_reads(reads,paused=paused,**normalize_kwargs)
+    flags=snapshot_reconcile_flags(
+        db,owner,pending_orders=raw.get("orders"),positions=raw.get("positions"),
+    )
+    state["reconciled"]=flags["reconciled"]
+    state["pending_unknown"]=flags["pending_unknown"]
+    state["protection_verified"]=flags["protection_verified"]
+    state["journal_unresolved"]=flags["unresolved_intents"]
+    state["orphan_pending_orders"]=flags["orphan_pending_orders"]
     _write_snapshot(db,owner,now,state,raw)
     return state
 

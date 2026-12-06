@@ -333,7 +333,7 @@ def poll():
                                 reply="Live strategy settings saved. Shadow runs now; Bitunix orders only after readiness + activation."
                             elif raw in ("/mypause","/myresume") and store.member(owner):
                                 store.pause(owner,raw=="/mypause")
-                                reply="Dry-run configuration "+("paused." if raw=="/mypause" else "resumed.")+" Real orders disabled."
+                                reply="Shadow tracking "+("paused." if raw=="/mypause" else "resumed.")+" Bitunix live orders remain off until activation + worker."
                             elif raw=="/mytrades" and store.member(owner):
                                 import json
                                 try:
@@ -348,7 +348,13 @@ def poll():
                                 reply="👻 SHADOW SIGNALS (hypothetical — not exchange fills)\n\n"+("\n\n".join(lines) or "No recorded signals yet.")+"\n\nFor Bitunix-confirmed state use 📈 Exchange status; live fills need the execution worker."
                             elif raw=="/mysettings" and store.member(owner):
                                 p=store.preferences(owner)
-                                reply="No live strategy configured." if not p["settings"] else store.profile_summary(owner)+"\n\nRisk settings:\n"+"\n".join(f"{k}: {v}" for k,v in p["settings"].items())
+                                prof=p.get("execution_profile") or {}
+                                modes=prof.get("display_modes") or {}
+                                header="⚙️ LIVE STRATEGY & RISK\n━━━━━━━━━━━━━━━━━━━━\n"
+                                if not p["settings"]:
+                                    reply=header+"No strategy bound yet.\nTap 🎯 Select live strategy for interactive capital/risk setup.\n👻 Shadow runs automatically after you save settings.\n🧾 Live Bitunix orders need readiness + activation + worker."
+                                else:
+                                    reply=header+store.profile_summary(owner)+"\n\nRisk settings:\n"+"\n".join(f"{k}: {v}" for k,v in p["settings"].items())+"\n\n"+modes.get("shadow","Shadow: hypothetical.")+"\n"+modes.get("live","Live: exchange-confirmed.")+"\n\nChange strategy/risk: 🎯 Select live strategy."
                             elif raw in ("/readiness","📊 Readiness review") and store.member(owner):
                                 try: reply=store.readiness_text(owner)
                                 except Exception: reply="Readiness unavailable. Ensure credentials are saved and the exchange poller is running."

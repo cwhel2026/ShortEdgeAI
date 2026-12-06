@@ -161,14 +161,19 @@ class LiveAccounts:
         if not snap:
             return "📈 EXCHANGE STATUS\nNo Bitunix snapshot yet. Run the exchange poller (LIVE_EXCHANGE_POLLER_ENABLED).\nThis is not shadow data."
         state=snap["state"]
+        raw = snap.get("raw") or {}
+        pending_n = len(raw.get("orders") or [])
         return ("\n".join([
             "📈 EXCHANGE STATUS (Bitunix poll — exchange-confirmed)",
             f"Available USDT: {state.get('available','?')}",
             f"Open positions: {state.get('positions',0)}",
-            f"Pending unknown orders: {state.get('pending_unknown')}",
+            f"Exchange pending orders: {pending_n}",
+            f"Journal unresolved intents: {state.get('journal_unresolved', '?')}",
+            f"Unexplained pending (orphan): {state.get('orphan_pending_orders', '?')}",
             f"Reconciled: {state.get('reconciled')} | Protection verified: {state.get('protection_verified')}",
+            f"Pending unknown flag: {state.get('pending_unknown')}",
             f"Snapshot age (s): {round(time.time()-snap['polled_at'],1)}",
-            "Shadow signals in My trades are separate from this view.",
+            "👻 Shadow signals (/mytrades) are hypothetical — this view is exchange polling only.",
         ]))
 
     def profile_summary(self,owner):
