@@ -184,6 +184,9 @@ def main():
     log.info("Partition lease acquired | partition=%s fence=%s holder=%s",partition_id,fence,holder)
     features=Features()
     features.indicator_db=dynamic.db
+    from research_indicator_store import ensure_schema
+    ensure_schema(dynamic.db)
+    features.buffer_indicators=True
     from candles import Candles
     candle_store=Candles(path)
     warmed=set()
@@ -304,6 +307,7 @@ def main():
                 started=time.monotonic()
                 worker.flush()
                 dynamic.flush_prices()
+                features.flush_indicators()
                 timings["checkpoint"]+=time.monotonic()-started
                 started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
