@@ -18,3 +18,12 @@ def test_lifecycle(tmp_path):
     assert summary["total"]==summary["closed"]==1
     assert summary["realized_pnl"]<0
     w.db.close()
+
+
+def test_execution_entry_freshness():
+    from event_worker import entry_is_fresh
+    assert entry_is_fresh(100, 100)
+    assert entry_is_fresh(95, 100)
+    assert not entry_is_fresh(94.99, 100)
+    assert not entry_is_fresh(101, 100)
+    assert not entry_is_fresh(float('nan'), 100)
