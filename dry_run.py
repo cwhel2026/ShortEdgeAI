@@ -78,3 +78,19 @@ def depth_fill(levels,quantity,side):
         remaining-=take
         if remaining==0: return cost/total
     raise ValueError("Insufficient depth")
+
+
+def trigger_evidence(snapshot,quote,now):
+    """Compare distinct price sources; never substitute a missing source."""
+    now=number(now)
+    stop,target=map(number,(snapshot["stop"],snapshot["target"]))
+    side=snapshot["side"]
+    if side not in ("long","short"): raise ValueError("Invalid side")
+    evidence={}
+    for source in ("last","mark"):
+        if source not in quote or source+"_ts" not in quote: continue
+        price,ts=map(number,(quote[source],quote[source+"_ts"]))
+        if price<=0 or not 0<=now-ts<=3: continue
+        reason=("stop" if price<=stop else "target" if price>=target else None) if side=="long" else ("stop" if price>=stop else "target" if price<=target else None)
+        evidence[source]={"price":str(price),"ts":float(ts),"trigger":reason}
+    return evidence
