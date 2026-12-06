@@ -150,5 +150,6 @@ async def legacy_main():
             worker.paper.account.db.close()
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
+    from logging_setup import configure
+    configure()
     asyncio.run(main())

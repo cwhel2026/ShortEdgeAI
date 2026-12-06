@@ -419,6 +419,7 @@ async def production():
         await bus.aclose()
 
 if __name__=="__main__":
-    logging.basicConfig(level=logging.INFO)
+    from logging_setup import configure
+    configure()
     import os
     asyncio.run(production() if os.getenv("NEW_FEED_ENABLED")=="true" else shadow())

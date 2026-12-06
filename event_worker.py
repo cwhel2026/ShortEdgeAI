@@ -186,4 +186,6 @@ def main():
         bus.close()
         guard.close()
 if __name__=="__main__":
+    from logging_setup import configure
+    configure()
     main()
