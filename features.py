@@ -88,7 +88,11 @@ class Features:
         v["return_pct",frame]=(b[2]/b[1]-1)*100
         if b[4] is not None: v["cvd_imbalance",frame]=b[4]/b[3] if b[3] else 0
         else: v.pop(("cvd_imbalance",frame),None)
-        if len(h)>=21:
+        # Some newly-listed contracts can arrive with fewer than 21 completed
+        # candles.  Fourteen bars is the minimum safe warmup for RSI/ATR-style
+        # indicators; use the available prior bars for volume averages rather
+        # than leaving every strategy permanently unevaluable.
+        if len(h)>=14:
             bars=list(h)
             closes=[x[2] for x in bars]
             avg=statistics.mean(x[3] for x in bars[-21:-1])
@@ -124,7 +128,7 @@ class Features:
                 elif side=="bear" and b[5]<first[6]:
                     zones[side]=(b[5],first[6],b[0])
             v[side+"_fvg_active",frame]=int(side in zones)
-        if len(h)>=21:
+        if len(h)>=14:
             prior=list(h)[-21:-1]
             resistance=max(x[5] for x in prior)
             support=min(x[6] for x in prior)
@@ -140,9 +144,9 @@ class Features:
             v["bear_breakout_pct",frame]=(support/b[2]-1)*100
             bars=list(h)
             tr=[max(y[5]-y[6],abs(y[5]-x[2]),abs(y[6]-x[2])) for x,y in zip(bars,bars[1:])]
-            v["atr_pct",frame]=wilder(tr,14)/b[2]*100
+            v["atr_pct",frame]=wilder(tr,min(14,len(tr)))/b[2]*100
 
-        if len(h)>=21:
+        if len(h)>=14:
             bars=list(h)[-21:]
             closes=[x[2] for x in bars]
             mean=statistics.mean(closes[-20:])
