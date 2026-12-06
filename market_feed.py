@@ -171,33 +171,41 @@ def persist_candles(path,symbol,frame,rows,end):
     finally: store.close()
 
 async def warm_venue(venue,universe,path):
+    # One dedicated database writer; reuse its connection for the entire sweep.
+    from concurrent.futures import ThreadPoolExecutor
+    from candles import Candles
     queue=asyncio.Queue()
     for frame in (3600,14400,86400,60,300,900):
         for symbol in universe: queue.put_nowait((symbol,frame))
     limiter=asyncio.Lock()
-    async with httpx.AsyncClient(timeout=15) as client:
-        async def load():
-            while True:
-                try: symbol,frame=queue.get_nowait()
-                except asyncio.QueueEmpty: return
-                if True:
-                    try:
-                        async with limiter:
-                            await asyncio.sleep(.25)
-                            end=int(time.time()//frame)*frame
-                            rows=await candles(client,venue,symbol,frame,end)
-                        started=time.monotonic()
-                        await asyncio.to_thread(persist_candles,path,venue+":"+symbol.replace("_",""),frame,rows,end)
-                        elapsed=time.monotonic()-started
-                        if elapsed>2: logging.warning("SLOW CANDLE WRITE | symbol=%s frame=%s seconds=%.2f",symbol,frame,elapsed)
-                    except httpx.HTTPStatusError as exc:
-                        logging.warning("WARMUP HTTP | status=%s symbol=%s",exc.response.status_code,symbol)
-                        if exc.response.status_code in (418,429):
-                            async with limiter: await asyncio.sleep(60)
-                    except Exception as exc:
-                        logging.warning("WARMUP FAILED | %s %s %s",symbol,frame,str(exc))
-                queue.task_done()
-        await asyncio.gather(*(load() for _ in range(4)))
+    loop=asyncio.get_running_loop()
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        store=await loop.run_in_executor(writer,Candles,path)
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                async def load():
+                    while True:
+                        try: symbol,frame=queue.get_nowait()
+                        except asyncio.QueueEmpty: return
+                        try:
+                            async with limiter:
+                                await asyncio.sleep(.25)
+                                end=int(time.time()//frame)*frame
+                                rows=await candles(client,venue,symbol,frame,end)
+                            started=time.monotonic()
+                            await loop.run_in_executor(writer,store.ingest,venue+":"+symbol.replace("_",""),frame,rows,end)
+                            elapsed=time.monotonic()-started
+                            if elapsed>2: logging.warning("SLOW CANDLE WRITE | symbol=%s frame=%s seconds=%.2f",symbol,frame,elapsed)
+                        except httpx.HTTPStatusError as exc:
+                            logging.warning("WARMUP HTTP | status=%s symbol=%s",exc.response.status_code,symbol)
+                            if exc.response.status_code in (418,429):
+                                async with limiter: await asyncio.sleep(60)
+                        except Exception:
+                            logging.exception("WARMUP FAILED | %s %s",symbol,frame)
+                        finally: queue.task_done()
+                await asyncio.gather(*(load() for _ in range(4)))
+        finally:
+            await loop.run_in_executor(writer,store.close)
 
 async def warm_loop(venue,universe,path):
     while True:
