@@ -131,7 +131,18 @@ def main():
                                 history.append(bar)
                                 features.calculate(symbol,frame,history)
                             warm_recovered+=1
-                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {},allow_entries=fresh and (symbol.split(":",1)[0] if ":" in symbol else "BITUNIX")==active_venue and (active_venue=="BITUNIX" or symbol in eligible),market_ranks=market_ranks,reference_lookup=reference_lookup)
+                    feature_values=features.observe(symbol,trade) if dynamic.catalog else {}
+                    # The smallest live OHLC bucket gives exit handling a
+                    # range, not just the final tick.  This catches levels
+                    # touched between two stream messages.
+                    live_range=None
+                    if dynamic.catalog:
+                        for frame in sorted(frame for (sym, frame) in features.current if sym == symbol):
+                            bar=features.current.get((symbol,frame))
+                            if bar is not None:
+                                live_range=(bar[5],bar[6])
+                                break
+                    dynamic.observe(symbol,trade.ts,trade.price,feature_values,allow_entries=fresh and (symbol.split(":",1)[0] if ":" in symbol else "BITUNIX")==active_venue and (active_venue=="BITUNIX" or symbol in eligible),market_ranks=market_ranks,reference_lookup=reference_lookup,bar_high=live_range[0] if live_range else None,bar_low=live_range[1] if live_range else None)
                     if dynamic.catalog: dirty_symbols.add(symbol)
                     count+=1
                 timings["execute"]+=time.monotonic()-started

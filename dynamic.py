@@ -177,7 +177,7 @@ class DynamicWorker:
             for side in ready:
                 self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
         return ready[0] if len(ready)==1 else None
-    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None):
+    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None):
         def market_allowed(spec):
             mode=spec.get("execution",{}).get("market","all")
             if mode=="all": return True
@@ -195,16 +195,37 @@ class DynamicWorker:
         self.dirty_prices[symbol]=(ts,price)
         if not self.buffered or time.monotonic()-self.flush_at>=2: self.flush_prices()
         self.refresh_catalog()
+        # A trade tick is the most precise observation.  When the feed provides
+        # a completed/in-progress OHLC range, use it as well so a stop or target
+        # touched between two emitted ticks cannot be silently missed.
+        high = price if bar_high is None else max(price, bar_high)
+        low = price if bar_low is None else min(price, bar_low)
         for p in self.positions(symbol):
             if ts<=p["entry_ts"]: continue
             long=p["side"]=="long"
-            reason="stop" if (price<=p["stop"] if long else price>=p["stop"]) else "target" if (price>=p["target"] if long else price<=p["target"]) else None
+            stop_hit = low<=p["stop"] if long else high>=p["stop"]
+            target_hit = high>=p["target"] if long else low<=p["target"]
+            # If both levels occur in one OHLC range, choose the stop first;
+            # without tick ordering this is the conservative, non-optimistic
+            # assumption for paper performance.
+            reason="stop" if stop_hit else "target" if target_hit else "expiry" if ts>=p["expires"] else None
             from universal import simulated_liquidation_price
             if p["risk_leverage"] is not None:
                 boundary=simulated_liquidation_price(p["entry"],p["side"],p["risk_leverage"])
-                if (price<=boundary if long else price>=boundary): reason="simulated_liquidation"
+                if (low<=boundary if long else high>=boundary): reason="simulated_liquidation"
             if reason:
-                fill=price*(.9995 if long else 1.0005)
+                if reason=="stop": trigger=p["stop"]
+                elif reason=="target": trigger=p["target"]
+                elif reason=="simulated_liquidation": trigger=boundary
+                else: trigger=price
+                # Preserve adverse gaps while avoiding an optimistic fill when
+                # a range touched a level and the last tick moved back.
+                if long:
+                    trigger=min(trigger,price) if reason in ("stop","simulated_liquidation") else max(trigger,price) if reason=="target" else price
+                    fill=trigger*.9995
+                else:
+                    trigger=max(trigger,price) if reason in ("stop","simulated_liquidation") else min(trigger,price) if reason=="target" else price
+                    fill=trigger*1.0005
                 self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
                 self.open_cache.pop(symbol,None)
             else:
