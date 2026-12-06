@@ -1,4 +1,5 @@
 """Single execution consumer; do not run alongside direct execution."""
+import json
 import os
 import time
 import logging
@@ -33,6 +34,107 @@ def candle_series(store, symbol, frame, start, end):
             best=rows
     return best
 
+CANDLE_FRAMES=(60,300,900,3600,14400,86400)
+
+def history_contiguous(history):
+    return len(history)>=2 and all(b[0]==a[0]+1 for a,b in zip(history,list(history)[1:]))
+
+def history_ready(history,frame,end):
+    return len(history)>=26 and history[-1][0]==int(end//frame)-1 and history_contiguous(history)
+
+def merge_candle_history(features,symbol,frame,rows,end):
+    key=(symbol,frame)
+    history=features.history[key]
+    merged={int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows}
+    merged.update({bar[0]:bar for bar in history if (bar[0]+1)*frame<=end})
+    contiguous=[]
+    bucket=int(end//frame)-1
+    while bucket in merged and len(contiguous)<256:
+        contiguous.append(merged[bucket])
+        bucket-=1
+    if len(contiguous)==len(history) and all(a[0]==b[0] for a,b in zip(reversed(contiguous),history)):
+        return False
+    if not contiguous:
+        return False
+    history.clear()
+    features.zones.pop(key,None)
+    features.structure.pop(key,None)
+    for feature in list(features.values[symbol]):
+        if feature[1]==frame:
+            features.values[symbol].pop(feature,None)
+    for bar in reversed(contiguous):
+        history.append(bar)
+        features.calculate(symbol,frame,history)
+    return True
+
+def refresh_symbol_candles(features,candle_store,symbol,trade_ts,retry_at,now_mono,frames=CANDLE_FRAMES):
+    refreshed=0
+    for frame in frames:
+        key=(symbol,frame)
+        if now_mono<retry_at.get(key,0):
+            continue
+        end=int(trade_ts//frame)*frame
+        history=features.history[key]
+        if history_ready(history,frame,end):
+            continue
+        retry_at[key]=now_mono+30
+        rows=candle_series(candle_store,symbol,frame,end-256*frame,end)
+        if merge_candle_history(features,symbol,frame,rows,end):
+            refreshed+=1
+    return refreshed
+
+def restore_symbol_from_redis(features,bus,state_key,symbol,trade_ts):
+    saved=bus.hget(state_key,symbol)
+    if not saved:
+        return False
+    for frame,bars in json.loads(saved):
+        frame=int(frame)
+        key=(symbol,frame)
+        h=features.history[key]
+        for bar in bars:
+            if (bar[0]+1)*frame<=trade_ts:
+                h.append(bar)
+                features.calculate(symbol,frame,h)
+    return True
+
+def warmup_symbol_frames(features,candle_store,symbol,trade_ts,frames=CANDLE_FRAMES):
+    for frame in frames:
+        if features.history[symbol,frame]:
+            continue
+        end=int(trade_ts//frame)*frame
+        features.warm(symbol,frame,candle_series(candle_store,symbol,frame,end-256*frame,end),trade_ts)
+
+def readiness_snapshot(features,now):
+    readiness={}
+    for (symbol,frame),bars in features.history.items():
+        venue=symbol.split(":",1)[0] if ":" in symbol else "BITUNIX"
+        counts=readiness.setdefault(venue,{}).setdefault(str(frame),{"series":0,"ready":0})
+        counts["series"]+=1
+        if len(bars)>=26 and bars[-1][0]==int(now//frame)-1:
+            counts["ready"]+=1
+    for venue,frames in readiness.items():
+        for frame,counts in frames.items():
+            counts["pct"]=round(100*counts["ready"]/counts["series"],1) if counts["series"] else 0
+    return readiness
+
+def research_universe(eligible,open_symbols,active_venue):
+    symbols=set(open_symbols)
+    for item in eligible:
+        symbols.add(item)
+    if active_venue!="BITUNIX":
+        extra=set()
+        for sym in list(symbols):
+            if ":" not in sym:
+                extra.add(f"{active_venue}:{sym}")
+        symbols |= extra
+    return symbols
+
+def research_tick_active(symbol,active_venue,eligible,research_symbols):
+    if symbol not in research_symbols:
+        return False
+    venue=symbol.split(":",1)[0] if ":" in symbol else "BITUNIX"
+    return venue==active_venue and (active_venue=="BITUNIX" or symbol in eligible)
+
 def main():
     logging.basicConfig(level=logging.INFO)
     log=logging.getLogger(__name__)
@@ -57,7 +159,6 @@ def main():
     warmed=set()
     retry_at={}
     warm_recovered=0
-    import json
     state_key="shortedge:completed_features:v2"
     dirty_symbols=set()
     legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
@@ -66,7 +167,8 @@ def main():
     log.info("Legacy scanner enabled=%s; existing positions and pending signals remain monitored",legacy_enabled)
     count=0
     stale_entries=0
-    timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.)
+    skipped_symbols=0
+    timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.,candle=0.)
     last=time.monotonic()
     snapshot_at=last+10
     log.info("Redis execution worker started; single replica required")
@@ -99,70 +201,61 @@ def main():
                         value=bus.get("shortedge:bitunix_reference:"+raw)
                         reference_cache[raw]=json.loads(value) if value else None
                     return reference_cache[raw]
+                open_symbols={r[0] for r in worker.db.execute("SELECT DISTINCT symbol FROM research_positions WHERE exit_ts IS NULL")}
+                research_symbols=research_universe(eligible,open_symbols,active_venue)
+                catalog_refreshed=True
+                grouped={}
+                order=[]
                 for event_id,symbol,trade_id,trade in batch:
-                    fresh=entry_is_fresh(trade.ts,time.time())
-                    if not fresh: stale_entries+=1
-                    if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
-                        worker.observe(symbol,trade)
-                    else:
-                        worker.heartbeat()
-                    if dynamic.catalog and symbol not in warmed:
-                        saved=bus.hget(state_key,symbol)
-                        if saved:
-                            for frame,bars in json.loads(saved):
-                                frame=int(frame)
-                                for bar in bars:
-                                    if (bar[0]+1)*frame<=trade.ts:
-                                        features.history[symbol,frame].append(bar)
-                                        features.calculate(symbol,frame,features.history[symbol,frame])
-                        for frame in (60,300,900,3600,14400,86400):
-                            if features.history[symbol,frame]: continue
-                            end=int(trade.ts//frame)*frame
-                            retry_at[symbol,frame]=time.monotonic()+30
-                            features.warm(symbol,frame,candle_series(candle_store,symbol,frame,end-256*frame,end),trade.ts)
+                    if symbol not in grouped:
+                        order.append(symbol)
+                        grouped[symbol]=[]
+                    grouped[symbol].append((event_id,trade_id,trade))
+                now_mono=time.monotonic()
+                feature_frames=dynamic.needed_feature_frames
+                for symbol in order:
+                    events=grouped[symbol]
+                    last_trade=events[-1][2]
+                    has_exposure=symbol in open_symbols
+                    entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
+                    run_dynamic=dynamic.catalog and (has_exposure or entries_ok)
+                    if run_dynamic and symbol not in warmed:
+                        if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
+                            warm_recovered+=1
+                        else:
+                            warmup_symbol_frames(features,candle_store,symbol,last_trade.ts)
                         warmed.add(symbol)
                         dirty_symbols.add(symbol)
-                    if dynamic.catalog:
-                        for frame in (60,300,900,3600,14400,86400):
-                            key=(symbol,frame)
-                            if time.monotonic()<retry_at.get(key,0): continue
-                            retry_at[key]=time.monotonic()+30
-                            end=int(trade.ts//frame)*frame
-                            history=features.history[key]
-                            if len(history)>=26 and history[-1][0]==int(end//frame)-1 and all(b[0]==a[0]+1 for a,b in zip(history,list(history)[1:])): continue
-                            rows=candle_series(candle_store,symbol,frame,end-256*frame,end)
-                            merged={int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows}
-                            merged.update({bar[0]:bar for bar in history if (bar[0]+1)*frame<=end})
-                            contiguous=[]
-                            bucket=int(end//frame)-1
-                            while bucket in merged and len(contiguous)<256:
-                                contiguous.append(merged[bucket])
-                                bucket-=1
-                            if len(contiguous)==len(history) and all(a[0]==b[0] for a,b in zip(reversed(contiguous),history)): continue
-                            if not contiguous: continue
-                            history.clear()
-                            features.zones.pop(key,None)
-                            features.structure.pop(key,None)
-                            for feature in list(features.values[symbol]):
-                                if feature[1]==frame: features.values[symbol].pop(feature,None)
-                            for bar in reversed(contiguous):
-                                history.append(bar)
-                                features.calculate(symbol,frame,history)
-                            warm_recovered+=1
-                    feature_values=features.observe(symbol,trade) if dynamic.catalog else {}
-                    # The smallest live OHLC bucket gives exit handling a
-                    # range, not just the final tick.  This catches levels
-                    # touched between two stream messages.
-                    live_range=None
-                    if dynamic.catalog:
-                        for frame in sorted(frame for (sym, frame) in features.current if sym == symbol):
+                    if run_dynamic:
+                        candle_started=time.monotonic()
+                        warm_recovered+=refresh_symbol_candles(features,candle_store,symbol,last_trade.ts,retry_at,now_mono)
+                        timings["candle"]+=time.monotonic()-candle_started
+                    for event_id,trade_id,trade in events:
+                        fresh=entry_is_fresh(trade.ts,time.time())
+                        if not fresh:
+                            stale_entries+=1
+                        if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
+                            worker.observe(symbol,trade)
+                        else:
+                            worker.heartbeat()
+                        if not run_dynamic:
+                            skipped_symbols+=1
+                            count+=1
+                            continue
+                        feature_values=features.observe(symbol,trade,feature_frames)
+                        live_range=None
+                        for frame in sorted(frame for (sym,frame) in features.current if sym==symbol):
                             bar=features.current.get((symbol,frame))
                             if bar is not None:
                                 live_range=(bar[5],bar[6])
                                 break
-                    dynamic.observe(symbol,trade.ts,trade.price,feature_values,allow_entries=fresh and (symbol.split(":",1)[0] if ":" in symbol else "BITUNIX")==active_venue and (active_venue=="BITUNIX" or symbol in eligible),market_ranks=market_ranks,reference_lookup=reference_lookup,bar_high=live_range[0] if live_range else None,bar_low=live_range[1] if live_range else None)
-                    if dynamic.catalog: dirty_symbols.add(symbol)
-                    count+=1
+                        dynamic.observe(symbol,trade.ts,trade.price,feature_values,
+                            allow_entries=fresh and entries_ok,
+                            market_ranks=market_ranks,reference_lookup=reference_lookup,
+                            bar_high=live_range[0] if live_range else None,bar_low=live_range[1] if live_range else None,
+                            catalog_refreshed=catalog_refreshed)
+                        dirty_symbols.add(symbol)
+                        count+=1
                 timings["execute"]+=time.monotonic()-started
                 started=time.monotonic()
                 worker.flush()
@@ -188,21 +281,30 @@ def main():
                         pipe.execute()
                     dirty_symbols.clear()
             if time.monotonic()-last>=60:
-                log.info("EXECUTION | processed=%d | queue=%d | active_scanners=%d",count,bus.xlen(STREAM),len(dynamic.catalog))
+                window=time.monotonic()-last
+                queue_depth=bus.xlen(STREAM)
+                log.info("EXECUTION | processed=%d | queue=%d | active_scanners=%d",count,queue_depth,len(dynamic.catalog))
                 oldest=bus.xrange(STREAM,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
-                log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",count/(time.monotonic()-last),lag,{k:round(v,2) for k,v in timings.items()})
-                readiness={}
+                rate=count/window if window>0 else 0
+                stage={k:round(v,2) for k,v in timings.items()}
+                log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",rate,lag,stage)
                 now=time.time()
-                for (symbol,frame),bars in features.history.items():
-                    venue=symbol.split(":",1)[0] if ":" in symbol else "BITUNIX"
-                    counts=readiness.setdefault(venue,{}).setdefault(frame,{"series":0,"ready":0})
-                    counts["series"]+=1
-                    if len(bars)>=26 and bars[-1][0]==int(now//frame)-1: counts["ready"]+=1
+                readiness=readiness_snapshot(features,now)
                 log.info("INDICATOR READINESS | %s",readiness)
-                log.info("ENTRY FRESHNESS | suppressed_ticks=%d",stale_entries)
-                stale_entries=0
+                log.info("ENTRY FRESHNESS | suppressed_ticks=%d | skipped_inactive_symbols=%d",stale_entries,skipped_symbols)
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
+                last_metrics={"queue_depth":queue_depth,"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
+                    "active_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
+                    "entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
+                    "candle_refreshes":warm_recovered}
+                try:
+                    from execution_metrics import write_metrics
+                    write_metrics(worker.db,last_metrics,now=now)
+                except Exception as exc:
+                    log.warning("METRICS PERSIST | failed=%s",exc)
+                stale_entries=0
+                skipped_symbols=0
                 warm_recovered=0
                 count=0
                 timings=dict.fromkeys(timings,0.)
