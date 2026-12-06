@@ -171,7 +171,9 @@ def generate(path,day=None,config=None):
                             with f.db:
                                 f.db.execute("INSERT INTO research_rejections VALUES(?,?,1) ON CONFLICT(fingerprint) DO UPDATE SET attempts=research_rejections.attempts+1,reason=excluded.reason",(fingerprint,reason))
                 if len(accepted)>=count: break
-            result={"configuration":config,"requested":count,"shortfall":max(0,count-len(accepted)),"accepted_ids":list(dict.fromkeys(accepted)),"rejected":rejected,"rejection_reasons":reasons,"allocation":allocation}
+            result={"configuration":config,"requested":count,"shortfall":max(0,count-len(accepted)),"accepted_ids":list(dict.fromkeys(accepted)),"rejected":rejected,"rejection_reasons":reasons,"allocation":allocation,"status":"complete" if len(accepted)>=count else "partial"}
+            from strategy_validation import summarize_architect_batch
+            logging.getLogger(__name__).info("ARCHITECT BATCH | %s",summarize_architect_batch(result))
             with f.db:
                 f.db.execute("UPDATE architect_runs SET status=?,detail=? WHERE day=?",("complete" if len(accepted)>=count else "partial",json.dumps(result),day))
             return result

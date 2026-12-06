@@ -11,6 +11,9 @@ class Candles:
           open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
           close REAL NOT NULL, volume REAL NOT NULL,
           PRIMARY KEY(symbol,frame,ts))""")
+        from db_indexes import ensure_indexes
+
+        ensure_indexes(self.db)
         self.db.commit()
 
     def ingest(self,symbol,frame,rows,as_of):
