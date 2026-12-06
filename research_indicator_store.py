@@ -69,3 +69,21 @@ def merge_loaded(values, loaded):
     merged = dict(values)
     merged.update(loaded)
     return merged
+
+def save_frames(db, frames):
+    """Persist latest completed snapshots in bounded atomic batches."""
+    if not frames:
+        return
+    rows=[]
+    now=time.time()
+    for (symbol,frame),(bar_end,values) in sorted(frames.items()):
+        payload=[{"feature":key[0],"frame":int(key[1]),"value":val}
+                 for key,val in values.items() if key[1]==frame]
+        if payload:
+            rows.append((symbol,frame,bar_end,json.dumps(payload,sort_keys=True,separators=(",",":")),now))
+    with db:
+        for start in range(0,len(rows),200):
+            chunk=rows[start:start+200]
+            db.execute("INSERT INTO research_indicator_state VALUES "+",".join(["(?,?,?,?,?)"]*len(chunk))+
+                " ON CONFLICT(symbol,frame) DO UPDATE SET bar_end=excluded.bar_end,payload=excluded.payload,updated_ts=excluded.updated_ts WHERE excluded.bar_end>=research_indicator_state.bar_end",
+                tuple(v for row in chunk for v in row))
