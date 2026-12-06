@@ -88,6 +88,16 @@ class PartitionLeaseManager:
             )
         return cur.rowcount == 1
 
+    def release(self, now=None):
+        """Expire only our own lease, retaining the monotonic fencing token."""
+        now = time.time() if now is None else now
+        with self.db:
+            cur = self.db.execute(
+                "UPDATE research_partition_leases SET expires_at=? WHERE partition_id=? AND holder=? AND fence_token=?",
+                (now, self.partition_id, self.holder, self.fence_token),
+            )
+        return cur.rowcount == 1
+
     def still_holds(self, now=None):
         now = now or time.time()
         row = self.db.execute(
