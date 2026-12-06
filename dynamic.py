@@ -363,7 +363,10 @@ class DynamicWorker:
             self.report_at=time.monotonic()
         occupied={p["account_id"] for p in self.positions(symbol)}
         # One bounded read per candidate batch instead of one per strategy.
+        from research_entry_eligibility import entry_blocks
         capacity_states=self.capacity.states_of(candidates)
+        eligible_candidates=[account for account in candidates if account not in occupied and capacity_states.get(account,(None,None))[0] in (None,"active_forward_test","awaiting_indicators") and not self.catalog[account][0].get("sequence")]
+        blocked=entry_blocks(self.db,eligible_candidates,self.catalog,symbol,ts)
         for account in sorted(candidates):
             counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
             counts["evaluated"]+=1
@@ -378,6 +381,11 @@ class DynamicWorker:
                 counts["awaiting_capacity"]+=1
                 continue
             spec,frames=self.catalog[account]
+            # Sequential strategies retain their existing state progression.
+            if account in blocked and not spec.get("sequence"):
+                reason="sleep_"+blocked[account]
+                counts[reason]=counts.get(reason,0)+1
+                continue
             if not market_allowed(spec): continue
             scalp=(spec.get("hold_seconds") or 3153600000)<=300
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
