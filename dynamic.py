@@ -289,10 +289,18 @@ class DynamicWorker:
         if not catalog_refreshed:
             self.refresh_catalog()
         self.monitor_positions(symbol,ts,price,bar_high,bar_low)
-        for p in self.pending(symbol):
-            if ts<=p["ts"]: continue
-            row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
-            spec=json.loads(row[0]) if row else None
+        pending_due=[p for p in self.pending(symbol) if ts>p["ts"]]
+        # Fetch current definitions in bounded batches, not once per signal.
+        # Do not rely on the five-second catalogue cache for fill eligibility.
+        definitions={}
+        accounts=sorted({p["account_id"] for p in pending_due}) if allow_entries else []
+        for offset in range(0,len(accounts),200):
+            chunk=accounts[offset:offset+200]
+            placeholders=",".join("?" for _ in chunk)
+            for row in self.db.execute("SELECT id,definition FROM dynamic_active WHERE id IN ("+placeholders+")",tuple(chunk)).fetchall():
+                definitions[row[0]]=json.loads(row[1])
+        for p in pending_due:
+            spec=definitions.get(p["account_id"])
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
             outcome="stale_tick" if not allow_entries else "strategy_unavailable" if not spec else "market_filter" if not market_allowed(spec) else "signal_expired"
             if allow_entries and spec and market_allowed(spec) and ts-p["ts"]<=max_delay:
