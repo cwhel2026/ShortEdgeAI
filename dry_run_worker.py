@@ -113,13 +113,13 @@ def fetch_quote(symbol):
     started=time.time()
     try:
         with httpx.Client(timeout=2,follow_redirects=False) as client:
-            response=client.get("https://fapi.bitunix.com/api/v1/futures/market/depth",params={"symbol":symbol,"limit":"1"})
+            response=client.get("https://fapi.bitunix.com/api/v1/futures/market/depth",params={"symbol":symbol,"limit":"5"})
             response.raise_for_status()
             payload=response.json()
         if str(payload.get("code"))!="0": return None
         data=payload["data"]
         if time.time()-started>2: return None
-        return {"bid":data["bids"][0][0],"ask":data["asks"][0][0],"ts":started}
+        return {"bid":data["bids"][0][0],"ask":data["asks"][0][0],"ts":started,"bids":data["bids"],"asks":data["asks"]}
     except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):
         return None
 
