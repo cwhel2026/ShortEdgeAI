@@ -1,8 +1,8 @@
-"""Observe paper signals for opted-in accounts. No exchange access or orders."""
+"""Observe paper signals for opted-in accounts. Public market data only; never submits orders."""
 import os,time,logging,json
 from live_accounts import LiveAccounts
 
-def scan(store,now=None,contracts=None):
+def scan(store,now=None,contracts=None,quote_provider=None):
     now=time.time() if now is None else now
     db=store.db
     db.execute("""CREATE TABLE IF NOT EXISTS live_shadow_signals(
@@ -28,15 +28,22 @@ def scan(store,now=None,contracts=None):
             snapshot["balance_basis"]="configured_hypothetical_capital"
             snapshot["funding_modelled"]=False
             snapshot["status"]="observed_only"
-            if contracts and row["symbol"].startswith("BITUNIX:"):
-                from dry_run import preview
-                contract=contracts.get(row["symbol"].split(":",1)[1])
+            if contracts:
+                from dry_run import execution_preview
+                symbol=row["symbol"].split(":")[-1]
+                contract=contracts.get(symbol)
                 if contract:
                     try:
                         settings=snapshot["settings"]
                         used=risk_usage(db,row["telegram_id"],now)
                         available=max(0,float(settings["capital"])-used["margin"]-used["daily_loss"])
-                        sized=preview(settings,contract,row["entry"],row["stop"],row["target"],row["side"],available)
+                        snapshot["status"]="quote_unavailable"
+                        quote=quote_provider(symbol) if quote_provider else None
+                        if quote is None: raise ValueError("Quote unavailable")
+                        checked=time.time() if quote_provider is fetch_quote else now
+                        sized=execution_preview(settings,contract,row["entry"],row["stop"],row["target"],row["side"],available,quote,checked)
+                        snapshot["signal_latency_seconds"]=checked-row["entry_ts"]
+                        snapshot["execution_venue"]="BITUNIX"
                         if used["positions"]>=settings["max_positions"]:
                             snapshot["status"]="position_limit"
                         elif used["daily_loss"]+used["reserved_loss"]+float(sized["estimated_loss"])>float(settings["capital"])*float(settings["daily_loss_pct"])/100:
@@ -45,7 +52,8 @@ def scan(store,now=None,contracts=None):
                             snapshot["preview"]=sized
                             snapshot["status"]="hypothetical_sized"
                     except (ValueError,ArithmeticError,KeyError,TypeError):
-                        snapshot["status"]="sizing_rejected"
+                        if snapshot["status"]!="quote_unavailable" or quote_provider is not None:
+                            snapshot["status"]="sizing_rejected"
             count+=db.execute("INSERT INTO live_shadow_signals VALUES(?,?,?,?) ON CONFLICT DO NOTHING",(row["telegram_id"],row["id"],now,json.dumps(snapshot))).rowcount
         return count
 
@@ -77,6 +85,22 @@ def diagnostics(store,now=None):
     signals=db.execute("SELECT count(*) AS n,max(observed_ts) AS latest FROM live_shadow_signals").fetchone()
     return {"users":users,"configured":configured,"credentials_saved":credentials,"recently_verified":verified,"signals":signals["n"],"last_signal_age":None if signals["latest"] is None else round(now-signals["latest"],1),"execution_enabled":False}
 
+def fetch_quote(symbol):
+    """Public depth snapshot; receipt time is not exchange event time."""
+    import httpx
+    started=time.time()
+    try:
+        with httpx.Client(timeout=2,follow_redirects=False) as client:
+            response=client.get("https://fapi.bitunix.com/api/v1/futures/market/depth",params={"symbol":symbol,"limit":"1"})
+            response.raise_for_status()
+            payload=response.json()
+        if str(payload.get("code"))!="0": return None
+        data=payload["data"]
+        if time.time()-started>2: return None
+        return {"bid":data["bids"][0][0],"ask":data["asks"][0][0],"ts":started}
+    except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):
+        return None
+
 def fetch_contracts():
     import httpx
     with httpx.Client(timeout=10,follow_redirects=False) as client:
@@ -106,7 +130,7 @@ def main():
         store=None
         try:
             store=LiveAccounts(os.environ["DATABASE_URL"])
-            count=scan(store,contracts=contracts)
+            count=scan(store,contracts=contracts,quote_provider=fetch_quote)
             if count: logging.info("Shadow signals recorded: %d",count)
             if time.monotonic()>=report_at:
                 logging.info("SHADOW HEALTH | %s",json.dumps(diagnostics(store),sort_keys=True))
