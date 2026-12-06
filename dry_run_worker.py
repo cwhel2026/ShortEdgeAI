@@ -10,30 +10,72 @@ def scan(store,now=None,contracts=None):
         snapshot TEXT NOT NULL, PRIMARY KEY(telegram_id,position_id))""")
     db.commit()
     with db:
+        # Serialise overlapping deployment replicas; no duplicate sizing decisions.
+        if hasattr(db,"conn"):
+            if not db.execute("SELECT pg_try_advisory_xact_lock(824612062) AS acquired").fetchone()["acquired"]: return 0
         rows=db.execute("""SELECT p.telegram_id,p.settings,r.id,r.symbol,r.side,r.entry,r.stop,r.target,r.entry_ts
             FROM live_preferences p JOIN research_positions r ON r.account_id=p.strategy_id
             JOIN live_users u ON u.telegram_id=p.telegram_id
             WHERE r.exit_ts IS NULL AND r.entry_ts>=? AND r.entry_ts<=?
             AND NOT EXISTS(SELECT 1 FROM live_paused s WHERE s.telegram_id=p.telegram_id)
             AND NOT EXISTS(SELECT 1 FROM live_shadow_signals s WHERE s.telegram_id=p.telegram_id AND s.position_id=r.id)
-            ORDER BY r.entry_ts LIMIT 500""",(now-60,now)).fetchall()
+            ORDER BY r.entry_ts,r.id LIMIT 500""",(now-60,now)).fetchall()
         count=0
         for row in rows:
             snapshot={k:row[k] for k in ("symbol","side","entry","stop","target","entry_ts")}
             snapshot["settings"]=json.loads(row["settings"])
             snapshot["execution_enabled"]=False
+            snapshot["balance_basis"]="configured_hypothetical_capital"
+            snapshot["funding_modelled"]=False
             snapshot["status"]="observed_only"
             if contracts and row["symbol"].startswith("BITUNIX:"):
                 from dry_run import preview
                 contract=contracts.get(row["symbol"].split(":",1)[1])
                 if contract:
                     try:
-                        snapshot["preview"]=preview(snapshot["settings"],contract,row["entry"],row["stop"],row["target"],row["side"],snapshot["settings"]["capital"])
-                        snapshot["status"]="hypothetical_sized"
+                        settings=snapshot["settings"]
+                        used=risk_usage(db,row["telegram_id"],now)
+                        available=max(0,float(settings["capital"])-used["margin"]-used["daily_loss"])
+                        sized=preview(settings,contract,row["entry"],row["stop"],row["target"],row["side"],available)
+                        if used["positions"]>=settings["max_positions"]:
+                            snapshot["status"]="position_limit"
+                        elif used["daily_loss"]+used["reserved_loss"]+float(sized["estimated_loss"])>float(settings["capital"])*float(settings["daily_loss_pct"])/100:
+                            snapshot["status"]="daily_loss_limit"
+                        else:
+                            snapshot["preview"]=sized
+                            snapshot["status"]="hypothetical_sized"
                     except (ValueError,ArithmeticError,KeyError,TypeError):
                         snapshot["status"]="sizing_rejected"
             count+=db.execute("INSERT INTO live_shadow_signals VALUES(?,?,?,?) ON CONFLICT DO NOTHING",(row["telegram_id"],row["id"],now,json.dumps(snapshot))).rowcount
         return count
+
+def risk_usage(db,owner,now):
+    """Conservative daily realised losses plus stop-risk reservations for open shadows."""
+    rows=db.execute("SELECT s.snapshot,r.exit_ts,r.exit_price FROM live_shadow_signals s JOIN research_positions r ON r.id=s.position_id WHERE s.telegram_id=? AND (r.exit_ts IS NULL OR r.exit_ts>=?)",(owner,int(now//86400)*86400)).fetchall()
+    used={"positions":0,"margin":0.,"reserved_loss":0.,"daily_loss":0.}
+    for row in rows:
+        s=json.loads(row["snapshot"])
+        if s.get("status")!="hypothetical_sized": continue
+        p=s["preview"]
+        if row["exit_ts"] is None:
+            used["positions"]+=1
+            used["margin"]+=float(p["margin"])+float(p["quantity"])*float(s["entry"])*.0016
+            used["reserved_loss"]+=float(p["estimated_loss"])
+        else:
+            entry,exit,qty=float(s["entry"]),float(row["exit_price"]),float(p["quantity"])
+            pnl=qty*((exit-entry)*(1 if s["side"]=="long" else -1)-(entry+exit)*.0016)
+            used["daily_loss"]+=max(0,-pnl)
+    return used
+
+def diagnostics(store,now=None):
+    now=time.time() if now is None else now
+    db=store.db
+    users=db.execute("SELECT count(*) AS n FROM live_users").fetchone()["n"]
+    configured=db.execute("SELECT count(*) AS n FROM live_preferences").fetchone()["n"]
+    credentials=db.execute("SELECT count(*) AS n FROM live_credentials").fetchone()["n"]
+    verified=db.execute("SELECT count(*) AS n FROM live_verifications v JOIN live_credentials c ON c.telegram_id=v.telegram_id AND c.updated_ts=v.credential_ts WHERE v.outcome='verified' AND v.checked_ts>=?",(now-900,)).fetchone()["n"]
+    signals=db.execute("SELECT count(*) AS n,max(observed_ts) AS latest FROM live_shadow_signals").fetchone()
+    return {"users":users,"configured":configured,"credentials_saved":credentials,"recently_verified":verified,"signals":signals["n"],"last_signal_age":None if signals["latest"] is None else round(now-signals["latest"],1),"execution_enabled":False}
 
 def fetch_contracts():
     import httpx
@@ -51,6 +93,7 @@ def main():
     logging.basicConfig(level=logging.INFO)
     contracts={}
     refresh_at=0
+    report_at=0
     while True:
         if time.monotonic()>=refresh_at:
             try:
@@ -65,6 +108,9 @@ def main():
             store=LiveAccounts(os.environ["DATABASE_URL"])
             count=scan(store,contracts=contracts)
             if count: logging.info("Shadow signals recorded: %d",count)
+            if time.monotonic()>=report_at:
+                logging.info("SHADOW HEALTH | %s",json.dumps(diagnostics(store),sort_keys=True))
+                report_at=time.monotonic()+60
         except Exception:
             logging.error("Shadow scan unavailable")
         finally:

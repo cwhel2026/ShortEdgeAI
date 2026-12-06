@@ -54,6 +54,60 @@ def command(text):
     if text.startswith("/"): return text.split()[0].split("@")[0]
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
 
+RISK_FIELDS=[("capital", "Shadow capital in USDT (up to 100,000)", ["100", "500", "1000"]),
+             ("risk", "Risk per trade in percent (above 0, up to 5)", ["0.5", "1", "2"]),
+             ("leverage", "Leverage (whole number 1–10)", ["1", "3", "5"]),
+             ("positions", "Maximum open shadow positions (1–5)", ["1", "2", "3"]),
+             ("loss", "Daily shadow loss limit in percent (above 0, up to 10)", ["1", "3", "5"])]
+
+def risk_dialog(store,owner,raw,now=None):
+    """Persistent, owner-scoped wizard. Settings change only on confirmation."""
+    import json,math
+    now=time.time() if now is None else now
+    db=store.db
+    db.execute("CREATE TABLE IF NOT EXISTS live_risk_dialogs(telegram_id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)")
+    db.commit()
+    def clear():
+        with db: db.execute("DELETE FROM live_risk_dialogs WHERE telegram_id=?",(owner,))
+    def save(d):
+        with db: db.execute("INSERT INTO live_risk_dialogs VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(owner,json.dumps(d),now+600))
+    row=db.execute("SELECT payload,expires FROM live_risk_dialogs WHERE telegram_id=?",(owner,)).fetchone()
+    if raw in ("/cancel","❌ Cancel setup","🏠 Main menu","/start","/disconnect"):
+        clear()
+        return ("Setup cancelled. Saved settings unchanged.",LIVE_KEYBOARD) if raw in ("/cancel","❌ Cancel setup") else None
+    if not store.member(owner): return None
+    if raw.startswith("Strategy ID: "):
+        prefix=raw.split()[2]
+        rows=db.execute("SELECT id FROM research_accounts WHERE id LIKE ? AND initial_balance=1000",(prefix+"%",)).fetchall() if len(prefix)>=12 else []
+        if len(rows)!=1: return ("Strategy no longer available. Select again.",LIVE_KEYBOARD)
+        d={"strategy":rows[0]["id"],"step":0}
+        save(d)
+    elif row and row["expires"]>now and not raw.startswith("/") and raw not in LIVE_LABELS:
+        d=json.loads(row["payload"])
+        if d["step"]==len(RISK_FIELDS):
+            if raw!="✅ Save shadow settings": return ("Confirm with Save shadow settings or cancel.",{"keyboard":[[{"text":"✅ Save shadow settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+            store.configure(owner,d["strategy"],d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"])
+            clear()
+            return ("Shadow settings saved. Use Resume if paused, then My trades to view signals. Real orders disabled.",LIVE_KEYBOARD)
+        key=RISK_FIELDS[d["step"]][0]
+        try:
+            value=float(raw)
+            maximum={"capital":100000,"risk":5,"leverage":10,"positions":5,"loss":10}[key]
+            if not math.isfinite(value) or not 0<value<=maximum or key in ("leverage","positions") and not value.is_integer(): raise ValueError()
+        except ValueError:
+            return ("Enter a valid number. "+RISK_FIELDS[d["step"]][1],{"keyboard":[[{"text":x} for x in RISK_FIELDS[d["step"]][2]],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+        d[key]=value
+        d["step"]+=1
+        save(d)
+    else:
+        if row: clear()
+        if raw=="✅ Save shadow settings": return ("Setup expired. Select your strategy again.",LIVE_KEYBOARD)
+        return None
+    if d["step"]<len(RISK_FIELDS):
+        _,question,choices=RISK_FIELDS[d["step"]]
+        return (question+"\nChoose a button or type a number. Setup expires after 10 minutes of inactivity.",{"keyboard":[[{"text":x} for x in choices],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+    return (f"Review shadow settings\nStrategy: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk: {d['risk']:g}%\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nSimulation only. No real orders.",{"keyboard":[[{"text":"✅ Save shadow settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+
 def main():
     # Session-scoped lock prevents overlapping Railway polling deployments.
     path=os.environ.get("DATABASE_URL")
@@ -186,6 +240,20 @@ def poll():
                     tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":LIVE_KEYBOARD})
                     store.db.execute("INSERT INTO live_connection_notices VALUES(?,?) ON CONFLICT(telegram_id) DO UPDATE SET updated_ts=excluded.updated_ts",(owner,row["updated_ts"]))
             finally: store.close()
+        # Read-only private authentication verification once per bot deployment.
+        # Log aggregate outcomes only, never account IDs, balances or credentials.
+        from live_accounts import LiveAccounts
+        verification_store=LiveAccounts(os.environ["DATABASE_URL"])
+        try:
+            owners=verification_store.db.execute("SELECT telegram_id FROM live_credentials ORDER BY telegram_id LIMIT 100").fetchall()
+            verified=0
+            for row in owners:
+                try:
+                    verification_store.balance(row["telegram_id"])
+                    verified+=1
+                except ValueError: pass
+            logging.info("PRIVATE AUTH CHECK | checked=%d verified=%d failed=%d orders_enabled=false",len(owners),verified,len(owners)-verified)
+        finally: verification_store.close()
         while True:
             try:
                 if time.monotonic()>=next_check:
@@ -203,10 +271,19 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
+                    from live_accounts import LiveAccounts
+                    dialog_store=LiveAccounts(os.environ["DATABASE_URL"])
+                    try: dialog=risk_dialog(dialog_store,owner,raw)
+                    except Exception: dialog=("Setup unavailable. Select your strategy again.",LIVE_KEYBOARD)
+                    finally: dialog_store.close()
+                    if dialog:
+                        tg("sendMessage",{"chat_id":owner,"text":dialog[0],"reply_markup":dialog[1]})
+                        continue
                     raw=LIVE_LABELS.get(raw,raw)
                     if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk","/mypause","/myresume","/mysettings","/mytrades") or raw=="🔗 Connect account":
                         from live_accounts import LiveAccounts
                         store=LiveAccounts(os.environ["DATABASE_URL"])
+                        keyboard=LIVE_KEYBOARD
                         try:
                             if owner==chat and raw=="/invite":
                                 reply="Single-use invitation (10 minutes): /join "+store.issue(owner,"invite",600)
@@ -229,7 +306,8 @@ def poll():
                                 response=client.get(base+"/research/leaderboard",headers=auth)
                                 response.raise_for_status()
                                 rows=[x for x in response.json()["strategies"] if x.get("account") and x["account"]["initial_balance"]==1000 and not x.get("retirement") and not x.get("paused")]
-                                reply="Select strategy for dry-run configuration:\n"+"\n".join(f"{x['id'][:12]} | {x['name']}" for x in rows[:15])+"\n/risk ID capital risk% leverage positions daily-loss%"
+                                keyboard={"keyboard":[[{"text":"Strategy ID: "+x["id"][:12]}] for x in rows[:15]]+[[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
+                                reply="Select strategy for shadow configuration:\n"+"\n".join(f"{x['id'][:12]} | {x['name']}" for x in rows[:15])+"\nTap a strategy ID below to configure risk step by step."
                             elif raw.startswith("/risk ") and store.member(owner):
                                 _,prefix,capital,risk,lev,pos,loss=raw.split()
                                 if len(prefix)<12: raise ValueError("Use strategy ID")
@@ -257,11 +335,11 @@ def poll():
                                 reply="No strategy configured." if not p["settings"] else "Strategy: "+p["strategy_id"][:12]+"\n"+"\n".join(f"{k}: {v}" for k,v in p["settings"].items())+"\nPaused: "+str(p["paused"])
                             elif raw=="/mylive":
                                 status=store.status(owner)
-                                reply="Credentials saved: "+str(status["credentials_saved"])+"\nExchange verified: No\nOrders disabled."
+                                reply="Credentials saved: "+str(status["credentials_saved"])+"\nExchange verified recently: "+str(status["exchange_verified"])+"\nLast check: "+status["verification_outcome"]+"\nUse Check balance to refresh. Orders disabled."
                             else: reply="Private account menu: /connect /balance /select /risk /mysettings /mytrades /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
                         except Exception: reply="Account request unavailable or expired."
                         finally: store.close()
-                        tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True},"reply_markup":LIVE_KEYBOARD})
+                        tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True},"reply_markup":keyboard})
                         continue
                     cmd=command(m.get("text",""))
                     reply=MENU
