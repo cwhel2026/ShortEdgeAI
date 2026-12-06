@@ -24,9 +24,10 @@ class Candles:
             if ts+frame>as_of: continue
             batch.append((symbol,frame,ts,o,h,l,c,v))
         count=0
+        chunk_size=500 if hasattr(self.db,'conn') else 100
         with self.db:
-            for i in range(0,len(batch),100):
-                chunk=batch[i:i+100]
+            for i in range(0,len(batch),chunk_size):
+                chunk=batch[i:i+chunk_size]
                 sql="INSERT INTO historical_candles VALUES "+",".join(["(?,?,?,?,?,?,?,?)"]*len(chunk))+" ON CONFLICT(symbol,frame,ts) DO NOTHING"
                 count+=self.db.execute(sql,tuple(v for row in chunk for v in row)).rowcount
         return count
