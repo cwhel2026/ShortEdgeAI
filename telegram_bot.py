@@ -120,7 +120,9 @@ def poll():
                 return (f"🏆 Leaderboard: #{p['leaderboard_rank']} of {p['leaderboard_total']} (default ranking)\n"
                         f"💳 Balance: ${p['account_balance']:,.2f}\n"
                         f"📈 Account return: {p['account_return_pct']:+.2f}%\n"
-                        f"Strategy: {p['strategy_name']}\nID: {p['account_id'][:12]}")
+                        + (f"📊 Trades today (UTC): {p['daily_trades']}/{p['daily_limit']}\n"
+                           f"📂 Open positions: {p['open_positions']}/{p['position_limit']}\n" if "daily_trades" in p else "")
+                        + f"Strategy: {p['strategy_name']}\nID: {p['account_id'][:12]}")
             for p in alerts:
                 age=max(0,int(time.time()-p["entry_ts"]))
                 venue,_,market=p["symbol"].partition(":")
