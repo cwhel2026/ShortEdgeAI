@@ -290,16 +290,12 @@ def main():
                             count+=1
                             continue
                         feature_values=features.observe(symbol,trade,feature_frames)
-                        live_range=None
-                        for frame in feature_frames:
-                            bar=features.current.get((symbol,frame))
-                            if bar is not None:
-                                live_range=(bar[5],bar[6])
-                                break
+                        # The stream contains individual trades. A cumulative candle
+                        # range may include prices before a position was opened.
+                        # Use ordered observed ticks for paper exits, not that range.
                         dynamic.observe(symbol,trade.ts,trade.price,feature_values,
                             allow_entries=fresh and entries_ok,
                             market_ranks=market_ranks,reference_lookup=reference_lookup,
-                            bar_high=live_range[0] if live_range else None,bar_low=live_range[1] if live_range else None,
                             catalog_refreshed=catalog_refreshed)
                         dirty_symbols.add(symbol)
                         count+=1
