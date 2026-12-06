@@ -323,7 +323,18 @@ def trade_alerts():
         closed=ledger.db.execute("""SELECT p.*,s.hypothesis FROM research_positions p JOIN strategy_registry s ON s.id=p.account_id JOIN research_accounts ra ON ra.id=p.account_id
           WHERE ra.initial_balance=1000 AND p.exit_ts>=? AND NOT EXISTS (SELECT 1 FROM research_alert_sent a WHERE a.id=p.id || ':closed')
           ORDER BY p.exit_ts,p.id LIMIT 10""",(time.time()-3600,)).fetchall()
-        return {"alerts":alerts[:10],"closed_alerts":[dict(p) for p in closed]}
+        closed_alerts=[dict(p) for p in closed]
+        alerts=alerts[:10]
+        if alerts or closed_alerts:
+            ranked=universal_leaderboard()["strategies"]
+            for alert in alerts+closed_alerts:
+                for rank,strategy in enumerate(ranked,1):
+                    if strategy["id"]!=alert["account_id"]: continue
+                    account=strategy["account"]
+                    if account:
+                        alert.update(account_balance=account["balance"],account_return_pct=100*(account["balance"]/account["initial_balance"]-1),leaderboard_rank=rank,leaderboard_total=len(ranked),strategy_name=strategy["name"])
+                    break
+        return {"alerts":alerts,"closed_alerts":closed_alerts}
     finally:
         ledger.db.close()
 
