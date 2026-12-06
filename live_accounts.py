@@ -79,11 +79,13 @@ class LiveAccounts:
         row=self.db.execute("SELECT ciphertext FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()
         if not row: raise ValueError("No credentials")
         keys=json.loads(Fernet(os.environ["LIVE_CREDENTIAL_KEY"]).decrypt(row["ciphertext"].encode()))
+        from live_exchange_sign import auth_headers
         nonce=secrets.token_hex(8)
         ts=str(int(time.time()*1000))
-        signature=digest(digest(nonce+ts+keys["key"]+"marginCoinUSDT")+keys["secret"])
+        params={"marginCoin":"USDT"}
         with httpx.Client(timeout=10,follow_redirects=False,trust_env=False) as client:
-            response=client.get("https://fapi.bitunix.com/api/v1/futures/account",params={"marginCoin":"USDT"},headers={"api-key":keys["key"],"nonce":nonce,"timestamp":ts,"sign":signature,"Content-Type":"application/json"})
+            response=client.get("https://fapi.bitunix.com/api/v1/futures/account",params=params,
+                headers=auth_headers(keys["key"],keys["secret"],query_params=params,nonce=nonce,timestamp=ts))
             response.raise_for_status()
             payload=response.json()
         if str(payload.get("code"))!="0": raise ValueError("Exchange rejected connection")
