@@ -276,6 +276,8 @@ def main():
                             warm_recovered+=1
                         else:
                             warmup_symbol_frames(features,candle_store,symbol,last_trade.ts)
+                            for frame in CANDLE_FRAMES:
+                                retry_at[(symbol,frame)]=now_mono+30
                         warmed.add(symbol)
                         dirty_symbols.add(symbol)
                         # Reconstructed completed bars are authoritative; a persisted
