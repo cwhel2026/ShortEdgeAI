@@ -6,7 +6,7 @@ class Postgres:
     def __init__(self,url):
         import psycopg
         from psycopg.rows import dict_row
-        self.conn=psycopg.connect(url,autocommit=True,row_factory=dict_row)
+        self.conn=psycopg.connect(url,autocommit=True,row_factory=dict_row,connect_timeout=10,keepalives=1,keepalives_idle=30,keepalives_interval=10,keepalives_count=3)
     def execute(self,sql,params=()):
         sql=re.sub(r"\bREAL\b","DOUBLE PRECISION",sql)
         sql=sql.replace("?", "%s").replace("ORDER BY ts,rowid","ORDER BY ts,trade_id")
@@ -22,6 +22,8 @@ class Postgres:
             self.conn.execute("BEGIN")
         return self
     def __exit__(self,t,v,b):
+        if t and self.conn.broken:
+            return False
         self.conn.execute("ROLLBACK" if t else "COMMIT")
     def commit(self):
         self.conn.commit()
