@@ -172,7 +172,7 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
-                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk","/mypause","/myresume","/mysettings") or raw=="🔗 Connect account":
+                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk","/mypause","/myresume","/mysettings","/mytrades") or raw=="🔗 Connect account":
                         from live_accounts import LiveAccounts
                         store=LiveAccounts(os.environ["DATABASE_URL"])
                         try:
@@ -208,13 +208,25 @@ def poll():
                             elif raw in ("/mypause","/myresume") and store.member(owner):
                                 store.pause(owner,raw=="/mypause")
                                 reply="Dry-run configuration "+("paused." if raw=="/mypause" else "resumed.")+" Real orders disabled."
+                            elif raw=="/mytrades" and store.member(owner):
+                                import json
+                                try:
+                                    rows=store.db.execute("SELECT snapshot FROM live_shadow_signals WHERE telegram_id=? ORDER BY observed_ts DESC LIMIT 5",(owner,)).fetchall()
+                                except Exception:
+                                    rows=[]
+                                lines=[]
+                                for row in rows:
+                                    s=json.loads(row["snapshot"])
+                                    p=s.get("preview",{})
+                                    lines.append(f"{s['symbol']} | {s['side']} | {s['status']}\nEntry: {s['entry']} | SL: {s['stop']} | TP: {s['target']}\nHypothetical quantity: {p.get('quantity','Unavailable')} | Planned loss: {p.get('estimated_loss','Unavailable')}")
+                                reply="Your shadow signals (not real trades)\n\n"+("\n\n".join(lines) or "No recorded signals yet.")
                             elif raw=="/mysettings" and store.member(owner):
                                 p=store.preferences(owner)
                                 reply="No strategy configured." if not p["settings"] else "Strategy: "+p["strategy_id"][:12]+"\n"+"\n".join(f"{k}: {v}" for k,v in p["settings"].items())+"\nPaused: "+str(p["paused"])
                             elif raw=="/mylive":
                                 status=store.status(owner)
                                 reply="Credentials saved: "+str(status["credentials_saved"])+"\nExchange verified: No\nOrders disabled."
-                            else: reply="Private account menu: /connect /balance /select /risk /mysettings /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
+                            else: reply="Private account menu: /connect /balance /select /risk /mysettings /mytrades /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
                         except Exception: reply="Account request unavailable or expired."
                         finally: store.close()
                         tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True}})
