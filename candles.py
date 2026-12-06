@@ -32,7 +32,7 @@ class Candles:
         return count
 
     def series(self,symbol,frame,start,end):
-        return self.db.execute("SELECT * FROM historical_candles WHERE symbol=? AND frame=? AND ts>=? AND ts+frame<=? ORDER BY ts",(symbol,frame,start,end))
+        return self.db.execute("SELECT * FROM historical_candles WHERE symbol=? AND frame=? AND ts>=? AND ts<=? ORDER BY ts",(symbol,frame,start,end-frame))
 
     def coverage(self):
         return [dict(r) for r in self.db.execute("SELECT symbol,frame,min(ts) AS first_ts,max(ts) AS last_ts,count(*) AS bars FROM historical_candles GROUP BY symbol,frame ORDER BY symbol,frame")]
