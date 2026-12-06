@@ -58,7 +58,7 @@ from fastapi.responses import JSONResponse
 
 @app.middleware("http")
 async def protect_research(request: Request, call_next):
-    if request.url.path.startswith(("/paper/", "/system/", "/research/")):
+    if request.url.path.startswith(("/paper/", "/system/", "/research/", "/live/admin/")):
         token = os.environ.get("DASHBOARD_TOKEN")
         supplied = request.headers.get("Authorization", "")
         if not token or not secrets.compare_digest(supplied.encode(), ("Bearer "+token).encode()):
@@ -537,3 +537,21 @@ async def live_research(websocket:WebSocket):
             await asyncio.sleep(5)
     except (WebSocketDisconnect,asyncio.TimeoutError):
         return
+
+# Public connection page contains no credentials or administrator token.
+@app.get("/live/connect")
+def live_connect_page():
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse("""<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect Bitunix</title><h1>Connect Bitunix account</h1><p>Read-only onboarding. Orders disabled. Never enable withdrawals.</p><form id="f"><label>API key <input id="k" required autocomplete="off"></label><br><label>API secret <input id="s" type="password" required autocomplete="off"></label><br><button>Save securely</button></form><p id="status"></p><script>const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);document.getElementById('f').onsubmit=async e=>{e.preventDefault();const k=document.getElementById('k'),s=document.getElementById('s'),status=document.getElementById('status');try{const r=await fetch('/live/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,key:k.value,secret:s.value})});status.textContent=r.ok?'Saved. Exchange verification pending. Return to Telegram.':'Connection failed. Request a fresh link.'}catch(e){status.textContent='Connection unavailable.'}finally{k.value='';s.value=''}};</script>""",headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'"})
+
+@app.post("/live/connect")
+def live_connect_save(payload:dict):
+    from live_accounts import LiveAccounts
+    if set(payload)!={"token","key","secret"} or any(not isinstance(v,str) or len(v)>512 for v in payload.values()): raise HTTPException(400,"Invalid connection")
+    store=LiveAccounts(os.environ.get("DATABASE_URL") or "paper.sqlite")
+    try:
+        store.save(payload["token"],payload["key"],payload["secret"])
+        return {"saved":True,"exchange_verified":False}
+    except Exception:
+        raise HTTPException(400,"Connection unavailable or expired")
+    finally: store.close()
