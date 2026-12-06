@@ -176,8 +176,28 @@ async def warm_venue(venue,universe,path):
     from candles import Candles
     queue=asyncio.Queue()
     # Interleave frames so a restart cannot starve the shorter timeframes.
+    # Prioritize symbols with incomplete recent history after a restart.
+    from candles import Candles
+    def pending():
+        store=Candles(path)
+        try:
+            tasks=[]
+            now=time.time()
+            for symbol in universe:
+                for frame in (60,300,900,3600,14400,86400):
+                    end=int(now//frame)*frame
+                    rows=list(store.series(venue+":"+symbol.replace("_",""),frame,end-26*frame,end))
+                    if len({int(row["ts"]) for row in rows})<26:
+                        tasks.append((symbol,frame))
+            return tasks
+        finally:
+            store.close()
+    missing=await asyncio.to_thread(pending)
+    priority=set(missing)
+    for task in missing: queue.put_nowait(task)
     for symbol in universe:
-        for frame in (60,300,900,3600,14400,86400): queue.put_nowait((symbol,frame))
+        for frame in (60,300,900,3600,14400,86400):
+            if (symbol,frame) not in priority: queue.put_nowait((symbol,frame))
     limiter=asyncio.Lock()
     loop=asyncio.get_running_loop()
     with ThreadPoolExecutor(max_workers=1) as writer:
