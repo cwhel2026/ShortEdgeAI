@@ -69,7 +69,8 @@ def merge_candle_history(features,symbol,frame,rows,end):
             features.values[symbol].pop(feature,None)
     for bar in reversed(contiguous):
         history.append(bar)
-        features.calculate(symbol,frame,history)
+        features.calculate(symbol,frame,history,persist=False)
+    features.persist_frame(symbol,frame)
     return True
 
 def refresh_symbol_candles(features,candle_store,symbol,trade_ts,retry_at,now_mono,frames=CANDLE_FRAMES):
@@ -99,7 +100,9 @@ def restore_symbol_from_redis(features,bus,state_key,symbol,trade_ts):
         for bar in bars:
             if (bar[0]+1)*frame<=trade_ts:
                 h.append(bar)
-                features.calculate(symbol,frame,h)
+                features.calculate(symbol,frame,h,persist=False)
+        if h:
+            features.persist_frame(symbol,frame)
     return True
 
 def warmup_symbol_frames(features,candle_store,symbol,trade_ts,frames=CANDLE_FRAMES):
