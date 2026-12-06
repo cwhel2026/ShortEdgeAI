@@ -54,10 +54,12 @@ class UniversalLedger:
             day_start=math.floor(ts/86400)*86400
             daily=self.db.execute("SELECT count(*) FROM research_positions WHERE account_id=? AND entry_ts>=? AND entry_ts<?",(account,day_start,day_start+86400)).fetchone()[0]
             if daily>=config.get("daily_max",6):
+                __import__("logging").getLogger(__name__).info("ENTRY REJECTED | strategy=%s reason=daily_limit",account[:12])
                 return False
             exposure=self.db.execute("SELECT coalesce(sum(entry*qty),0),count(*) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()
             used,count=exposure[0],exposure[1]
             if count>=config.get("max_positions",max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3")))):
+                __import__("logging").getLogger(__name__).info("ENTRY REJECTED | strategy=%s reason=position_limit",account[:12])
                 return False
             raw=symbol.split(":",1)[-1].replace("_","")
             aliases=(raw,"BITUNIX:"+raw,"BINANCE:"+raw,"MEXC:"+raw)
