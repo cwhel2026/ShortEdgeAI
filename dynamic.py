@@ -88,6 +88,8 @@ class DynamicWorker:
         self.clocks={}
         self.dirty_clocks={}
         self.frame_index=defaultdict(set)
+        from factory import FRAMES
+        self.needed_feature_frames=set(FRAMES)
         self.last_bars={}
         self.refresh_at=0
         self.regime_counts=defaultdict(int)
@@ -138,6 +140,14 @@ class DynamicWorker:
             frames.update(r["frame"] for stages in spec.get("sequence",{}).values() for rules in stages for r in rules)
             catalog[row["id"]]=(spec,tuple(sorted(frames)))
             for frame in frames: index[frame].add(row["id"])
+        needed=set()
+        for _,frames in catalog.values():
+            needed.update(frames)
+        from factory import FRAMES
+        needed.update((60,300,900,3600,14400,86400))
+        needed &= FRAMES
+        if needed:
+            self.needed_feature_frames=needed
         if catalog!=self.catalog:
             self.compiled={account:compile_entries(spec) for account,(spec,_) in catalog.items()}
             self.last_bars.clear()
@@ -177,7 +187,7 @@ class DynamicWorker:
             for side in ready:
                 self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
         return ready[0] if len(ready)==1 else None
-    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None):
+    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False):
         def market_allowed(spec):
             mode=spec.get("execution",{}).get("market","all")
             if mode=="all": return True
@@ -194,7 +204,8 @@ class DynamicWorker:
         self.marks[symbol]=ts
         self.dirty_prices[symbol]=(ts,price)
         if not self.buffered or time.monotonic()-self.flush_at>=2: self.flush_prices()
-        self.refresh_catalog()
+        if not catalog_refreshed:
+            self.refresh_catalog()
         # A trade tick is the most precise observation.  When the feed provides
         # a completed/in-progress OHLC range, use it as well so a stop or target
         # touched between two emitted ticks cannot be silently missed.
@@ -284,7 +295,8 @@ class DynamicWorker:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
             self.pending_cache.pop(symbol,None)
         if not allow_entries: return
-        self.refresh_catalog()
+        if not catalog_refreshed:
+            self.refresh_catalog()
         bars={frame:features.get(("_bar_end",frame)) for frame in self.frame_index}
         previous=self.last_bars.get(symbol,{})
         changed=[frame for frame,value in bars.items() if value is not None and value!=previous.get(frame)]

@@ -32,8 +32,8 @@ class Features:
                     if feature[1]==frame: self.values[symbol].pop(feature,None)
             h.append([bucket,row["open"],row["close"],row["volume"],None,row["high"],row["low"]])
             self.calculate(symbol,frame,h)
-    def observe(self,symbol,trade):
-        for frame in FRAMES:
+    def observe(self,symbol,trade,frames=None):
+        for frame in (FRAMES if frames is None else frames):
             key=(symbol,frame)
             bucket=int(trade.ts//frame)
             bar=self.current.get(key)

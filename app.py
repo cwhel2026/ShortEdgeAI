@@ -78,6 +78,26 @@ async def protect_research(request: Request, call_next):
             return JSONResponse(status_code=401, content={"detail":"Unauthorized"})
     return await call_next(request)
 
+@app.get("/system/execution-metrics")
+def execution_metrics_status():
+    from execution_metrics import read_metrics
+    account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
+    try:
+        snapshot = read_metrics(account.db)
+        if not snapshot:
+            return {"status": "missing", "execution_enabled": False}
+        age = time.time() - snapshot["collected_at"]
+        return {
+            "status": "fresh" if 0 <= age <= 120 else "stale",
+            "age_seconds": age,
+            "execution_enabled": False,
+            **{k: v for k, v in snapshot.items() if k != "collected_at"},
+            "collected_at": snapshot["collected_at"],
+        }
+    finally:
+        account.db.close()
+
+
 @app.get("/system/worker")
 def worker_status():
     account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
