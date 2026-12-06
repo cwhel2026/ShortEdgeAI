@@ -88,6 +88,7 @@ def generate(path,day=None,config=None):
                                 spec["target_pct"]=spec["stop_pct"]*rr
                                 if "atr_stop_multiple" in spec.get("management",{}):
                                     spec["management"]["atr_target_multiple"]=spec["management"]["atr_stop_multiple"]*rr
+                        c["spec"].pop("hold_seconds",None)
                         validate(c["spec"])
                         if any(r["feature"] not in prompt["available_features"] for rules in list(c["spec"]["entries"].values())+[stage for stages in c["spec"].get("sequence",{}).values() for stage in stages] for r in rules):
                             raise ValueError("Unavailable feature")
