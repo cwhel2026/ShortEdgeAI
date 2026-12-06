@@ -28,8 +28,9 @@ def validate_execution(config):
 def validate(spec):
     if not isinstance(spec,dict): raise ValueError("Strategy must be an object")
     validate_execution(spec.get("execution",{}))
-    if set(spec)-{"management","hold_seconds","execution"} not in ({"direction","entries","stop_pct","target_pct"},{"direction","entries","stop_pct","target_pct","sequence","sequence_timeout"}):
+    if set(spec)-{"management","hold_seconds","execution","reverse_of"} not in ({"direction","entries","stop_pct","target_pct"},{"direction","entries","stop_pct","target_pct","sequence","sequence_timeout"}):
         raise ValueError("Unexpected strategy fields")
+    if "reverse_of" in spec and (not isinstance(spec["reverse_of"],str) or len(spec["reverse_of"])!=64 or any(x not in "0123456789abcdef" for x in spec["reverse_of"])): raise ValueError("Invalid reverse parent")
     direction=spec["direction"]
     if direction not in ("long","short","both"):
         raise ValueError("Invalid direction")
@@ -123,3 +124,14 @@ class Factory:
     def research_memory(self):
         return {"strategies":[dict(r) for r in self.db.execute("SELECT * FROM strategy_registry ORDER BY created_ts,id")],
                 "evidence":[dict(r) for r in self.db.execute("SELECT * FROM strategy_evidence ORDER BY end_ts,id")]}
+
+
+def reverse_spec(spec,parent_id):
+    validate(spec)
+    result=json.loads(json.dumps(spec))
+    opposite={"long":"short","short":"long","both":"both"}
+    result["direction"]=opposite[result["direction"]]
+    for key in ("entries","sequence"):
+        if key in result: result[key]={opposite[side]:rules for side,rules in result[key].items()}
+    result["reverse_of"]=parent_id
+    return validate(result)
