@@ -397,6 +397,7 @@ def trade_alerts():
                     account=strategy["account"]
                     if account:
                         alert.update(account_balance=account["balance"],account_return_pct=100*(account["balance"]/account["initial_balance"]-1),leaderboard_rank=rank,leaderboard_total=len(ranked),strategy_name=strategy["name"])
+                    alert["reverse_of"]=strategy.get("reverse_of")
                     config=strategy.get("execution") or {}
                     day=int(time.time()//86400)*86400
                     counts=ledger.db.execute("SELECT count(CASE WHEN entry_ts>=? AND entry_ts<? THEN 1 END) AS daily, count(CASE WHEN exit_ts IS NULL THEN 1 END) AS opened FROM research_positions WHERE account_id=?",(day,day+86400,alert["account_id"])).fetchone()
