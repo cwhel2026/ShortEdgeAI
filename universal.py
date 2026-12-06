@@ -67,6 +67,7 @@ class UniversalLedger:
                 if self.db.execute("SELECT 1 FROM research_paused WHERE id=?",(account,)).fetchone(): return False
                 snap=account_risk_snapshot(self.db, account, ts, leverage=config.get("leverage",10))
                 if snap is None:
+                    self._log_rejection(account,"missing_account_snapshot")
                     return False
                 if snap["daily_trades"]>=config.get("daily_max",6):
                     self._log_rejection(account,"daily_limit")
@@ -92,25 +93,30 @@ class UniversalLedger:
                     return False
                 last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?)",(account,*aliases)).fetchone()[0]
                 if last is not None and ts-last<cooldown:
+                    self._log_rejection(account,"cooldown")
                     return False
                 # Legacy accounts are preserved but cannot take new entries.
                 if a["initial_balance"]!=1000 or a["balance"]<=0:
+                    self._log_rejection(account,"ineligible_balance")
                     return False
                 sign=1 if side=="long" else -1
                 stop_fill=stop*(1-sign*.0005)
                 risk_per_unit=abs(price-stop_fill)+.0006*(price+stop_fill)
                 if abs(price-stop_fill)/price>=.9/leverage:
+                    self._log_rejection(account,"liquidation_distance")
                     return False
                 qty=config.get("risk_pct",.05)*a["balance"]/risk_per_unit
                 fee=qty*price*.0006
                 margin_needed=(used+price*qty)/leverage
                 if margin_needed>a["max_exposure"] or margin_needed+fee>a["balance"]:
+                    self._log_rejection(account,"margin_limit")
                     return False
                 cur=self.db.execute("""INSERT INTO research_positions
                   (id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires)
                   VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
                   (id,account,symbol,side,ts,price,qty,fee,stop,target,expires))
                 if cur.rowcount!=1:
+                    self._log_rejection(account,"duplicate_fill")
                     return False
                 self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/leverage,leverage))
                 self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))

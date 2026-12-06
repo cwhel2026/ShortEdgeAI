@@ -271,7 +271,7 @@ def main():
                     has_exposure=symbol in open_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
                     run_dynamic=has_exposure or (bool(dynamic.catalog) and entries_ok)
-                    if run_dynamic and symbol not in warmed:
+                    if run_dynamic and entries_ok and symbol not in warmed:
                         if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
                             warm_recovered+=1
                         else:
@@ -282,7 +282,7 @@ def main():
                         dirty_symbols.add(symbol)
                         # Reconstructed completed bars are authoritative; a persisted
                         # feature snapshot may be newer than the first queued tick.
-                    if run_dynamic:
+                    if run_dynamic and entries_ok:
                         candle_started=time.monotonic()
                         warm_recovered+=refresh_symbol_candles(features,candle_store,symbol,last_trade.ts,retry_at,now_mono)
                         timings["candle"]+=time.monotonic()-candle_started
@@ -296,6 +296,10 @@ def main():
                             worker.heartbeat()
                         if not run_dynamic:
                             skipped_symbols+=1
+                            count+=1
+                            continue
+                        if has_exposure and not entries_ok:
+                            dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True)
                             count+=1
                             continue
                         feature_values=features.observe(symbol,trade,feature_frames)

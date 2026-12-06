@@ -94,3 +94,23 @@ def test_restart_preserves_realized(tmp_path):
     ledger = UniversalLedger(path)
     assert ledger.db.execute("SELECT realized FROM research_positions WHERE id='t'").fetchone()[0] is not None
     ledger.db.close()
+
+def test_target_gap_does_not_inflate_paper_profit(tmp_path):
+    import pytest
+    from dynamic import DynamicWorker
+
+    path = str(tmp_path / "target-gap.db")
+    ledger = UniversalLedger(path)
+    for side, stop, target, observed, expected in (
+        ("long", 95, 110, 120, 110 * .9995),
+        ("short", 105, 90, 80, 90 * 1.0005),
+    ):
+        ledger.account(side)
+        assert ledger.open(side, side, "BINANCE:" + side, side, 100, 100, 1, .06, stop, target, 200)
+        worker = DynamicWorker(path)
+        worker.observe("BINANCE:" + side, 150, observed, {}, allow_entries=False, catalog_refreshed=True)
+        row = worker.db.execute("SELECT exit_price,reason FROM research_positions WHERE id=?", (side,)).fetchone()
+        assert row["reason"] == "target"
+        assert row["exit_price"] == pytest.approx(expected)
+        worker.db.close()
+    ledger.db.close()

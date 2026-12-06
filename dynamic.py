@@ -236,15 +236,17 @@ class DynamicWorker:
                 # Preserve adverse gaps while avoiding an optimistic fill when
                 # a range touched a level and the last tick moved back.
                 if long:
-                    trigger=min(trigger,price) if reason in ("stop","simulated_liquidation") else max(trigger,price) if reason=="target" else price
+                    trigger=min(trigger,price) if reason in ("stop","simulated_liquidation") else min(trigger,price) if reason=="target" else price
                     fill=trigger*.9995
                 else:
-                    trigger=max(trigger,price) if reason in ("stop","simulated_liquidation") else min(trigger,price) if reason=="target" else price
+                    trigger=max(trigger,price) if reason in ("stop","simulated_liquidation") else max(trigger,price) if reason=="target" else price
                     fill=trigger*1.0005
                 if p["id"] in self.dirty_excursions:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
                     self.dirty_excursions.pop(p["id"])
-                self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
+                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
+                if closed:
+                    log.info("PAPER EXIT | id=%s strategy=%s symbol=%s reason=%s observed=%.10g fill=%.10g",p["id"][:12],p["account_id"][:12],symbol,reason,price,fill)
                 self.open_cache.pop(symbol,None)
             else:
                 spec=self.catalog.get(p["account_id"],({},()))[0]
@@ -287,12 +289,22 @@ class DynamicWorker:
         if not catalog_refreshed:
             self.refresh_catalog()
         self.monitor_positions(symbol,ts,price,bar_high,bar_low)
-        for p in self.pending(symbol):
-            if ts<=p["ts"]: continue
-            row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
-            spec=json.loads(row[0]) if row else None
+        pending_due=[p for p in self.pending(symbol) if ts>p["ts"]]
+        # Fetch current definitions in bounded batches, not once per signal.
+        # Do not rely on the five-second catalogue cache for fill eligibility.
+        definitions={}
+        accounts=sorted({p["account_id"] for p in pending_due}) if allow_entries else []
+        for offset in range(0,len(accounts),200):
+            chunk=accounts[offset:offset+200]
+            placeholders=",".join("?" for _ in chunk)
+            for row in self.db.execute("SELECT id,definition FROM dynamic_active WHERE id IN ("+placeholders+")",tuple(chunk)).fetchall():
+                definitions[row[0]]=json.loads(row[1])
+        for p in pending_due:
+            spec=definitions.get(p["account_id"])
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
+            outcome="stale_tick" if not allow_entries else "strategy_unavailable" if not spec else "market_filter" if not market_allowed(spec) else "signal_expired"
             if allow_entries and spec and market_allowed(spec) and ts-p["ts"]<=max_delay:
+                outcome="invalid_risk"
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
@@ -306,12 +318,14 @@ class DynamicWorker:
                         target_pct=atr/100*management["atr_target_multiple"]
                     else:
                         stop_pct=target_pct=0
+                        outcome="atr_unavailable"
                 execution_symbol=symbol
                 if spec.get("execution",{}).get("pricing")=="bitunix":
                     raw=symbol.split(":",1)[-1].replace("_","")
                     ref=reference_lookup(raw) if reference_lookup else None
                     if not ref or not 0<=ts-ref["ts"]<=2 or ref["price"]<=0:
                         stop_pct=target_pct=0
+                        outcome="reference_unavailable"
                     else:
                         fill=ref["price"]*(1+sign*.0005)
                         execution_symbol="BITUNIX:"+raw
@@ -319,8 +333,10 @@ class DynamicWorker:
                     from research_leases import open_claim_key, try_claim
                     if self.lease_holder and not try_claim(self.db,open_claim_key(p["id"]),self.lease_holder,self.fence_token):
                         continue
-                    self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
+                    opened=self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
+                    outcome="filled" if opened else "ledger_rejected"
                     self.open_cache.pop(execution_symbol,None)
+            log.info("PAPER ENTRY | id=%s strategy=%s symbol=%s outcome=%s signal_age=%.3fs",p["id"][:12],p["account_id"][:12],symbol,outcome,ts-p["ts"])
             self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
@@ -346,13 +362,15 @@ class DynamicWorker:
             self.regime_counts.clear()
             self.report_at=time.monotonic()
         occupied={p["account_id"] for p in self.positions(symbol)}
+        # One bounded read per candidate batch instead of one per strategy.
+        capacity_states=self.capacity.states_of(candidates)
         for account in sorted(candidates):
             counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
             counts["evaluated"]+=1
             if account in occupied:
                 counts["occupied"]+=1
                 continue
-            state,_=self.capacity.state_of(account)
+            state,_=capacity_states.get(account,(None,None))
             if state=="awaiting_capacity":
                 counts["awaiting_capacity"]+=1
                 continue
