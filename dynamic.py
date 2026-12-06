@@ -198,7 +198,7 @@ class DynamicWorker:
         for p in self.positions(symbol):
             if ts<=p["entry_ts"]: continue
             long=p["side"]=="long"
-            reason="stop" if (price<=p["stop"] if long else price>=p["stop"]) else "target" if (price>=p["target"] if long else price<=p["target"]) else "timeout" if ts>=p["expires"] else None
+            reason="stop" if (price<=p["stop"] if long else price>=p["stop"]) else "target" if (price>=p["target"] if long else price<=p["target"]) else None
             from universal import simulated_liquidation_price
             if p["risk_leverage"] is not None:
                 boundary=simulated_liquidation_price(p["entry"],p["side"],p["risk_leverage"])
