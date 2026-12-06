@@ -40,7 +40,9 @@ def scan(store,now=None,contracts=None,quote_provider=None):
                         available=max(0,float(settings["capital"])-used["margin"]-used["daily_loss"])
                         snapshot["status"]="quote_unavailable"
                         quote=quote_provider(symbol) if quote_provider else None
-                        if quote is None: raise ValueError("Quote unavailable")
+                        if quote is None:
+                            count+=db.execute("INSERT INTO live_shadow_signals VALUES(?,?,?,?) ON CONFLICT DO NOTHING",(row["telegram_id"],row["id"],now,json.dumps(snapshot))).rowcount
+                            continue
                         checked=time.time() if quote_provider is fetch_quote else now
                         sized=execution_preview(settings,contract,row["entry"],row["stop"],row["target"],row["side"],available,quote,checked)
                         snapshot["signal_latency_seconds"]=checked-row["entry_ts"]
@@ -119,7 +121,8 @@ def fetch_quote(symbol):
         if str(payload.get("code"))!="0": return None
         data=payload["data"]
         if time.time()-started>2: return None
-        return {"bid":data["bids"][0][0],"ask":data["asks"][0][0],"ts":started,"bids":data["bids"],"asks":data["asks"]}
+        quote={"bid":data["bids"][0][0],"ask":data["asks"][0][0],"ts":started,"bids":data["bids"],"asks":data["asks"]}
+        return quote
     except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):
         return None
 
