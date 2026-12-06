@@ -1,6 +1,7 @@
 """Storage compatibility for the existing single-writer research engine."""
 import sqlite3
 import re
+import time
 
 class Postgres:
     def __init__(self,url):
@@ -51,5 +52,14 @@ def connect(path):
         return Postgres(str(path))
     db=sqlite3.connect(path,timeout=30)
     db.row_factory=sqlite3.Row
-    db.execute("PRAGMA journal_mode=WAL")
+    deadline=time.monotonic()+30
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode=WAL").fetchone()
+            break
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() or time.monotonic()>=deadline:
+                db.close()
+                raise
+            time.sleep(.05)
     return db
