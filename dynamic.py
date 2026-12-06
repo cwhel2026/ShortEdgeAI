@@ -362,13 +362,15 @@ class DynamicWorker:
             self.regime_counts.clear()
             self.report_at=time.monotonic()
         occupied={p["account_id"] for p in self.positions(symbol)}
+        # One bounded read per candidate batch instead of one per strategy.
+        capacity_states=self.capacity.states_of(candidates)
         for account in sorted(candidates):
             counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
             counts["evaluated"]+=1
             if account in occupied:
                 counts["occupied"]+=1
                 continue
-            state,_=self.capacity.state_of(account)
+            state,_=capacity_states.get(account,(None,None))
             if state=="awaiting_capacity":
                 counts["awaiting_capacity"]+=1
                 continue
