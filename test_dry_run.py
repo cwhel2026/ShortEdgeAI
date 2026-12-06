@@ -38,3 +38,11 @@ def test_independent_exit():
     assert exit_preview(s,{"bid":96,"ask":97,"ts":100},100)["shadow_exit_reason"]=="stop"
     assert exit_preview(dict(s,side="short",stop=103,target=94),{"bid":93,"ask":94,"ts":100},100)["shadow_exit_reason"]=="target"
     with pytest.raises(ValueError): exit_preview(s,{"bid":96,"ask":97,"ts":90},100)
+
+
+def test_depth_fill():
+    from dry_run import depth_fill
+    assert depth_fill([[100,1],[101,2]],2,"long")==Decimal("100.5")
+    assert depth_fill([[100,1],[99,2]],2,"short")==Decimal("99.5")
+    with pytest.raises(ValueError): depth_fill([[100,1]],2,"long")
+    with pytest.raises(ValueError): depth_fill([[100,1],[99,2]],2,"long")
