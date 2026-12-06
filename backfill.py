@@ -64,12 +64,17 @@ def main():
         with httpx.Client(timeout=20) as client:
             while True:
                 try:
-                    symbols=sorted({x["symbol"] for x in request(client,"tickers") if x["symbol"].endswith("USDT")})
+                    symbols=sorted({x["symbol"] for x in request(client,"trading_pairs") if x["symbol"].endswith("USDT") and x.get("symbolStatus")=="OPEN"})
+                    if not symbols: raise ValueError("No confirmed open Bitunix markets")
+                    unsupported=set()
                     logging.info("Candle warmup scan starting | markets=%d | target_days=%d",len(symbols),days)
-                    for frame in FRAMES:
+                    for frame in (3600,14400,86400,60,300,900,1800):
                         for symbol in symbols:
+                            if symbol in unsupported: continue
                             try: sync(store,client,symbol,frame,days,time.time(),pages=pages)
-                            except UnsupportedMarket as exc: logging.warning("Unsupported candle market | %s %s | %s",symbol,frame,exc)
+                            except UnsupportedMarket as exc:
+                                unsupported.add(symbol)
+                                logging.warning("Unsupported candle market | %s %s | %s",symbol,frame,exc)
                             except Exception: logging.exception("Backfill failed for %s %s",symbol,frame)
                 except Exception: logging.exception("Universe discovery failed")
                 time.sleep(300)
