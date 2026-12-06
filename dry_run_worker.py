@@ -1,8 +1,9 @@
 """Observe paper signals for opted-in accounts. Public market data only; never submits orders."""
-import os,time,logging,json
+import os,time,logging,json,threading,asyncio
+from collections import deque
 from live_accounts import LiveAccounts
 
-def scan(store,now=None,contracts=None,quote_provider=None):
+def scan(store,now=None,contracts=None,quote_provider=None,evidence=None):
     now=time.time() if now is None else now
     db=store.db
     db.execute("""CREATE TABLE IF NOT EXISTS live_shadow_signals(
@@ -20,7 +21,10 @@ def scan(store,now=None,contracts=None,quote_provider=None):
             AND NOT EXISTS(SELECT 1 FROM live_paused s WHERE s.telegram_id=p.telegram_id)
             AND NOT EXISTS(SELECT 1 FROM live_shadow_signals s WHERE s.telegram_id=p.telegram_id AND s.position_id=r.id)
             ORDER BY r.entry_ts,r.id LIMIT 500""",(now-60,now)).fetchall()
-        refresh_exits(db,quote_provider,now)
+        if evidence is not None:
+            active=[json.loads(r['snapshot']) for r in db.execute('SELECT snapshot FROM live_shadow_signals').fetchall()]
+            evidence.watch([s['symbol'].split(':')[-1] for s in active if s.get('independent_exit') and s.get('shadow_exit_ts') is None]+[r['symbol'].split(':')[-1] for r in rows])
+        refresh_exits(db,quote_provider,now,evidence)
         count=0
         for row in rows:
             snapshot={k:row[k] for k in ("symbol","side","entry","stop","target","entry_ts")}
@@ -80,7 +84,7 @@ def risk_usage(db,owner,now):
             used["daily_loss"]+=max(0,-pnl)
     return used
 
-def refresh_exits(db,quote_provider,now):
+def refresh_exits(db,quote_provider,now,evidence=None):
     if quote_provider is None: return
     from dry_run import exit_preview,trigger_evidence
     rows=db.execute("SELECT telegram_id,position_id,snapshot FROM live_shadow_signals").fetchall()
@@ -98,6 +102,7 @@ def refresh_exits(db,quote_provider,now):
         if result:
             s.update(result)
             s['trigger_evidence']=trigger_evidence(s,quote,checked)
+            if evidence is not None: s['observed_trade_wicks']=evidence.evidence(symbol,s,checked)
             db.execute("UPDATE live_shadow_signals SET snapshot=? WHERE telegram_id=? AND position_id=?",(json.dumps(s),row["telegram_id"],row["position_id"]))
 
 def diagnostics(store,now=None):
@@ -153,8 +158,60 @@ def fetch_contracts():
     if not contracts: raise ValueError("No open contracts")
     return contracts
 
+class TradeEvidence:
+    """Bounded public trade observations, never a substitute for executable quotes."""
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.symbols=set()
+        self.events={}
+    def watch(self,symbols):
+        with self.lock:
+            self.symbols=set(symbols)
+            self.events={k:v for k,v in self.events.items() if k in self.symbols}
+    def record(self,symbol,trade):
+        with self.lock:
+            if symbol in self.symbols:
+                self.events.setdefault(symbol,deque(maxlen=20000)).append((trade.ts,trade.price))
+    def evidence(self,symbol,snapshot,now):
+        with self.lock:
+            events=list(self.events.get(symbol,()))
+        start=max(snapshot["entry_ts"],float(snapshot["preview"]["quote_ts"]))
+        prices=[p for ts,p in events if start<=ts<=now]
+        if not prices: return None
+        low,high=min(prices),max(prices)
+        return {"low":low,"high":high,"samples":len(prices),"coverage":"bounded_observed_trades_only",
+                "stop_seen":low<=snapshot["stop"] if snapshot["side"]=="long" else high>=snapshot["stop"],
+                "target_seen":high>=snapshot["target"] if snapshot["side"]=="long" else low<=snapshot["target"]}
+    async def run(self):
+        from stream import URL,parse_trades
+        from websockets.asyncio.client import connect
+        while True:
+            with self.lock: symbols=sorted(self.symbols)
+            if not symbols:
+                await asyncio.sleep(1); continue
+            try:
+                async with connect(URL,ping_interval=20,max_queue=128) as ws:
+                    for i in range(0,len(symbols),50):
+                        await ws.send(json.dumps({"op":"subscribe","args":[{"symbol":s,"ch":"trade"} for s in symbols[i:i+50]]}))
+                    ping=time.monotonic()
+                    while True:
+                        with self.lock: changed=set(symbols)!=self.symbols
+                        if changed: break
+                        if time.monotonic()-ping>=20:
+                            await ws.send(json.dumps({"op":"ping","ping":int(time.time())}))
+                            ping=time.monotonic()
+                        try: raw=await asyncio.wait_for(ws.recv(),timeout=1)
+                        except TimeoutError: continue
+                        for symbol,trade in parse_trades(json.loads(raw)):
+                            self.record(symbol,trade)
+            except Exception:
+                logging.warning("Shadow trade evidence disconnected; coverage incomplete")
+                await asyncio.sleep(2)
+
 def main():
     logging.basicConfig(level=logging.INFO)
+    evidence=TradeEvidence()
+    threading.Thread(target=lambda: asyncio.run(evidence.run()),daemon=True).start()
     contracts={}
     refresh_at=0
     report_at=0
@@ -170,7 +227,7 @@ def main():
         store=None
         try:
             store=LiveAccounts(os.environ["DATABASE_URL"])
-            count=scan(store,contracts=contracts,quote_provider=fetch_quote)
+            count=scan(store,contracts=contracts,quote_provider=fetch_quote,evidence=evidence)
             if count: logging.info("Shadow signals recorded: %d",count)
             if time.monotonic()>=report_at:
                 logging.info("SHADOW HEALTH | %s",json.dumps(diagnostics(store),sort_keys=True))
