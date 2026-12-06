@@ -11,6 +11,8 @@ MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━�
 BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"],["🔄 Reverse strategy"],["🔗 Connect account"]]
 LABELS={"🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
+LIVE_LABELS={"🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select strategy":"/select","⚙️ My settings":"/mysettings","📋 My trades":"/mytrades","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive"}
+LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select strategy","⚙️ My settings"],["📋 My trades","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
 HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
 
@@ -157,10 +159,28 @@ def poll():
                 if previous!=status and status.lower() not in ("running","queued","pending","started") and (previous is not None or initialized):
                     notify("🧠 Strategy factory | "+key+"\nStatus: "+status+"\nOpen AI laboratory for details.")
                 seen[key]=status
+        def check_connections():
+            from live_accounts import LiveAccounts
+            store=LiveAccounts(os.environ["DATABASE_URL"])
+            try:
+                store.db.execute("CREATE TABLE IF NOT EXISTS live_connection_notices(telegram_id TEXT PRIMARY KEY, updated_ts REAL NOT NULL)")
+                rows=store.db.execute("SELECT c.telegram_id,c.updated_ts FROM live_credentials c LEFT JOIN live_connection_notices n ON n.telegram_id=c.telegram_id WHERE n.updated_ts IS NULL OR n.updated_ts<c.updated_ts ORDER BY c.updated_ts LIMIT 10").fetchall()
+                for row in rows:
+                    owner=row["telegram_id"]
+                    try:
+                        result=store.balance(owner)
+                        reply="✅ BITUNIX CONNECTION VERIFIED\nAvailable USDT: "+result["available_usdt"]+"\n\nChoose a strategy to configure shadow testing. Real orders disabled."
+                    except Exception:
+                        reply="🔐 API credentials saved securely. Bitunix verification unsuccessful or unavailable. Check API permissions and IP restrictions, then tap Check balance. Real orders disabled."
+                    tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":LIVE_KEYBOARD})
+                    store.db.execute("INSERT INTO live_connection_notices VALUES(?,?) ON CONFLICT(telegram_id) DO UPDATE SET updated_ts=excluded.updated_ts",(owner,row["updated_ts"]))
+            finally: store.close()
         while True:
             try:
                 if time.monotonic()>=next_check:
                     next_check=time.monotonic()+60
+                    try: check_connections()
+                    except Exception as exc: logging.warning("Connection notice check failed | type=%s",type(exc).__name__)
                     try: check_notifications()
                     except httpx.HTTPStatusError as exc:
                         logging.warning("Notification check failed | status=%s path=%s",exc.response.status_code,exc.request.url.path)
@@ -172,6 +192,7 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
+                    raw=LIVE_LABELS.get(raw,raw)
                     if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk","/mypause","/myresume","/mysettings","/mytrades") or raw=="🔗 Connect account":
                         from live_accounts import LiveAccounts
                         store=LiveAccounts(os.environ["DATABASE_URL"])
@@ -229,7 +250,7 @@ def poll():
                             else: reply="Private account menu: /connect /balance /select /risk /mysettings /mytrades /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
                         except Exception: reply="Account request unavailable or expired."
                         finally: store.close()
-                        tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True}})
+                        tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True},"reply_markup":LIVE_KEYBOARD})
                         continue
                     cmd=command(m.get("text",""))
                     reply=MENU
