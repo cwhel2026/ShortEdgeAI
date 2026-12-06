@@ -99,12 +99,18 @@ def main():
             payload=response.json()
             alerts=payload["alerts"]
             logging.info("Trade notification check | candidates=%d",len(alerts))
+            def account_summary(p):
+                if p.get("account_balance") is None: return "Account statistics unavailable"
+                return (f"🏆 Leaderboard: #{p['leaderboard_rank']} of {p['leaderboard_total']} (default ranking)\n"
+                        f"💳 Balance: ${p['account_balance']:,.2f}\n"
+                        f"📈 Account return: {p['account_return_pct']:+.2f}%\n"
+                        f"Strategy: {p['strategy_name']}\nID: {p['account_id'][:12]}")
             for p in alerts:
                 age=max(0,int(time.time()-p["entry_ts"]))
                 venue,_,market=p["symbol"].partition(":")
                 if not market: market,venue=venue,"BITUNIX"
                 direction=p["side"].upper()
-                notify(f"{'🟢' if direction=='LONG' else '🔴'} PAPER TRADE | {direction}\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue}\n{'Delayed alert' if age>120 else 'New entry'} · {age//60}m {age%60}s ago\n\n📍 Entry     {p['entry']:.8g}\n🛑 Stop      {p['stop']:.8g}\n🎯 Target    {p['target']:.8g}\n\n🧠 STRATEGY\n{p['hypothesis'][:180]}\nClosed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Pending evidence'}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
+                notify(f"{'🟢' if direction=='LONG' else '🔴'} PAPER TRADE | {direction}\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue}\n{'Delayed alert' if age>120 else 'New entry'} · {age//60}m {age%60}s ago\n\n📍 Entry     {p['entry']:.8g}\n🛑 Stop      {p['stop']:.8g}\n🎯 Target    {p['target']:.8g}\n\n🧠 STRATEGY\n{p['hypothesis'][:180]}\nClosed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Pending evidence'}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+"/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade notification delivered | id=%s",p["id"])
@@ -112,7 +118,7 @@ def main():
                 age=max(0,int(time.time()-p["exit_ts"]))
                 venue,_,market=p["symbol"].partition(":")
                 if not market: market,venue=venue,"BITUNIX"
-                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 {p['hypothesis'][:180]}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
+                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 {p['hypothesis'][:180]}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+":closed/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade closure notification delivered | id=%s",p["id"])
