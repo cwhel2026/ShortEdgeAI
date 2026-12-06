@@ -44,6 +44,15 @@ def sync(store,client,symbol,frame,days,now,pages=10):
     end=int(now//frame)*frame
     target=end-days*86400
     inserted=store.ingest(symbol,frame,page(client,symbol,frame,end),now)
+    # Retry recent gaps using the same venue; never fabricate OHLCV.
+    recent=list(store.series(symbol,frame,end-64*frame,end))
+    present={int(row["ts"]) for row in recent}
+    missing=[ts for ts in range(end-64*frame,end,frame) if ts not in present]
+    if missing and recent:
+        retry_end=min(end,missing[-1]+frame)
+        recovered=store.ingest(symbol,frame,page(client,symbol,frame,retry_end),now)
+        inserted+=recovered
+        logging.info("CANDLE GAP RETRY | symbol=%s frame=%s missing=%d inserted=%d",symbol,frame,len(missing),recovered)
     bounds=store.db.execute("SELECT min(ts),max(ts) FROM historical_candles WHERE symbol=? AND frame=?",(symbol,frame)).fetchone()
     cursor=bounds[0]
     if cursor is None: return
