@@ -28,3 +28,10 @@ def test_candle_series_falls_back_to_raw_legacy_storage():
     raw=[{"ts":i} for i in range(26)]
     store=FakeStore({"BTCUSDT":raw})
     assert candle_series(store,"BINANCE:BTCUSDT",60,0,100)==raw
+
+
+def test_candle_series_prefers_freshest_source():
+    stale=[{"ts":i} for i in range(26)]
+    fresh=[{"ts":i+100} for i in range(26)]
+    store=FakeStore({"BINANCE:BTCUSDT":stale,"BTCUSDT":fresh})
+    assert candle_series(store,"BINANCE:BTCUSDT",60,0,200)==fresh
