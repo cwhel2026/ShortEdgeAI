@@ -78,6 +78,34 @@ async def protect_research(request: Request, call_next):
             return JSONResponse(status_code=401, content={"detail":"Unauthorized"})
     return await call_next(request)
 
+@app.get("/system/research-capacity")
+def research_capacity_status():
+    from research_capacity import read_capacity_snapshot
+    from execution_metrics import read_metrics
+    account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
+    try:
+        snapshot = read_capacity_snapshot(account.db)
+        metrics = read_metrics(account.db) or {}
+        queue = {
+            k: metrics.get(k)
+            for k in (
+                "queue_depth",
+                "oldest_event_age_s",
+                "throughput_eps",
+                "active_scanners",
+                "stage_seconds",
+            )
+        }
+        return {
+            "execution_enabled": False,
+            "research_capacity": snapshot,
+            "execution_queue": queue,
+            "metrics_collected_at": metrics.get("collected_at"),
+        }
+    finally:
+        account.db.close()
+
+
 @app.get("/system/execution-metrics")
 def execution_metrics_status():
     from execution_metrics import read_metrics

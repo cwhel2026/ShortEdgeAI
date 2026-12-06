@@ -8,6 +8,9 @@ from collections import defaultdict
 log=logging.getLogger(__name__)
 from universal import UniversalLedger
 from factory import validate
+from research_routing import StrategyRoutingIndex
+from research_features import FeatureDependencyGraph
+from research_capacity import ResearchCapacityManager
 
 OPS={">":operator.gt,">=":operator.ge,"<":operator.lt,"<=":operator.le}
 
@@ -88,6 +91,8 @@ class DynamicWorker:
         self.clocks={}
         self.dirty_clocks={}
         self.frame_index=defaultdict(set)
+        self.routing_index=StrategyRoutingIndex()
+        self.capacity=ResearchCapacityManager(self.db)
         from factory import FRAMES
         self.needed_feature_frames=set(FRAMES)
         self.last_bars={}
@@ -154,6 +159,8 @@ class DynamicWorker:
             log.info("Strategy catalog refreshed | active=%d",len(catalog))
         self.catalog=catalog
         self.frame_index=index
+        self.routing_index=StrategyRoutingIndex.from_catalog(catalog)
+        self.capacity.sync_catalog(catalog.keys())
         self.refresh_at=now+5
     def activate(self,id,spec):
         validate(spec)
@@ -301,7 +308,7 @@ class DynamicWorker:
         previous=self.last_bars.get(symbol,{})
         changed=[frame for frame,value in bars.items() if value is not None and value!=previous.get(frame)]
         self.last_bars[symbol]=bars
-        candidates=set().union(*(self.frame_index[frame] for frame in changed))
+        candidates=self.routing_index.route(symbol,changed,market_ranks or {})
         if not candidates: return
         regimes=market_regimes(features,ts)
         self.opportunities[symbol]=(ts,opportunity_score(features,ts),sorted(regimes))
@@ -316,10 +323,17 @@ class DynamicWorker:
             self.report_at=time.monotonic()
         occupied={p["account_id"] for p in self.positions(symbol)}
         for account in sorted(candidates):
-            counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0})
+            counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
             counts["evaluated"]+=1
             if account in occupied:
                 counts["occupied"]+=1
+                continue
+            state,_=self.capacity.state_of(account)
+            if state=="awaiting_capacity":
+                counts["awaiting_capacity"]+=1
+                continue
+            if not self.capacity.evaluable(account):
+                counts["awaiting_capacity"]+=1
                 continue
             spec,frames=self.catalog[account]
             if not market_allowed(spec): continue
@@ -328,13 +342,17 @@ class DynamicWorker:
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)):
                 counts["stale"]+=1
                 continue
-            rules=[r for group in spec["entries"].values() for r in group]+[r for stages in spec.get("sequence",{}).values() for group in stages for r in group]
-            missing={f'{r["feature"]}@{r["frame"]}s' for r in rules if (r["feature"],r["frame"]) not in features}
+            required=self.routing_index.features.get(account,set())
+            missing=FeatureDependencyGraph.missing_labels(required,features)
             if missing:
                 counts["missing"]+=1
                 details=counts.setdefault("missing_features",{})
                 for name in missing: details[name]=details.get(name,0)+1
+                label=sorted(missing)[0]
+                self.capacity.mark_awaiting_indicators(account,label)
                 continue
+            if state=="awaiting_indicators":
+                self.capacity.set_state(account,"active_forward_test","indicators_ready")
             event=max(times)
             key=(account,symbol)
             if not self.buffered or key not in self.clocks:

@@ -42,13 +42,20 @@ def admit_forward(path):
         worker.db.execute("CREATE TABLE IF NOT EXISTS forward_admissions(id TEXT PRIMARY KEY, admitted_ts REAL NOT NULL)")
         worker.db.commit()
         rows=f.db.execute("SELECT * FROM strategy_registry s WHERE NOT EXISTS (SELECT 1 FROM forward_admissions a WHERE a.id=s.id) AND NOT EXISTS (SELECT 1 FROM research_retired r WHERE r.id=s.id) ORDER BY created_ts,id").fetchall()
+        from research_capacity import ResearchCapacityManager
+        capacity=ResearchCapacityManager(worker.db)
         for row in rows:
             spec=json.loads(row["definition"])
             try:
                 validate(spec)
                 rules=[r for group in spec["entries"].values() for r in group]+[r for stages in spec.get("sequence",{}).values() for group in stages for r in group]
                 if any(r["feature"] in {"funding_rate","book_imbalance"} for r in rules): continue
+                if capacity.active_count()>=capacity.limit:
+                    capacity.set_state(row["id"],"awaiting_capacity",f"limit={capacity.limit}")
+                    logging.info("Forward admission queued for capacity | strategy=%s",row["id"][:12])
+                    continue
                 worker.activate(row["id"],spec)
+                capacity.set_state(row["id"],"active_forward_test","admitted_forward")
                 with worker.db:
                     worker.db.execute("INSERT INTO forward_admissions VALUES(?,?) ON CONFLICT(id) DO NOTHING",(row["id"],time.time()))
                 admitted.append(row["id"])
