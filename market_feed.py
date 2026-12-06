@@ -182,6 +182,16 @@ async def warm_venue(venue,universe,path):
     loop=asyncio.get_running_loop()
     with ThreadPoolExecutor(max_workers=1) as writer:
         store=await loop.run_in_executor(writer,Candles,path)
+        def ingest_with_reconnect(symbol,frame,rows,end):
+            nonlocal store
+            try:
+                return store.ingest(symbol,frame,rows,end)
+            except Exception:
+                if not getattr(getattr(store.db,"conn",None),"broken",False):
+                    raise
+                store.close()
+                store=Candles(path)
+                return store.ingest(symbol,frame,rows,end)
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 async def load():
@@ -194,7 +204,7 @@ async def warm_venue(venue,universe,path):
                                 end=int(time.time()//frame)*frame
                                 rows=await candles(client,venue,symbol,frame,end)
                             started=time.monotonic()
-                            inserted=await loop.run_in_executor(writer,store.ingest,venue+":"+symbol.replace("_",""),frame,rows,end)
+                            inserted=await loop.run_in_executor(writer,ingest_with_reconnect,venue+":"+symbol.replace("_",""),frame,rows,end)
                             if inserted: logging.info("CANDLE WARMUP | venue=%s symbol=%s frame=%s inserted=%s",venue,symbol,frame,inserted)
                             elapsed=time.monotonic()-started
                             if elapsed>2: logging.warning("SLOW CANDLE WRITE | symbol=%s frame=%s seconds=%.2f",symbol,frame,elapsed)
