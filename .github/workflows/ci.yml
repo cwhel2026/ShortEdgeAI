@@ -5,6 +5,22 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: research_test
+          POSTGRES_PASSWORD: research_test
+          POSTGRES_DB: research_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U research_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      RESEARCH_TEST_POSTGRES_URL: postgresql://research_test:research_test@localhost:5432/research_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
