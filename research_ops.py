@@ -9,6 +9,26 @@ def _safe_count(db, sql):
         return 0
 
 
+def account_coverage(db):
+    """Mutually exclusive account states; do not equate registration with scanning."""
+    rows = db.execute("""
+        SELECT CASE
+          WHEN r.id IS NOT NULL THEN 'retired'
+          WHEN p.id IS NOT NULL THEN 'paused'
+          WHEN d.id IS NULL THEN 'not_in_dynamic_catalog'
+          WHEN c.state IS NULL THEN 'capacity_unclassified'
+          ELSE c.state END AS coverage_state, count(*) AS n
+        FROM research_accounts a
+        LEFT JOIN research_retired r ON r.id=a.id
+        LEFT JOIN research_paused p ON p.id=a.id
+        LEFT JOIN dynamic_active d ON d.id=a.id
+        LEFT JOIN research_capacity_state c ON c.strategy_id=a.id
+        GROUP BY 1
+    """).fetchall()
+    states = {row[0]: int(row[1]) for row in rows}
+    return {"total_accounts": sum(states.values()), "states": states}
+
+
 def ops_snapshot(db, execution_metrics=None):
     execution_metrics = execution_metrics or {}
     retired = _safe_count(db, "SELECT count(*) FROM research_retired")
@@ -18,6 +38,7 @@ def ops_snapshot(db, execution_metrics=None):
         db, "SELECT count(*) FROM research_positions WHERE exit_ts IS NULL"
     )
     return {
+        "account_coverage": account_coverage(db),
         "retired_count": int(retired),
         "dynamic_active": int(dynamic_active),
         "registered_strategies": int(registered),
