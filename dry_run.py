@@ -41,3 +41,16 @@ def execution_preview(settings,contract,entry,stop,target,side,available,quote,n
                 quote_ts=str(ts),entry_deviation_pct=str(deviation*100),stop=str(stop),target=str(target),
                 reward_risk=str(abs(target-fill)/abs(fill-stop)),fill_model="top_of_book_not_guaranteed",
                 exit_model="not_simulated")
+
+
+def exit_preview(snapshot,quote,now):
+    """Sampled executable-side trigger model, not exchange mark-price or wick replay."""
+    bid,ask,ts,now,stop,target=map(number,(quote["bid"],quote["ask"],quote["ts"],now,snapshot["stop"],snapshot["target"]))
+    if not (0<bid<=ask and 0<=now-ts<=3): raise ValueError("Invalid exit quote")
+    side=snapshot["side"]
+    if side not in ("long","short"): raise ValueError("Invalid side")
+    price=bid if side=="long" else ask
+    reason=("stop" if price<=stop else "target" if price>=target else None) if side=="long" else ("stop" if price>=stop else "target" if price<=target else None)
+    if reason is None: return None
+    return {"shadow_exit_ts":float(now),"shadow_exit_price":str(price),"shadow_exit_reason":reason,
+            "shadow_exit_bid":str(bid),"shadow_exit_ask":str(ask),"shadow_exit_model":"sampled_executable_side"}
