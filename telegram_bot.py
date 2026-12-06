@@ -227,6 +227,17 @@ def poll():
                 if previous!=status and status.lower() not in ("running","queued","pending","started") and (previous is not None or initialized):
                     notify("🧠 Strategy factory | "+key+"\nStatus: "+status+"\nOpen AI laboratory for details.")
                 seen[key]=status
+        def check_live_execution_notices():
+            from live_accounts import LiveAccounts
+            from live_execution_worker import ensure_schema, mark_notice_delivered, pending_notices
+            store=LiveAccounts(os.environ["DATABASE_URL"])
+            try:
+                ensure_schema(store.db)
+                for row in pending_notices(store.db, limit=25):
+                    tg("sendMessage",{"chat_id":row["telegram_id"],"text":row["body"][:3900],"link_preview_options":{"is_disabled":True}})
+                    mark_notice_delivered(store.db, row["id"])
+                store.db.commit()
+            finally: store.close()
         def check_connections():
             from live_accounts import LiveAccounts
             store=LiveAccounts(os.environ["DATABASE_URL"])
@@ -263,6 +274,8 @@ def poll():
                     next_check=time.monotonic()+60
                     try: check_connections()
                     except Exception as exc: logging.warning("Connection notice check failed | type=%s",type(exc).__name__)
+                    try: check_live_execution_notices()
+                    except Exception as exc: logging.warning("Live execution notice check failed | type=%s",type(exc).__name__)
                     try: check_notifications()
                     except httpx.HTTPStatusError as exc:
                         logging.warning("Notification check failed | status=%s path=%s",exc.response.status_code,exc.request.url.path)
@@ -344,7 +357,8 @@ def poll():
                                 except Exception: reply="Exchange status unavailable."
                             elif raw in ("/livefills","🧾 Live fills (exchange)") and store.member(owner):
                                 if store.status(owner)["execution_enabled"]:
-                                    reply="🧾 LIVE FILLS (exchange-confirmed)\nNo fills recorded yet — deploy the live execution worker (P0-2) to place orders from your bound strategy."
+                                    try: reply=store.live_fills_text(owner)
+                                    except Exception: reply="🧾 LIVE FILLS (exchange-confirmed)\nNo exchange-confirmed fills recorded yet."
                                 else:
                                     reply="Live fills appear only after readiness, explicit activation, and the execution worker. Shadow signals are under 👻 Shadow signals."
                             elif raw in ("/activatelive","✅ Enable live trading") and store.member(owner):

@@ -674,7 +674,13 @@ def live_admin_worker_candidates():
     path = os.environ.get("DATABASE_URL") or "paper.sqlite"
     db = connect(path)
     try:
-        return {"candidates": list_worker_candidates(db), "execution_enabled": False}
+        enabled = os.environ.get("LIVE_EXECUTION_WORKER_ENABLED", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        return {"candidates": list_worker_candidates(db), "execution_enabled": enabled}
     finally:
         db.close()
 

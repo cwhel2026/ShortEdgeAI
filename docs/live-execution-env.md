@@ -1,6 +1,6 @@
 # Live execution environment variables
 
-Live order placement is **not** wired in this repository revision. These variables gate readiness, activation, and future workers only.
+Live order placement runs only when `LIVE_EXECUTION_WORKER_ENABLED=true` on a dedicated worker process (`python -m live_execution_worker`). Connect and configure never enable trading or the worker.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -16,8 +16,10 @@ Live order placement is **not** wired in this repository revision. These variabl
 
 ## Worker handoff (P0-2)
 
-| Variable | Purpose |
-| --- | --- |
-| `LIVE_EXECUTION_WORKER_ENABLED` | _(planned)_ Start the live order worker process; not implemented in this PR. |
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LIVE_EXECUTION_WORKER_ENABLED` | off | Start `python -m live_execution_worker` (Postgres advisory lock `824612064`). |
+| `LIVE_EXECUTION_WORKER_INTERVAL` | `5` | Seconds between worker cycles. |
+| `DASHBOARD_BASE_URL` | — | Optional; with `DASHBOARD_TOKEN`, poll `GET /live/admin/execution/worker-candidates` instead of DB-only candidate listing. |
 
-The worker should poll `GET /live/admin/execution/worker-candidates` (Bearer `DASHBOARD_TOKEN`) for accounts where `worker_should_execute` is true, then load `strategy_id` and `risk_settings` from each profile. Shadow signals remain in `live_shadow_signals`; exchange-confirmed fills will use `order_intents` + exchange APIs once P0-2 lands.
+The worker loads accounts where `worker_should_execute` is true, consumes new `research_positions` for each user’s bound `strategy_id`, reserves `order_intents`, places via `BitunixPrivateWrite`, reconciles with `live_reconciliation`, and verifies protection with `live_protection` / pending TP-SL REST checks. Telegram delivery uses `live_execution_notices` (🧾 exchange-confirmed; never labeled as shadow). Shadow signals remain in `live_shadow_signals`.

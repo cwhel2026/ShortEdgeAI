@@ -148,6 +148,13 @@ class LiveAccounts:
         report=self.readiness_latest(owner)
         return format_readiness_telegram(report,execution_profile(self.db,owner))
 
+    def live_fills_text(self, owner):
+        from live_execution_worker import format_live_fills_telegram
+
+        if not self._execution_enabled(owner):
+            raise ValueError("Live trading not enabled")
+        return format_live_fills_telegram(self.db, owner)
+
     def exchange_status_text(self,owner):
         from live_exchange_poller import load_snapshot
         snap=load_snapshot(self.db,owner)
