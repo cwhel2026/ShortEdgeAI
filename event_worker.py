@@ -11,6 +11,10 @@ from features import Features
 
 STREAM="shortedge:trades"
 GROUP="execution"
+
+def entry_is_fresh(ts, now, max_age=5.0):
+    """Backlogged ticks may update history and exits, never open new positions."""
+    return 0 <= now-ts <= max_age
 def main():
     logging.basicConfig(level=logging.INFO)
     log=logging.getLogger(__name__)
@@ -43,6 +47,7 @@ def main():
     refresh_at=0
     log.info("Legacy scanner enabled=%s; existing positions and pending signals remain monitored",legacy_enabled)
     count=0
+    stale_entries=0
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.)
     last=time.monotonic()
     log.info("Redis execution worker started; single replica required")
@@ -73,6 +78,8 @@ def main():
                     value=bus.get("shortedge:bitunix_reference:"+raw)
                     return json.loads(value) if value else None
                 for event_id,symbol,trade_id,trade in batch:
+                    fresh=entry_is_fresh(trade.ts,time.time())
+                    if not fresh: stale_entries+=1
                     if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
                         worker.observe(symbol,trade)
                     else:
@@ -119,7 +126,7 @@ def main():
                                 history.append(bar)
                                 features.calculate(symbol,frame,history)
                             warm_recovered+=1
-                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {},allow_entries=(symbol.split(":",1)[0] if ":" in symbol else "BITUNIX")==active_venue and (active_venue=="BITUNIX" or symbol in eligible),market_ranks=market_ranks,reference_lookup=reference_lookup)
+                    dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade) if dynamic.catalog else {},allow_entries=fresh and (symbol.split(":",1)[0] if ":" in symbol else "BITUNIX")==active_venue and (active_venue=="BITUNIX" or symbol in eligible),market_ranks=market_ranks,reference_lookup=reference_lookup)
                     if dynamic.catalog: dirty_symbols.add(symbol)
                     count+=1
                 timings["execute"]+=time.monotonic()-started
@@ -147,6 +154,8 @@ def main():
                     counts["series"]+=1
                     if len(bars)>=26 and bars[-1][0]==int(now//frame)-1: counts["ready"]+=1
                 log.info("INDICATOR READINESS | %s",readiness)
+                log.info("ENTRY FRESHNESS | suppressed_ticks=%d",stale_entries)
+                stale_entries=0
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
                 warm_recovered=0
                 if dirty_symbols:
