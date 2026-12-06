@@ -1,6 +1,7 @@
 """Bitunix futures private write transport. No production wiring or activation."""
 import secrets
 import time
+from decimal import Decimal
 
 import httpx
 
@@ -182,11 +183,11 @@ class BitunixPrivateWrite:
         for row in pending:
             if str(row.get("positionId")) != str(position_id):
                 continue
-            if tp_price is not None and str(row.get("tpPrice")) == str(tp_price):
-                if tp_qty is None or str(row.get("tpQty")) == str(tp_qty):
+            if tp_price is not None and _decimal_eq(row.get("tpPrice"), tp_price):
+                if tp_qty is None or _decimal_eq(row.get("tpQty"), tp_qty):
                     matched["tp"] = row.get("id") or row.get("orderId")
-            if sl_price is not None and str(row.get("slPrice")) == str(sl_price):
-                if sl_qty is None or str(row.get("slQty")) == str(sl_qty):
+            if sl_price is not None and _decimal_eq(row.get("slPrice"), sl_price):
+                if sl_qty is None or _decimal_eq(row.get("slQty"), sl_qty):
                     matched["sl"] = row.get("id") or row.get("orderId")
         want = {k for k, v in (("tp", tp_price), ("sl", sl_price)) if v is not None}
         verified = want.issubset(matched.keys()) and len(want) > 0
@@ -202,6 +203,13 @@ def headers_for_test(key, secret, *, params=None, body=None, nonce, timestamp):
 
 def sign_for_test(key, secret, *, params=None, body=None, nonce, timestamp):
     return sign(key, secret, query_params=params, body=body, nonce=nonce, timestamp=timestamp)
+
+
+def _decimal_eq(left, right):
+    try:
+        return Decimal(str(left)) == Decimal(str(right))
+    except (ArithmeticError, ValueError, TypeError):
+        return False
 
 
 def _validate_place_order(order):

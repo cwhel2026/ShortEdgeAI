@@ -49,7 +49,13 @@ def read_health(db, worker_id, now=None):
         (int(worker_id),),
     ).fetchone()
     if not row:
-        return {"passed": False, "checked_at": now, "detail": "no heartbeat"}
+        return {
+            "passed": False,
+            "healthy": False,
+            "execution_ready": False,
+            "checked_at": now,
+            "detail": "no heartbeat",
+        }
     age = now - float(row["last_processed"])
     fresh = 0 <= age <= 90
     try:
@@ -57,26 +63,23 @@ def read_health(db, worker_id, now=None):
     except (KeyError, IndexError, TypeError):
         mode = "ok"
     ok_mode = mode in ("ok", "disabled")
+    healthy = fresh and ok_mode
+    execution_ready = healthy and mode == "ok"
     return {
-        "passed": fresh and ok_mode,
+        "passed": healthy,
+        "healthy": healthy,
+        "execution_ready": execution_ready,
         "checked_at": now,
         "detail": {
             "age_seconds": age,
             "events": row["events"],
             "mode": mode,
             "worker_id": int(worker_id),
+            "healthy_disabled": healthy and mode == "disabled",
         },
     }
 
 
-def best_execution_worker_health(db, now=None):
-    """Prefer live execution worker (id=2); fall back to paper collector (id=1)."""
-    live = read_health(db, LIVE_EXECUTION_WORKER_ID, now=now)
-    if live["passed"]:
-        return live
-    paper = read_health(db, PAPER_COLLECTOR_ID, now=now)
-    if paper["passed"]:
-        return paper
-    if isinstance(live.get("detail"), dict):
-        return live
-    return paper
+def live_execution_worker_health(db, now=None):
+    """Live execution worker heartbeat only (id=2). Paper collector must not mask failures."""
+    return read_health(db, LIVE_EXECUTION_WORKER_ID, now=now)

@@ -30,10 +30,10 @@ def ensure_schema(db):
 
 
 def _worker_health(db, now):
-    from live_worker_health import best_execution_worker_health, ensure_schema
+    from live_worker_health import ensure_schema, live_execution_worker_health
 
     ensure_schema(db)
-    return best_execution_worker_health(db, now=now)
+    return live_execution_worker_health(db, now=now)
 
 
 def _journal_health(db, now):
@@ -45,7 +45,7 @@ def _journal_health(db, now):
     if not exists:
         return {"passed": False, "checked_at": now, "detail": "order_intents table missing"}
     open_rows = db.execute(
-        "SELECT count(*) AS n FROM order_intents WHERE state IN ('reserved','unknown','submitted')"
+        "SELECT count(*) AS n FROM order_intents WHERE state IN ('reserved','unknown','submitted','partial','open')"
     ).fetchone()
     blocking = int(open_rows["n"]) if open_rows else 0
     return {
@@ -154,13 +154,16 @@ def collect_and_persist(db, owner, now=None):
     evidence = collect_evidence(db, owner, now)
     report = readiness(evidence, now)
     profile = execution_profile(db, owner)
+    worker = evidence["execution_integration_test"]["detail"].get("worker_health") or {}
     report = {
         **report,
         "collected_at": now,
         "execution_enabled": False,
         "live_trading_enabled": live_trading_enabled(db, owner),
         "global_enabled": platform_global_enabled(db),
-        "worker_health": evidence["execution_integration_test"]["detail"].get("worker_health"),
+        "worker_health": worker,
+        "worker_healthy": bool(worker.get("healthy")),
+        "worker_execution_ready": bool(worker.get("execution_ready")),
         "execution_profile": profile,
         "worker_should_execute": profile["worker_should_execute"],
     }

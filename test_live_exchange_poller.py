@@ -19,12 +19,16 @@ from live_execution_guard import preflight
 def _transport(responses):
     paths={
         "/api/v1/futures/account":responses.get("account",{"code":0,"data":{"available":"250","marginCoin":"USDT"}}),
-        "/api/v1/futures/position/get_pending_positions":responses.get("positions",{"code":0,"data":[{"holdVol":"1","symbol":"BTCUSDT"}]}),
+        "/api/v1/futures/position/get_pending_positions":responses.get("positions",{"code":0,"data":[]}),
         "/api/v1/futures/trade/get_pending_orders":responses.get("orders",{"code":0,"data":[]}),
+        "/api/v1/futures/tpsl/get_pending_orders":responses.get("tpsl",{"code":0,"data":[]}),
     }
     def handler(request):
         assert request.method=="GET"
-        payload=paths[request.url.path]
+        payload=paths.get(request.url.path)
+        if payload is None and request.url.path.endswith("/tpsl/get_pending_orders"):
+            payload=paths["/api/v1/futures/tpsl/get_pending_orders"]
+        assert payload is not None, request.url.path
         return httpx.Response(200,json=payload)
     return httpx.MockTransport(handler)
 
@@ -44,7 +48,7 @@ def store(tmp_path,monkeypatch):
 
 
 def test_fetch_state_and_normalize(store):
-    transport=_transport({})
+    transport=_transport({"positions":{"code":0,"data":[{"holdVol":"1","symbol":"BTCUSDT"}]}})
     reads=fetch_state("api-key-01","api-secret-01",transport=transport)
     state,raw=normalize_reads(reads,pending_unknown=False)
     assert state["available"]=="250"
@@ -102,7 +106,14 @@ def test_poll_all_skips_without_credentials(tmp_path,monkeypatch):
 
 
 def test_poll_flags_orphan_exchange_order(store):
-    transport = _transport({"orders": {"code": 0, "data": [{"clientId": "orphan", "orderId": "55"}]}})
+    transport = _transport(
+        {
+            "orders": {
+                "code": 0,
+                "data": [{"clientId": "orphan", "orderId": "55", "qty": "1"}],
+            }
+        }
+    )
     state = poll_user(store, "user1", transport=transport, now=100.0)
     assert state["pending_unknown"] is True
     assert state["reconciled"] is False

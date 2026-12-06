@@ -12,6 +12,7 @@ from live_execution_guard import client_order_id, preflight
 from live_execution_profile import list_worker_candidates
 from live_order_lifecycle import OrderJournal
 from live_protection import verify_protection
+from live_reconciliation import parse_position_quantity
 from live_reconciliation import reconcile
 
 log = logging.getLogger(__name__)
@@ -216,8 +217,8 @@ def position_from_snapshot(raw, symbol, side):
     for row in positions:
         if str(row.get("symbol")) != want:
             continue
-        qty = row.get("holdVol") or row.get("qty") or row.get("quantity") or 0
-        if float(qty) == 0:
+        qty, qstatus = parse_position_quantity(row)
+        if qstatus == "unknown" or qty is None or qty == 0:
             continue
         pos_side = str(row.get("side") or row.get("positionSide") or "").lower()
         if pos_side in ("buy", "long") and side != "long":
@@ -266,8 +267,9 @@ def protective_orders_from_tpsl(symbol, position_id, *, stop, target, qty, side,
 
 
 class LiveExecution:
-    def __init__(self, journal, client, *, contracts=None, quote_provider=None, notify=None):
+    def __init__(self, journal, client, *, store_db=None, contracts=None, quote_provider=None, notify=None):
         self.journal = journal
+        self.store_db = store_db or journal.db
         self.client = client
         self.contracts = contracts or {}
         self.quote_provider = quote_provider
@@ -354,6 +356,101 @@ class LiveExecution:
             return {"client_id": cid, "block_entries": True, "recovery": "unknown_status"}
         return self._finish_entry(owner, intent, row, state, obs, now, cid, recovering=True)
 
+    def _transition_journal(self, cid, new_state, exchange_id):
+        for expected in ("unknown", "submitted", "partial", "open"):
+            try:
+                self.journal.transition(cid, expected, new_state, exchange_id)
+                return
+            except ValueError:
+                continue
+        raise ValueError("Unable to persist order state")
+
+    def _build_position(self, owner, intent, signal_row, observation, filled_qty):
+        snap = load_snapshot(self.store_db, owner)
+        raw = (snap or {}).get("raw") or {}
+        position = position_from_snapshot(raw, signal_row["symbol"], signal_row["side"])
+        if position:
+            position["stop"] = signal_row["stop"]
+            position["target"] = signal_row["target"]
+            position["quantity"] = filled_qty
+            return position
+        return {
+            "position_id": intent["symbol"],
+            "symbol": intent["symbol"],
+            "quantity": filled_qty,
+            "entry": observation.get("average_fill_price") or intent["entry_reference"],
+            "stop": signal_row["stop"],
+            "target": signal_row["target"],
+            "side": signal_row["side"],
+            "trigger_source": TRIGGER_SOURCE,
+        }
+
+    def _ensure_exchange_protection(self, owner, intent, signal_row, observation, filled_qty, now):
+        """Require REST pending TP/SL evidence; journal alone never counts as protected."""
+        position = self._build_position(owner, intent, signal_row, observation, filled_qty)
+        place = self.client.place_position_tpsl(
+            {
+                "symbol": intent["symbol"],
+                "positionId": position["position_id"],
+                "slPrice": str(signal_row["stop"]),
+                "tpPrice": str(signal_row["target"]),
+            }
+        )
+        verify = self.client.verify_pending_tpsl(
+            symbol=intent["symbol"],
+            position_id=position["position_id"],
+            tp_price=str(signal_row["target"]),
+            sl_price=str(signal_row["stop"]),
+            tp_qty=filled_qty,
+            sl_qty=filled_qty,
+        )
+        notes = list(verify.get("notes") or [])
+        if place["outcome"] != "confirmed":
+            notes.append(f"place_tpsl_{place['outcome']}")
+        if verify["outcome"] != "confirmed":
+            return {
+                "protected": False,
+                "block_entries": True,
+                "requires_operator_attention": True,
+                "rest_outcome": verify["outcome"],
+                "notes": notes,
+            }
+        if not verify.get("verified"):
+            return {
+                "protected": False,
+                "block_entries": True,
+                "requires_operator_attention": True,
+                "rest_outcome": "pending_legs",
+                "notes": notes,
+            }
+        orders = protective_orders_from_tpsl(
+            intent["symbol"],
+            position["position_id"],
+            stop=signal_row["stop"],
+            target=signal_row["target"],
+            qty=filled_qty,
+            side=signal_row["side"],
+            observed_ts=float(verify["observed_ts"]),
+            matched=verify.get("matched") or {},
+        )
+        if not orders:
+            return {"protected": False, "block_entries": True, "requires_operator_attention": True, "notes": notes}
+        try:
+            protection = verify_protection(position, orders, now)
+        except ValueError as exc:
+            return {
+                "protected": False,
+                "block_entries": True,
+                "requires_operator_attention": True,
+                "rest_outcome": "verify_levels_rejected",
+                "notes": notes + [str(exc)],
+            }
+        protection["notes"] = notes
+        protection["rest_outcome"] = verify["outcome"]
+        if not protection.get("protected"):
+            protection["block_entries"] = True
+        return protection
+
     def _finish_entry(self, owner, intent, signal_row, state, observation, now, cid, *, recovering=False):
         if observation is None:
             return {"client_id": cid, "block_entries": True}
@@ -362,76 +459,51 @@ class LiveExecution:
         status = result["state"]
         if status == "unknown":
             return {"client_id": cid, "block_entries": True}
-        if status in ("open", "partial"):
-            try:
-                self.journal.transition(cid, "unknown", status, result["exchange_id"])
-            except ValueError:
-                self.journal.transition(cid, "submitted", status, result["exchange_id"])
+        protection = None
+        if result["requires_protection"]:
+            protection = self._ensure_exchange_protection(
+                owner,
+                intent,
+                signal_row,
+                observation,
+                result["filled_quantity"],
+                now,
+            )
+        protected = protection.get("protected") if protection else not result["requires_protection"]
+        if status in ("open", "partial") or (result["requires_protection"] and not protected):
+            journal_state = status if status in ("open", "partial") else "partial"
+            self._transition_journal(cid, journal_state, result["exchange_id"])
+            prot = (
+                "Protection verified (REST pending TP/SL)"
+                if protected
+                else "Protection pending — exchange TP/SL not confirmed"
+            )
+            kind = "order_open" if status in ("open", "partial") else "fill"
             self.notify(
                 owner,
-                "order_open",
+                kind,
                 f"🧾 LIVE ORDER (exchange-confirmed)\n{intent['symbol']} {intent['side']} — {status}\n"
-                f"Filled: {result.get('filled_quantity','0')} | ID: {result['exchange_id']}",
+                f"Filled: {result.get('filled_quantity','0')} | ID: {result['exchange_id']}\n{prot}",
             )
-            return {"client_id": cid, "block_entries": True, "reconciliation": result}
-        if result["requires_protection"] and status == "filled":
-            snap = load_snapshot(self.journal.db, owner)
-            raw = (snap or {}).get("raw") or {}
-            position = position_from_snapshot(raw, signal_row["symbol"], signal_row["side"])
-            if position:
-                position["stop"] = signal_row["stop"]
-                position["target"] = signal_row["target"]
-            else:
-                position = {
-                    "position_id": intent["symbol"],
-                    "symbol": intent["symbol"],
-                    "quantity": result["filled_quantity"],
-                    "entry": observation.get("average_fill_price") or intent["entry_reference"],
-                    "stop": signal_row["stop"],
-                    "target": signal_row["target"],
-                    "side": signal_row["side"],
-                    "trigger_source": TRIGGER_SOURCE,
-                }
-            tpsl = self.client.place_position_tpsl(
-                {
-                    "symbol": intent["symbol"],
-                    "positionId": position["position_id"],
-                    "slPrice": str(signal_row["stop"]),
-                    "tpPrice": str(signal_row["target"]),
-                }
-            )
-            verify = self.client.verify_pending_tpsl(
-                symbol=intent["symbol"],
-                position_id=position["position_id"],
-                tp_price=str(signal_row["target"]),
-                sl_price=str(signal_row["stop"]),
-            )
-            orders = protective_orders_from_tpsl(
-                intent["symbol"],
-                position["position_id"],
-                stop=signal_row["stop"],
-                target=signal_row["target"],
-                qty=result["filled_quantity"],
-                side=signal_row["side"],
-                observed_ts=now,
-                matched=verify.get("matched") or {},
-            )
-            protection = verify_protection(position, orders, now) if orders else {"protected": False, "block_entries": True}
-            try:
-                self.journal.transition(cid, "unknown", "filled", result["exchange_id"])
-            except ValueError:
-                self.journal.transition(cid, "submitted", "filled", result["exchange_id"])
-            prot_line = "Protection verified" if protection.get("protected") else "Protection pending review"
+            return {
+                "client_id": cid,
+                "block_entries": True,
+                "reconciliation": result,
+                "protection": protection,
+                "recovering": recovering,
+            }
+        if status == "filled":
+            self._transition_journal(cid, "filled", result["exchange_id"])
             self.notify(
                 owner,
                 "fill",
                 f"🧾 LIVE FILL (exchange-confirmed)\n{intent['symbol']} {intent['side']}\n"
                 f"Qty: {result['filled_quantity']} @ {observation.get('average_fill_price','?')}\n"
-                f"{prot_line}",
+                "Protection verified (REST pending TP/SL)",
             )
             return {
                 "client_id": cid,
-                "block_entries": result["block_entries"],
+                "block_entries": bool(protection.get("block_entries")) if protection else False,
                 "reconciliation": result,
                 "protection": protection,
                 "recovering": recovering,
@@ -512,6 +584,7 @@ def run_cycle(db, *, transport=None, contracts=None, quote_provider=None, now=No
             execution = LiveExecution(
                 journal,
                 client,
+                store_db=db,
                 contracts=contracts,
                 quote_provider=quote_provider,
                 notify=notifier,
@@ -555,13 +628,23 @@ def run_disabled_idle(db_path, *, interval, stop_after=None):
     from storage import connect
 
     cycles = 0
+    backoff = interval
     while True:
-        db = connect(db_path)
         try:
-            touch_health(db, LIVE_EXECUTION_WORKER_ID, mode="disabled", increment=0)
-            log.info("live execution worker disabled — idle heartbeat")
-        finally:
-            db.close()
+            db = connect(db_path)
+            try:
+                touch_health(db, LIVE_EXECUTION_WORKER_ID, mode="disabled", increment=0)
+                log.info("live execution worker disabled — idle heartbeat")
+            finally:
+                db.close()
+            backoff = interval
+        except Exception:
+            log.exception("Disabled idle heartbeat failed — retrying")
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 60.0)
+            if stop_after is not None and cycles >= stop_after:
+                return cycles
+            continue
         cycles += 1
         if stop_after is not None and cycles >= stop_after:
             return cycles

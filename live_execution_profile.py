@@ -69,12 +69,24 @@ def format_profile_summary(profile):
 
 
 def format_readiness_telegram(report, profile):
+    worker = report.get("worker_health") or {}
+    mode = (worker.get("detail") or {}).get("mode") if isinstance(worker.get("detail"), dict) else None
+    if report.get("worker_healthy") and mode == "disabled":
+        worker_line = "Live worker: healthy (idle/disabled — not execution-ready)."
+    elif report.get("worker_execution_ready"):
+        worker_line = "Live worker: execution-ready (enabled heartbeat)."
+    elif report.get("worker_healthy"):
+        worker_line = f"Live worker: heartbeat ok (mode={mode or 'ok'})."
+    else:
+        worker_line = "Live worker: missing or stale heartbeat (id=2 required; paper collector does not count)."
     lines = [
         "📊 LIVE READINESS",
         "━━━━━━━━━━━━━━━━━━━━",
         format_profile_summary(profile),
         "",
+        worker_line,
         f"Preflight ready: {report['preflight_ready']}",
+        "Execution-ready: activation + global gates + enabled worker (separate from preflight).",
     ]
     if report.get("missing"):
         lines.append("Missing checks: " + ", ".join(report["missing"]))
@@ -83,7 +95,7 @@ def format_readiness_telegram(report, profile):
     if not profile["configured"]:
         lines.append("Select a strategy first; those risk settings apply to live execution after activation.")
     if profile["live_trading_enabled"]:
-        lines.append("Account flag is on; deploy the live execution worker to place Bitunix orders.")
+        lines.append("Account flag is on; arm LIVE_EXECUTION_WORKER_ENABLED on Railway to place Bitunix orders.")
     else:
         lines.append("Connect/configure/deposit never enable trading.")
     return "\n".join(lines)

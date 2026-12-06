@@ -55,14 +55,9 @@ def _seed_snapshot(store, owner, now=100.0):
 
 
 def _seed_worker(store, now=100.0):
-    store.db.execute(
-        "CREATE TABLE IF NOT EXISTS worker_health (id INTEGER PRIMARY KEY, last_processed REAL NOT NULL, events INTEGER NOT NULL)"
-    )
-    store.db.execute(
-        "INSERT INTO worker_health VALUES(1,?,0) ON CONFLICT(id) DO UPDATE SET last_processed=excluded.last_processed",
-        (now,),
-    )
-    store.db.commit()
+    from live_worker_health import LIVE_EXECUTION_WORKER_ID, touch_health
+
+    touch_health(store.db, LIVE_EXECUTION_WORKER_ID, now=now, mode="disabled")
 
 
 def _seed_green(store, owner, monkeypatch, now=100.0):
