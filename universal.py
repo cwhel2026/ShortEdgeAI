@@ -120,4 +120,6 @@ class UniversalLedger:
             if cur.rowcount!=1:
                 return False
             self.db.execute("UPDATE research_accounts SET balance=balance+? WHERE id=?",(gross-fee-funding,p["account_id"]))
+            from research_stats_incremental import record_close
+            record_close(self.db,p["account_id"],net,now=ts)
             return True

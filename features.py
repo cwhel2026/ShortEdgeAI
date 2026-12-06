@@ -215,3 +215,9 @@ class Features:
                 for price in closes[1:]: result+=(price-result)*2/(period+1)
                 return result
             v["macd_pct",frame]=(ema(12)-ema(26))/b[2]*100
+        store_db=getattr(self,"indicator_db",None)
+        if store_db is not None:
+            from research_indicator_store import save_frame
+            bar_end=v.get(("_bar_end",frame))
+            if bar_end is not None:
+                save_frame(store_db,symbol,frame,bar_end,dict(v))

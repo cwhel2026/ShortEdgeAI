@@ -181,6 +181,7 @@ def main():
     dynamic.fence_token=fence
     log.info("Partition lease acquired | partition=%s fence=%s holder=%s",partition_id,fence,holder)
     features=Features()
+    features.indicator_db=dynamic.db
     from candles import Candles
     candle_store=Candles(path)
     warmed=set()
@@ -246,6 +247,7 @@ def main():
                     grouped[symbol].append((event_id,trade_id,trade))
                 now_mono=time.monotonic()
                 feature_frames=dynamic.needed_feature_frames
+                order.sort(key=lambda sym:(0 if sym in open_symbols else 1,sym))
                 for symbol in order:
                     events=grouped[symbol]
                     last_trade=events[-1][2]
@@ -259,6 +261,11 @@ def main():
                             warmup_symbol_frames(features,candle_store,symbol,last_trade.ts)
                         warmed.add(symbol)
                         dirty_symbols.add(symbol)
+                        from research_indicator_store import load_frame
+                        for frame in feature_frames:
+                            loaded=load_frame(features.indicator_db,symbol,frame)
+                            if loaded:
+                                features.values[symbol].update(loaded)
                     if run_dynamic:
                         candle_started=time.monotonic()
                         warm_recovered+=refresh_symbol_candles(features,candle_store,symbol,last_trade.ts,retry_at,now_mono)
