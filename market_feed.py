@@ -175,8 +175,9 @@ async def warm_venue(venue,universe,path):
     from concurrent.futures import ThreadPoolExecutor
     from candles import Candles
     queue=asyncio.Queue()
-    for frame in (3600,14400,86400,60,300,900):
-        for symbol in universe: queue.put_nowait((symbol,frame))
+    # Interleave frames so a restart cannot starve the shorter timeframes.
+    for symbol in universe:
+        for frame in (60,300,900,3600,14400,86400): queue.put_nowait((symbol,frame))
     limiter=asyncio.Lock()
     loop=asyncio.get_running_loop()
     with ThreadPoolExecutor(max_workers=1) as writer:
@@ -193,7 +194,8 @@ async def warm_venue(venue,universe,path):
                                 end=int(time.time()//frame)*frame
                                 rows=await candles(client,venue,symbol,frame,end)
                             started=time.monotonic()
-                            await loop.run_in_executor(writer,store.ingest,venue+":"+symbol.replace("_",""),frame,rows,end)
+                            inserted=await loop.run_in_executor(writer,store.ingest,venue+":"+symbol.replace("_",""),frame,rows,end)
+                            if inserted: logging.info("CANDLE WARMUP | venue=%s symbol=%s frame=%s inserted=%s",venue,symbol,frame,inserted)
                             elapsed=time.monotonic()-started
                             if elapsed>2: logging.warning("SLOW CANDLE WRITE | symbol=%s frame=%s seconds=%.2f",symbol,frame,elapsed)
                         except httpx.HTTPStatusError as exc:
