@@ -148,6 +148,9 @@ def main():
     try: bus.xgroup_create(STREAM,GROUP,id="0",mkstream=True)
     except redis.ResponseError as e:
         if "BUSYGROUP" not in str(e): raise
+    from db_indexes import ensure_indexes
+
+    ensure_indexes(guard)
     recorder=Recorder(path)
     record_ticks=os.environ.get("RECORD_HISTORICAL_TICKS","false").lower()=="true"
     log.info("Historical tick recording enabled=%s",record_ticks)

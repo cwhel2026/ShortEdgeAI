@@ -34,6 +34,9 @@ def worker_enabled():
 
 def ensure_schema(db):
     ensure_poller_schema(db)
+    from db_indexes import ensure_indexes
+
+    ensure_indexes(db)
     if hasattr(db, "conn"):
         db.execute(
             """CREATE TABLE IF NOT EXISTS live_execution_notices(
@@ -284,6 +287,11 @@ class LiveExecution:
         quote = self.quote_provider(symbol) if self.quote_provider else None
         if quote is None:
             raise ValueError("Quote unavailable")
+        from live_signal_guard import reject_live_entry
+
+        reject = reject_live_entry(signal_row, quote, now)
+        if reject:
+            raise ValueError(reject)
         available = float(state["available"])
         preview = execution_preview(
             settings,
