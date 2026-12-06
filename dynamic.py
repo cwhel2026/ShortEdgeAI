@@ -223,6 +223,8 @@ class DynamicWorker:
         for p in self.positions(symbol):
             if ts<=p["entry_ts"]: continue
             long=p["side"]=="long"
+            from research_position_excursions import touch_excursion
+            touch_excursion(self.db, p["id"], p["side"], float(p["entry"]), high, low)
             stop_hit = low<=p["stop"] if long else high>=p["stop"]
             target_hit = high>=p["target"] if long else low<=p["target"]
             # If both levels occur in one OHLC range, choose the stop first;

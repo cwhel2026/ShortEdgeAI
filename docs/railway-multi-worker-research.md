@@ -56,7 +56,7 @@ See also [`research-worker-sharding.md`](research-worker-sharding.md).
 
 | Layer | What |
 | --- | --- |
-| **Per strategy account** (`account_id` = strategy id) | `balance`, `daily_max`, `max_positions`, `risk_pct`, exposure, cooldown — enforced in `universal.open` inside a Postgres transaction with **`pg_advisory_xact_lock` per account** so partitions cannot double-count |
+| **Per strategy account** (`account_id` = strategy id) | `balance`, `equity_estimate`, `daily_max`, optional `daily_loss_pct`, `max_positions`, `risk_pct`, margin/exposure, fees, daily realized — enforced in `universal.open` with **`pg_advisory_xact_lock` per account** (sqlite dev uses in-process locks for tests) |
 | **Platform** | `RESEARCH_MAX_ACTIVE_FORWARD`, `research_capacity_state` (`active_forward_test`, `awaiting_capacity`, `awaiting_indicators`) |
 
 ## Sizing toward 10k **active** forward tests
@@ -89,6 +89,40 @@ Routing evaluates ~⅓ of registered strategies per bar frame (not all 10k every
 - `GET /system/research-infrastructure` (Bearer token)
 - UI: `/research/infrastructure` (token in session)
 
+## Deploy order (greenfield)
+
+1. **Postgres + Redis** — shared `DATABASE_URL`, `REDIS_URL` on all services.  
+2. **`web`** — verify `GET /health` (`execution_enabled: false`).  
+3. **`market-feed`** — confirm Redis stream depth grows (`shortedge:trades:p*`).  
+4. **`event-worker-0`** — single shard (`RESEARCH_WORKER_COUNT=1`, `RESEARCH_WORKER_ID=0`); soak 30m.  
+5. **`architect`** — optional daily generation (`scheduler.py`).  
+6. **Scale workers** — only after Cal approval; add `event-worker-1..N` with matching env.
+
+## Single → multi-worker migration
+
+1. Drain: stop feed, wait until all worker queues `XLEN` → 0.  
+2. Bump `RESEARCH_WORKER_COUNT` on feed **and** every worker.  
+3. Deploy workers `0 .. N-1` each with unique `RESEARCH_WORKER_ID`.  
+4. Restart feed (partitioned routing).  
+5. Verify `partition_leases` + heartbeats on `/system/research-infrastructure`.
+
+## Drain / recover
+
+| Scenario | Action |
+| --- | --- |
+| Stuck queue | Identify shard with high `queue_depth`; check lease holder + logs (`Partition lease renew failed`). |
+| Worker crash | Lease TTL expires; another shard holder may acquire (`RESEARCH_LEASE_TTL_SECONDS`, default 45s). |
+| Indicator cold start | Expect `awaiting_indicators` rows until `research_indicator_state` warms; open symbols prioritized in `event_worker`. |
+| Rollback | Set `RESEARCH_WORKER_COUNT=1`, redeploy single worker, drain extra streams — **do not** downgrade Postgres schema. |
+
+## Health curls (replace token)
+
+```bash
+curl -sS "$WEB_URL/health" | jq .
+curl -sS -H "Authorization: Bearer $DASHBOARD_TOKEN" "$WEB_URL/system/research-capacity" | jq .
+curl -sS -H "Authorization: Bearer $DASHBOARD_TOKEN" "$WEB_URL/system/research-infrastructure" | jq .
+```
+
 ## Deploy checklist
 
 1. Set `RESEARCH_WORKER_COUNT` on feed and all worker replicas.  
@@ -96,3 +130,13 @@ Routing evaluates ~⅓ of registered strategies per bar frame (not all 10k every
 3. Single Postgres; do not run multiple writers on SQLite.  
 4. Confirm partition heartbeats in infrastructure dashboard.  
 5. Watch `queue_depth` and `oldest_event_age_s` for 30 minutes after deploy.
+
+## Recommended Railway service names
+
+| Railway service name | Start command |
+| --- | --- |
+| `shortedge-web` | `uvicorn app:app --host 0.0.0.0 --port $PORT` |
+| `shortedge-feed` | `python market_feed.py` |
+| `shortedge-event-worker-0` | `python event_worker.py` |
+| `shortedge-event-worker-1` | `python event_worker.py` |
+| `shortedge-architect` | `python scheduler.py` |

@@ -79,6 +79,8 @@ const ops=infra.ops||{};const counts=cap.research_capacity?.counts||{};
 const q=cap.execution_queue||{};const em=infra.execution_metrics||{};
 const kpis=$('kpis');kpis.replaceChildren();
 stat(kpis,'Active forward',counts.active_forward??'—','ok');
+stat(kpis,'Registered',ops.registered_strategies??'—');
+stat(kpis,'Dynamic catalog',ops.dynamic_active??'—');
 stat(kpis,'Awaiting capacity',counts.awaiting_capacity??0,counts.awaiting_capacity?'warn':'');
 stat(kpis,'Awaiting indicators',counts.awaiting_indicators??0,counts.awaiting_indicators?'warn':'');
 stat(kpis,'Retired',ops.retired_count??0);
@@ -103,12 +105,19 @@ table($('workers'),['Type','Id','Detail','Seen','Expires'],workers.map(w=>['Work
 w.role,new Date(w.ts*1000).toLocaleString(),'—']).concat(leases.map(l=>['Lease',l.holder,'fence '+l.fence_token,
 new Date(l.heartbeat_at*1000).toLocaleString(),new Date(l.expires_at*1000).toLocaleString()])));
 const evo=ops.evolution_head||[];
-table($('evolution'),['Strategy','Closed','Confidence','Expectancy','PF','Weaknesses'],evo.map(e=>[
+table($('evolution'),['Strategy','Closed','Confidence','Expectancy','PF','MFE%','MAE%','Weaknesses'],evo.map(e=>[
 String(e.strategy_id).slice(0,12),e.closed,e.confidence,
 e.metrics?.expectancy_usd?.toFixed(2),e.metrics?.profit_factor?.toFixed(2)||'—',
+e.metrics?.avg_mfe_pct?.toFixed(2)||'—',e.metrics?.avg_mae_pct?.toFixed(2)||'—',
 (e.weaknesses||[]).join('; ')||'—']));
-table($('ancestry'),['Child','Parent','Mutation rationale'],(ops.ancestry_recent||[]).map(a=>[
-String(a.strategy_id).slice(0,12),String(a.parent_id||'').slice(0,12),(a.mutation_rationale||'').slice(0,80)||'—']));
+const tree=$('ancestry');tree.replaceChildren();
+const anc=ops.ancestry_recent||[];
+if(!anc.length){tree.innerHTML='<p class="muted">No mutations yet.</p>';}
+else{const ul=document.createElement('ul');ul.style.listStyle='none';ul.style.padding='0';
+anc.forEach(a=>{const li=document.createElement('li');li.style.padding='6px 0';li.style.borderBottom='1px solid var(--line)';
+li.innerHTML='<span class="muted">parent</span> '+String(a.parent_id||'—').slice(0,12)+
+' → <strong>'+String(a.strategy_id).slice(0,12)+'</strong><br><small>'+(a.mutation_rationale||'—')+'</small>';
+ul.appendChild(li)});tree.appendChild(ul);}
 $('limits').textContent=JSON.stringify(ops.limit_model||infra.ops?.limit_model||{},null,2);
 integrityWarnings(cap,infra,ops,q).forEach(m=>{const li=document.createElement('li');li.textContent=m;$('errors').appendChild(li)});
 $('updated').textContent='Updated '+new Date().toLocaleTimeString();
