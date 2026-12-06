@@ -25,3 +25,72 @@ def preview(settings,contract,entry,stop,target,side,available,fee="0.0006",slip
     quantity=quantity.quantize(Decimal(1).scaleb(-precision),rounding=ROUND_DOWN)
     if quantity<=0 or quantity<number(contract["minTradeVolume"]): raise ValueError("Below exchange minimum")
     return {"quantity":str(quantity),"estimated_loss":str(quantity*unit_loss),"margin":str(quantity*entry/leverage),"execution_enabled":False}
+
+
+def execution_preview(settings,contract,entry,stop,target,side,available,quote,now,max_deviation="0.002",max_age="3"):
+    """Conservative top-of-book simulation; preserve structural exits, never place orders."""
+    entry,stop,target,bid,ask,ts,now,limit,age=map(number,(entry,stop,target,quote["bid"],quote["ask"],quote["ts"],now,max_deviation,max_age))
+    if not (0<bid<=ask and 0<=now-ts<=age and entry>0 and 0<limit<1):
+        raise ValueError("Invalid or stale execution quote")
+    if side not in ("long","short"): raise ValueError("Invalid side")
+    fill=ask if side=="long" else bid
+    deviation=abs(fill-entry)/entry
+    if deviation>limit: raise ValueError("Entry deviation exceeds limit")
+    sized=preview(settings,contract,fill,stop,target,side,available)
+    levels=quote.get("asks" if side=="long" else "bids")
+    if levels is not None:
+        # Reject if the intended quantity cannot execute at the quoted best price.
+        # Do not silently resize or assume liquidity deeper in the book.
+        depth_price=depth_fill(levels,sized["quantity"],side)
+        if depth_price!=fill: raise ValueError("Insufficient top-level liquidity")
+    return dict(sized,signal_entry=str(entry),simulated_entry=str(fill),bid=str(bid),ask=str(ask),
+                quote_ts=str(ts),entry_deviation_pct=str(deviation*100),stop=str(stop),target=str(target),
+                reward_risk=str(abs(target-fill)/abs(fill-stop)),fill_model="depth_snapshot_not_guaranteed" if levels is not None else "top_of_book_not_guaranteed",
+                exit_model="not_simulated")
+
+
+def exit_preview(snapshot,quote,now):
+    """Sampled executable-side trigger model, not exchange mark-price or wick replay."""
+    bid,ask,ts,now,stop,target=map(number,(quote["bid"],quote["ask"],quote["ts"],now,snapshot["stop"],snapshot["target"]))
+    if not (0<bid<=ask and 0<=now-ts<=3): raise ValueError("Invalid exit quote")
+    side=snapshot["side"]
+    if side not in ("long","short"): raise ValueError("Invalid side")
+    price=bid if side=="long" else ask
+    reason=("stop" if price<=stop else "target" if price>=target else None) if side=="long" else ("stop" if price>=stop else "target" if price<=target else None)
+    if reason is None: return None
+    return {"shadow_exit_ts":float(now),"shadow_exit_price":str(price),"shadow_exit_reason":reason,
+            "shadow_exit_bid":str(bid),"shadow_exit_ask":str(ask),"shadow_exit_model":"sampled_executable_side"}
+
+
+def depth_fill(levels,quantity,side):
+    remaining=number(quantity)
+    if remaining<=0 or side not in ("long","short"): raise ValueError("Invalid depth request")
+    total=remaining
+    cost=Decimal(0)
+    previous=None
+    for level in levels:
+        price,size=map(number,level[:2])
+        if price<=0 or size<0 or (previous is not None and (price<previous if side=="long" else price>previous)):
+            raise ValueError("Invalid depth")
+        previous=price
+        take=min(remaining,size)
+        cost+=take*price
+        remaining-=take
+        if remaining==0: return cost/total
+    raise ValueError("Insufficient depth")
+
+
+def trigger_evidence(snapshot,quote,now):
+    """Compare distinct price sources; never substitute a missing source."""
+    now=number(now)
+    stop,target=map(number,(snapshot["stop"],snapshot["target"]))
+    side=snapshot["side"]
+    if side not in ("long","short"): raise ValueError("Invalid side")
+    evidence={}
+    for source in ("last","mark"):
+        if source not in quote or source+"_ts" not in quote: continue
+        price,ts=map(number,(quote[source],quote[source+"_ts"]))
+        if price<=0 or not 0<=now-ts<=3: continue
+        reason=("stop" if price<=stop else "target" if price>=target else None) if side=="long" else ("stop" if price>=stop else "target" if price<=target else None)
+        evidence[source]={"price":str(price),"ts":float(ts),"trigger":reason}
+    return evidence

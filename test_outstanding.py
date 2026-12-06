@@ -79,23 +79,25 @@ def signals(store): return [json.loads(r['snapshot']) for r in store.db.execute(
 def test_shadow_limits_idempotency_and_pause(store):
     store.configure('alice','a'*64,100,1,3,1,5)
     seed(store,'one'); seed(store,'two')
-    assert scan(store,now=110,contracts={x+'USDT':CONTRACT for x in ('one','two','three')})==2
+    assert scan(store,now=110,quote_provider=lambda symbol: {"bid":100,"ask":100,"ts":110},contracts={x+'USDT':CONTRACT for x in ('one','two','three')})==2
     assert sorted(s['status'] for s in signals(store))==['hypothetical_sized','position_limit']
-    assert scan(store,now=111,contracts={x+'USDT':CONTRACT for x in ('one','two','three')})==0
+    assert scan(store,now=111,quote_provider=lambda symbol: {"bid":100,"ask":100,"ts":111},contracts={x+'USDT':CONTRACT for x in ('one','two','three')})==0
     store.pause('alice');seed(store,'three')
-    assert scan(store,now=112,contracts={x+'USDT':CONTRACT for x in ('one','two','three')})==0
+    assert scan(store,now=112,quote_provider=lambda symbol: {"bid":100,"ask":100,"ts":112},contracts={x+'USDT':CONTRACT for x in ('one','two','three')})==0
     assert diagnostics(store,now=112)['signals']==2
 
 def test_shadow_loss_budget_and_settlement(store):
     store.configure('alice','a'*64,100,1,3,5,1)
     seed(store,'one');seed(store,'two')
-    scan(store,now=110,contracts={x+'USDT':CONTRACT for x in ('one','two','three')})
+    scan(store,now=110,quote_provider=lambda symbol: {"bid":100,"ask":100,"ts":110},contracts={x+'USDT':CONTRACT for x in ('one','two','three')})
     assert sorted(s['status'] for s in signals(store))==['daily_loss_limit','hypothetical_sized']
     store.db.execute('UPDATE research_positions SET exit_ts=115,exit_price=90 WHERE id=?',('one',));store.db.commit()
+    assert risk_usage(store.db,'alice',120)['positions']==1
+    scan(store,now=120,quote_provider=lambda symbol: {'bid':90,'ask':90,'ts':120})
     used=risk_usage(store.db,'alice',120)
     assert used['positions']==0 and used['daily_loss']>1
     seed(store,'three',120)
-    scan(store,now=121,contracts={x+'USDT':CONTRACT for x in ('one','two','three')})
+    scan(store,now=121,quote_provider=lambda symbol: {"bid":100,"ask":100,"ts":121},contracts={x+'USDT':CONTRACT for x in ('one','two','three')})
     assert next(s for s in signals(store) if s['entry_ts']==120)['status']=='daily_loss_limit'
 
 def test_evolution_uses_latest_forward_not_backtest():
