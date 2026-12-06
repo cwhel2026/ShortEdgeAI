@@ -32,7 +32,7 @@ def account_risk_snapshot(db, account_id, ts, leverage=10):
                   coalesce(sum(entry_fee+exit_fee),0) AS fees
            FROM research_positions
            WHERE account_id=? AND exit_ts IS NOT NULL
-             AND entry_ts>=? AND entry_ts<?""",
+             AND exit_ts>=? AND exit_ts<?""",
         (account_id, day_start, day_end),
     ).fetchone()
     daily_trades = db.execute(

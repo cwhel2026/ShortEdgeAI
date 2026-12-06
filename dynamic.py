@@ -83,6 +83,7 @@ class DynamicWorker:
         self.buffered=buffered
         self.marks={}
         self.dirty_prices={}
+        self.dirty_excursions={}
         self.open_cache={}
         self.pending_cache={}
         self.flush_at=time.monotonic()
@@ -112,10 +113,14 @@ class DynamicWorker:
         """)
         self.db.execute("CREATE INDEX IF NOT EXISTS dynamic_pending_symbol ON dynamic_pending(symbol)")
         self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
+        from research_position_excursions import ensure_schema
+        ensure_schema(self.db)
         self.db.commit()
     def flush_prices(self):
-        if not self.dirty_prices and not self.dirty_clocks: return
+        if not self.dirty_prices and not self.dirty_clocks and not self.dirty_excursions: return
         with self.db:
+            from research_position_excursions import write_excursions
+            write_excursions(self.db,self.dirty_excursions)
             rows=sorted(self.dirty_prices.items())
             for start in range(0,len(rows),250):
                 chunk=rows[start:start+250]
@@ -125,6 +130,7 @@ class DynamicWorker:
             for start in range(0,len(clocks),250):
                 chunk=clocks[start:start+250]
                 self.db.execute("INSERT INTO dynamic_signal_clock VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts WHERE excluded.bar_ts>dynamic_signal_clock.bar_ts",tuple(v for (account,symbol),ts in chunk for v in (account,symbol,ts)))
+        self.dirty_excursions.clear()
         self.dirty_clocks.clear()
         self.dirty_prices.clear()
         self.flush_at=time.monotonic()
@@ -223,8 +229,13 @@ class DynamicWorker:
         for p in self.positions(symbol):
             if ts<=p["entry_ts"]: continue
             long=p["side"]=="long"
-            from research_position_excursions import touch_excursion
-            touch_excursion(self.db, p["id"], p["side"], float(p["entry"]), high, low)
+            from research_position_excursions import excursion_values, write_excursions
+            excursion=excursion_values(p["side"],float(p["entry"]),high,low)
+            if excursion is not None:
+                previous=self.dirty_excursions.get(p["id"],(0.,0.))
+                self.dirty_excursions[p["id"]]=tuple(max(a,b) for a,b in zip(previous,excursion))
+                if not self.buffered:
+                    write_excursions(self.db,{p["id"]:self.dirty_excursions.pop(p["id"])})
             stop_hit = low<=p["stop"] if long else high>=p["stop"]
             target_hit = high>=p["target"] if long else low<=p["target"]
             # If both levels occur in one OHLC range, choose the stop first;
@@ -248,6 +259,9 @@ class DynamicWorker:
                 else:
                     trigger=max(trigger,price) if reason in ("stop","simulated_liquidation") else min(trigger,price) if reason=="target" else price
                     fill=trigger*1.0005
+                if p["id"] in self.dirty_excursions:
+                    write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
+                    self.dirty_excursions.pop(p["id"])
                 self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
                 self.open_cache.pop(symbol,None)
             else:
