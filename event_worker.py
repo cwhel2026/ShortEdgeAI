@@ -69,7 +69,8 @@ def merge_candle_history(features,symbol,frame,rows,end):
             features.values[symbol].pop(feature,None)
     for bar in reversed(contiguous):
         history.append(bar)
-        features.calculate(symbol,frame,history)
+        features.calculate(symbol,frame,history,persist=False)
+    features.persist_frame(symbol,frame)
     return True
 
 def refresh_symbol_candles(features,candle_store,symbol,trade_ts,retry_at,now_mono,frames=CANDLE_FRAMES):
@@ -99,7 +100,9 @@ def restore_symbol_from_redis(features,bus,state_key,symbol,trade_ts):
         for bar in bars:
             if (bar[0]+1)*frame<=trade_ts:
                 h.append(bar)
-                features.calculate(symbol,frame,h)
+                features.calculate(symbol,frame,h,persist=False)
+        if h:
+            features.persist_frame(symbol,frame)
     return True
 
 def warmup_symbol_frames(features,candle_store,symbol,trade_ts,frames=CANDLE_FRAMES):
@@ -172,11 +175,10 @@ def main():
     partition_id=shard.worker_id if shard.sharded else 0
     leases=PartitionLeaseManager(guard,partition_id,holder)
     acquired,fence=leases.acquire()
-    if not acquired:
-        log.error("Partition lease denied | partition=%s holder=%s",partition_id,holder)
-        guard.close()
-        bus.close()
-        return
+    while not acquired:
+        log.warning("Partition lease pending | partition=%s",partition_id)
+        time.sleep(min(5, leases.ttl/3))
+        acquired,fence=leases.acquire()
     dynamic.lease_holder=holder
     dynamic.fence_token=fence
     log.info("Partition lease acquired | partition=%s fence=%s holder=%s",partition_id,fence,holder)
@@ -199,6 +201,7 @@ def main():
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.,candle=0.)
     last=time.monotonic()
     snapshot_at=last+10
+    lease_at=last+min(10,leases.ttl/3)
     log.info(
         "Redis execution worker started | role=%s worker_id=%d worker_count=%d stream=%s",
         shard.role,
@@ -249,8 +252,12 @@ def main():
                 feature_frames=dynamic.needed_feature_frames
                 order.sort(key=lambda sym:(0 if sym in open_symbols else 1,sym))
                 for symbol in order:
+                    if time.monotonic()>=lease_at:
+                        if not leases.renew():
+                            raise RuntimeError("Partition lease lost before processing")
+                        lease_at=time.monotonic()+min(10,leases.ttl/3)
                     events=grouped[symbol]
-                    last_trade=events[-1][2]
+                    last_trade=events[0][2]
                     has_exposure=symbol in open_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
                     run_dynamic=dynamic.catalog and (has_exposure or entries_ok)
@@ -261,11 +268,8 @@ def main():
                             warmup_symbol_frames(features,candle_store,symbol,last_trade.ts)
                         warmed.add(symbol)
                         dirty_symbols.add(symbol)
-                        from research_indicator_store import load_frame
-                        for frame in feature_frames:
-                            loaded=load_frame(features.indicator_db,symbol,frame)
-                            if loaded:
-                                features.values[symbol].update(loaded)
+                        # Reconstructed completed bars are authoritative; a persisted
+                        # feature snapshot may be newer than the first queued tick.
                     if run_dynamic:
                         candle_started=time.monotonic()
                         warm_recovered+=refresh_symbol_candles(features,candle_store,symbol,last_trade.ts,retry_at,now_mono)
@@ -320,6 +324,10 @@ def main():
                             if state: pipe.hset(state_key,symbol,json.dumps(state))
                         pipe.execute()
                     dirty_symbols.clear()
+            if time.monotonic()>=lease_at:
+                if not leases.renew():
+                    raise RuntimeError("Partition lease lost")
+                lease_at=time.monotonic()+min(10,leases.ttl/3)
             if time.monotonic()-last>=60:
                 window=time.monotonic()-last
                 write_heartbeat(bus,shard,now=time.time())
