@@ -26,6 +26,7 @@ def validate_execution(config):
     return config
 
 def validate(spec):
+    if not isinstance(spec,dict): raise ValueError("Strategy must be an object")
     validate_execution(spec.get("execution",{}))
     if set(spec)-{"management","hold_seconds","execution"} not in ({"direction","entries","stop_pct","target_pct"},{"direction","entries","stop_pct","target_pct","sequence","sequence_timeout"}):
         raise ValueError("Unexpected strategy fields")
@@ -47,7 +48,7 @@ def validate(spec):
         if not isinstance(rules,list) or not 1<=len(rules)<=20:
             raise ValueError("Invalid rule count")
         for rule in rules:
-            if set(rule)!={"feature","frame","op","value"} or rule["feature"] not in FEATURES or rule["frame"] not in FRAMES or rule["op"] not in OPS:
+            if not isinstance(rule,dict) or set(rule)!={"feature","frame","op","value"} or not isinstance(rule["feature"],str) or type(rule["frame"]) is not int or not isinstance(rule["op"],str) or rule["feature"] not in FEATURES or rule["frame"] not in FRAMES or rule["op"] not in OPS:
                 raise ValueError("Unsupported rule")
             if type(rule["value"]) not in (int,float) or not math.isfinite(rule["value"]):
                 raise ValueError("Invalid threshold")
