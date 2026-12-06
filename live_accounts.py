@@ -16,6 +16,7 @@ class LiveAccounts:
         CREATE TABLE IF NOT EXISTS live_tokens(token_hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, owner_id TEXT NOT NULL, expires REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_credentials(telegram_id TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, updated_ts REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_preferences(telegram_id TEXT PRIMARY KEY, strategy_id TEXT NOT NULL, settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS live_paused(telegram_id TEXT PRIMARY KEY);
         """)
         self.db.commit()
     def close(self):
@@ -49,6 +50,8 @@ class LiveAccounts:
     def disconnect(self,owner):
         with self.db:
             self.db.execute("DELETE FROM live_credentials WHERE telegram_id=?",(str(owner),))
+            self.db.execute("DELETE FROM live_preferences WHERE telegram_id=?",(str(owner),))
+            self.db.execute("INSERT INTO live_paused VALUES(?) ON CONFLICT DO NOTHING",(str(owner),))
             self.db.execute("DELETE FROM live_tokens WHERE owner_id=? AND purpose='connect'",(str(owner),))
 
     def balance(self,owner):
@@ -82,3 +85,15 @@ class LiveAccounts:
         with self.db:
             self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(str(owner),strategy,json.dumps(settings)))
         return settings
+
+    def preferences(self,owner):
+        import json
+        row=self.db.execute("SELECT strategy_id,settings FROM live_preferences WHERE telegram_id=?",(str(owner),)).fetchone()
+        paused=bool(self.db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?",(str(owner),)).fetchone())
+        return {"strategy_id":row["strategy_id"] if row else None,"settings":json.loads(row["settings"]) if row else None,"paused":paused,"execution_enabled":False}
+
+    def pause(self,owner,paused=True):
+        if not self.member(owner): raise ValueError("Not enrolled")
+        with self.db:
+            if paused: self.db.execute("INSERT INTO live_paused VALUES(?) ON CONFLICT DO NOTHING",(str(owner),))
+            else: self.db.execute("DELETE FROM live_paused WHERE telegram_id=?",(str(owner),))
