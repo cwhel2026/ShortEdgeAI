@@ -13,6 +13,7 @@ def wilder(values,period):
 class Features:
     def __init__(self):
         self.current={}
+        self.pending_indicator_frames={}
         self.partial=set()
         self.zones={}
         self.structure={}
@@ -226,4 +227,14 @@ class Features:
             from research_indicator_store import save_frame
             bar_end=v.get(("_bar_end",frame))
             if bar_end is not None:
-                save_frame(store_db,symbol,frame,bar_end,dict(v))
+                if getattr(self,'buffer_indicators',False):
+                    key=(symbol,frame)
+                    previous=self.pending_indicator_frames.get(key)
+                    if previous is None or bar_end>=previous[0]:
+                        self.pending_indicator_frames[key]=(bar_end,{k:val for k,val in v.items() if k[1]==frame})
+                else:
+                    save_frame(store_db,symbol,frame,bar_end,dict(v))
+    def flush_indicators(self):
+        from research_indicator_store import save_frames
+        save_frames(self.indicator_db,self.pending_indicator_frames)
+        self.pending_indicator_frames.clear()
