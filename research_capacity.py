@@ -48,6 +48,19 @@ class ResearchCapacityManager:
         ).fetchone()
         return (row[0], row[1]) if row else (None, None)
 
+    def states_of(self, strategy_ids):
+        ids = sorted(set(strategy_ids))
+        result = {}
+        for offset in range(0, len(ids), 200):
+            chunk = ids[offset:offset+200]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = self.db.execute(
+                "SELECT strategy_id,state,reason FROM research_capacity_state WHERE strategy_id IN ("+placeholders+")",
+                tuple(chunk),
+            ).fetchall()
+            result.update({row[0]: (row[1], row[2]) for row in rows})
+        return result
+
     def set_state(self, strategy_id, state, reason=None, now=None):
         if state not in STATES:
             raise ValueError("Invalid capacity state")
