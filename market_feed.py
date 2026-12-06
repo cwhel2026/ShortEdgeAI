@@ -255,7 +255,7 @@ async def exit_monitor(bus,path):
                         eligible_raw=await bus.get("shortedge:eligible_symbols")
                         if eligible_raw and symbol in json.loads(eligible_raw): continue
                     if venue=="MEXC": raw=raw[:-4]+"_USDT"
-                    desired.setdefault(venue,[]).append(raw)
+                    desired.setdefault("BITUNIX_REFERENCE" if venue=="BITUNIX" and ":" in symbol else venue,[]).append(raw)
                 for venue in set(tasks)|set(desired):
                     group=tuple(sorted(desired.get(venue,[])))
                     old,workers=tasks.get(venue,((),[]))
@@ -266,7 +266,7 @@ async def exit_monitor(bus,path):
                         tasks.pop(venue,None)
                         continue
                     if venue=="MEXC": await discover(venue)
-                    workers=[asyncio.create_task(collect(list(group[i:i+50]),None,None,None,None,bus) if venue=="BITUNIX" else monitor_group(venue,list(group[i:i+50]),bus)) for i in range(0,len(group),50)]
+                    workers=[asyncio.create_task(collect(list(group[i:i+50]),None,None,None,None,bus) if venue=="BITUNIX" else collect(list(group[i:i+50]),None,None,None,None,bus,reference_only=True) if venue=="BITUNIX_REFERENCE" else monitor_group(venue,list(group[i:i+50]),bus)) for i in range(0,len(group),50)]
                     tasks[venue]=(group,workers)
                     logging.info("EXIT MONITOR | venue=%s markets=%d",venue,len(group))
             except Exception:
