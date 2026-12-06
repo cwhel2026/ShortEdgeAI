@@ -236,15 +236,17 @@ class DynamicWorker:
                 # Preserve adverse gaps while avoiding an optimistic fill when
                 # a range touched a level and the last tick moved back.
                 if long:
-                    trigger=min(trigger,price) if reason in ("stop","simulated_liquidation") else max(trigger,price) if reason=="target" else price
+                    trigger=min(trigger,price) if reason in ("stop","simulated_liquidation") else min(trigger,price) if reason=="target" else price
                     fill=trigger*.9995
                 else:
-                    trigger=max(trigger,price) if reason in ("stop","simulated_liquidation") else min(trigger,price) if reason=="target" else price
+                    trigger=max(trigger,price) if reason in ("stop","simulated_liquidation") else max(trigger,price) if reason=="target" else price
                     fill=trigger*1.0005
                 if p["id"] in self.dirty_excursions:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
                     self.dirty_excursions.pop(p["id"])
-                self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
+                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
+                if closed:
+                    log.info("PAPER EXIT | id=%s strategy=%s symbol=%s reason=%s observed=%.10g fill=%.10g",p["id"][:12],p["account_id"][:12],symbol,reason,price,fill)
                 self.open_cache.pop(symbol,None)
             else:
                 spec=self.catalog.get(p["account_id"],({},()))[0]
