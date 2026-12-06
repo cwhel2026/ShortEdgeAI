@@ -109,31 +109,34 @@ class ResearchCapacityManager:
 
     def sync_catalog(self, active_ids):
         """Ensure every dynamic_active id has a capacity row; respect cap ordering."""
-        active_ids = list(active_ids)
+        active_ids = sorted(set(active_ids))
         now = time.time()
-        active_slots = [self.active_count()]
         with self.db:
-            for strategy_id in active_ids:
-                row = self.db.execute(
-                    "SELECT state FROM research_capacity_state WHERE strategy_id=?",
-                    (strategy_id,),
-                ).fetchone()
-                if row and row[0] == "active_forward_test":
-                    continue
-                if row and row[0] == "awaiting_capacity":
-                    if active_slots[0] < self.limit:
-                        self._write_state(
-                            strategy_id, "active_forward_test", "catalog_sync", now, active_slots
-                        )
-                    continue
-                if active_slots[0] < self.limit:
-                    self._write_state(
-                        strategy_id, "active_forward_test", "catalog_sync", now, active_slots
-                    )
-                else:
-                    self._write_state(
-                        strategy_id, "awaiting_capacity", f"limit={self.limit}", now, active_slots
-                    )
+            if hasattr(self.db, "conn"):
+                self.db.execute("SELECT pg_advisory_xact_lock(?,?)",(734820,192))
+            existing = {row[0]: row[1] for row in self.db.execute(
+                "SELECT strategy_id,state FROM research_capacity_state").fetchall()}
+            # Warming strategies retain their reserved admission slot.
+            admitted = [sid for sid in active_ids if existing.get(sid) in
+                        ("active_forward_test","awaiting_indicators")]
+            selected = set(admitted[:self.limit])
+            for sid in active_ids:
+                if len(selected)>=self.limit:
+                    break
+                selected.add(sid)
+            changes=[]
+            for sid in active_ids:
+                old=existing.get(sid)
+                state=(old if old in ("active_forward_test","awaiting_indicators")
+                       else "active_forward_test") if sid in selected else "awaiting_capacity"
+                if old!=state:
+                    changes.append((sid,state,"catalog_sync" if sid in selected else f"limit={self.limit}",now))
+            for start in range(0,len(changes),200):
+                chunk=changes[start:start+200]
+                self.db.execute("INSERT INTO research_capacity_state VALUES "+
+                    ",".join(["(?,?,?,?)"]*len(chunk))+
+                    " ON CONFLICT(strategy_id) DO UPDATE SET state=excluded.state,reason=excluded.reason,updated_ts=excluded.updated_ts",
+                    tuple(v for row in chunk for v in row))
 
     def summary(self):
         counts = self.counts()
