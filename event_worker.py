@@ -3,6 +3,7 @@ import json
 import os
 import time
 import logging
+import signal
 import redis
 from recorder import Recorder
 from reversal import Trade
@@ -212,8 +213,14 @@ def main():
         shard.worker_count,
         stream,
     )
+    stopping=False
+    def request_shutdown(signum, frame):
+        nonlocal stopping
+        stopping=True
+    signal.signal(signal.SIGTERM,request_shutdown)
+    signal.signal(signal.SIGINT,request_shutdown)
     try:
-        while True:
+        while not stopping:
             pending=bus.xreadgroup(group,name,{stream:"0"},count=1000)
             rows=pending[0][1] if pending else []
             if not rows:
@@ -365,6 +372,11 @@ def main():
                 timings=dict.fromkeys(timings,0.)
                 last=time.monotonic()
     finally:
+        try:
+            leases.release()
+            log.info("Partition lease released | partition=%s",partition_id)
+        except Exception:
+            log.exception("Partition lease release failed; expiry will recover ownership")
         candle_store.close()
         recorder.close()
         worker.paper.account.db.close()
