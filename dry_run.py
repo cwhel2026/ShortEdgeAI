@@ -25,3 +25,19 @@ def preview(settings,contract,entry,stop,target,side,available,fee="0.0006",slip
     quantity=quantity.quantize(Decimal(1).scaleb(-precision),rounding=ROUND_DOWN)
     if quantity<=0 or quantity<number(contract["minTradeVolume"]): raise ValueError("Below exchange minimum")
     return {"quantity":str(quantity),"estimated_loss":str(quantity*unit_loss),"margin":str(quantity*entry/leverage),"execution_enabled":False}
+
+
+def execution_preview(settings,contract,entry,stop,target,side,available,quote,now,max_deviation="0.002",max_age="3"):
+    """Conservative top-of-book simulation; preserve structural exits, never place orders."""
+    entry,stop,target,bid,ask,ts,now,limit,age=map(number,(entry,stop,target,quote["bid"],quote["ask"],quote["ts"],now,max_deviation,max_age))
+    if not (0<bid<=ask and 0<=now-ts<=age and entry>0 and 0<limit<1):
+        raise ValueError("Invalid or stale execution quote")
+    if side not in ("long","short"): raise ValueError("Invalid side")
+    fill=ask if side=="long" else bid
+    deviation=abs(fill-entry)/entry
+    if deviation>limit: raise ValueError("Entry deviation exceeds limit")
+    sized=preview(settings,contract,fill,stop,target,side,available)
+    return dict(sized,signal_entry=str(entry),simulated_entry=str(fill),bid=str(bid),ask=str(ask),
+                quote_ts=str(ts),entry_deviation_pct=str(deviation*100),stop=str(stop),target=str(target),
+                reward_risk=str(abs(target-fill)/abs(fill-stop)),fill_model="top_of_book_not_guaranteed",
+                exit_model="not_simulated")
