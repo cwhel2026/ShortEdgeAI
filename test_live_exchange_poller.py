@@ -54,10 +54,12 @@ def test_fetch_state_and_normalize(store):
 
 
 def test_poll_user_persists_snapshot(store):
-    state=poll_user(store,"user1",transport=_transport({}),now=100.0,pending_unknown=False)
+    state=poll_user(store,"user1",transport=_transport({"orders":{"code":0,"data":[]}}),now=100.0)
     row=load_snapshot(store.db,"user1")
     assert row["state"]["available"]=="250"
     assert row["polled_at"]==100.0
+    assert row["state"]["reconciled"] is True
+    assert row["state"]["pending_unknown"] is False
     assert is_fresh(state,100.5)
     assert not is_fresh(state,104)
 
@@ -97,6 +99,13 @@ def test_poll_all_skips_without_credentials(tmp_path,monkeypatch):
     result=poll_all(s,now=1.0)
     assert result=={"polled":0,"owners":0}
     s.close()
+
+
+def test_poll_flags_orphan_exchange_order(store):
+    transport = _transport({"orders": {"code": 0, "data": [{"clientId": "orphan", "orderId": "55"}]}})
+    state = poll_user(store, "user1", transport=transport, now=100.0)
+    assert state["pending_unknown"] is True
+    assert state["reconciled"] is False
 
 
 def test_main_exits_when_disabled(monkeypatch):

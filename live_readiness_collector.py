@@ -30,23 +30,10 @@ def ensure_schema(db):
 
 
 def _worker_health(db, now):
-    exists = db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_health'"
-        if not hasattr(db, "conn")
-        else "SELECT 1 FROM information_schema.tables WHERE table_schema=current_schema() AND table_name='worker_health'"
-    ).fetchone()
-    if not exists:
-        return {"passed": False, "checked_at": now, "detail": "worker_health table missing"}
-    row = db.execute("SELECT last_processed,events FROM worker_health WHERE id=1").fetchone()
-    if not row:
-        return {"passed": False, "checked_at": now, "detail": "no worker heartbeat"}
-    age = now - float(row["last_processed"])
-    fresh = 0 <= age <= 30
-    return {
-        "passed": fresh,
-        "checked_at": now,
-        "detail": {"age_seconds": age, "events": row["events"]},
-    }
+    from live_worker_health import best_execution_worker_health, ensure_schema
+
+    ensure_schema(db)
+    return best_execution_worker_health(db, now=now)
 
 
 def _journal_health(db, now):

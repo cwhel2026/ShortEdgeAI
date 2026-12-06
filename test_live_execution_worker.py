@@ -1,4 +1,5 @@
 import json
+import time
 
 import httpx
 import pytest
@@ -12,10 +13,13 @@ from live_execution_worker import (
     LiveExecution,
     ensure_schema,
     format_live_fills_telegram,
+    observation_from_order,
     pending_notices,
     run_cycle,
+    run_disabled_idle,
     worker_enabled,
 )
+from live_worker_health import LIVE_EXECUTION_WORKER_ID, read_health
 from live_order_lifecycle import OrderJournal
 from universal import UniversalLedger
 
@@ -237,6 +241,45 @@ def test_recovery_reserved_intent(store, monkeypatch):
     assert result["processed"] == 1
     row = store.db.execute("SELECT state FROM order_intents WHERE client_id=?", (cid,)).fetchone()
     assert row["state"] == "filled"
+
+
+def test_disabled_idle_writes_health(store, monkeypatch):
+    path = store.db.execute("PRAGMA database_list").fetchone()["file"]
+    monkeypatch.setattr("live_execution_worker.time.sleep", lambda *_: None)
+    cycles = run_disabled_idle(path, interval=1, stop_after=2)
+    assert cycles == 2
+    health = read_health(store.db, LIVE_EXECUTION_WORKER_ID, now=time.time())
+    assert health["passed"] is True
+    assert health["detail"]["mode"] == "disabled"
+
+
+def test_partial_fill_blocks_entries(store, monkeypatch):
+    now = 100.0
+    monkeypatch.setattr("time.time", lambda: now)
+    intent = {
+        "client_id": "cid-partial",
+        "symbol": "oneUSDT",
+        "side": "long",
+        "quantity": "0.02",
+        "exchange_id": "ex-p",
+    }
+    obs = observation_from_order(
+        intent,
+        {
+            "orderId": "ex-p",
+            "clientId": "cid-partial",
+            "status": "PARTIALLY_FILLED",
+            "dealVol": "0.01",
+            "avgPrice": "100",
+        },
+        observed_ts=now,
+    )
+    assert obs["status"] == "partial"
+    from live_reconciliation import reconcile
+
+    result = reconcile(intent, obs)
+    assert result["state"] == "partial"
+    assert result["block_entries"] is True
 
 
 def test_ensure_schema_notices(store):
