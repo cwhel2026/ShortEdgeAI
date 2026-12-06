@@ -70,17 +70,18 @@ def main():
             snapshot(path)
             result=generate(path)
             logging.info("Daily generation result: %s",result)
-            if result.get("status")=="already_attempted" and result.get("run_status")=="complete":
-                import json,datetime
-                detail=json.loads(result.get("detail") or "{}")
-                if detail.get("rejected",0)>0 and detail.get("accepted_ids")==[]:
-                    day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-                    recovery=generate(path,day+":recovery")
-                    logging.info("Daily recovery: %s",recovery)
-                    if recovery.get("status")=="already_attempted" and recovery.get("run_status") in ("complete","failed"):
-                        prior=json.loads(recovery.get("detail") or "{}")
-                        if not prior.get("accepted_ids"):
-                            logging.info("Daily repaired factory recovery: %s",generate(path,day+":schema-recovery"))
+            import json,datetime
+            day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+            detail=json.loads(result.get("detail") or "{}") if result.get("status")=="already_attempted" else result
+            if result.get("run_status")=="complete" or "accepted_ids" in result:
+                accepted=set(detail.get("accepted_ids",[]))
+                for suffix in (":recovery",":schema-recovery",":topup-1",":topup-2"):
+                    if len(accepted)>=20: break
+                    recovery=generate(path,day+suffix,{"count":20-len(accepted)})
+                    prior=json.loads(recovery.get("detail") or "{}") if recovery.get("status")=="already_attempted" else recovery
+                    accepted.update(prior.get("accepted_ids",[]))
+                    if recovery.get("run_status")=="started": break
+                    logging.info("Daily recovery | accepted_total=%d",len(accepted))
         except Exception:
             logging.exception("Daily generation failed")
         try:
