@@ -15,6 +15,7 @@ class LiveAccounts:
         CREATE TABLE IF NOT EXISTS live_users(telegram_id TEXT PRIMARY KEY, created_ts REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_tokens(token_hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, owner_id TEXT NOT NULL, expires REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_credentials(telegram_id TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, updated_ts REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS live_preferences(telegram_id TEXT PRIMARY KEY, strategy_id TEXT NOT NULL, settings TEXT NOT NULL);
         """)
         self.db.commit()
     def close(self):
@@ -49,3 +50,35 @@ class LiveAccounts:
         with self.db:
             self.db.execute("DELETE FROM live_credentials WHERE telegram_id=?",(str(owner),))
             self.db.execute("DELETE FROM live_tokens WHERE owner_id=? AND purpose='connect'",(str(owner),))
+
+    def balance(self,owner):
+        import json,httpx
+        from cryptography.fernet import Fernet
+        from decimal import Decimal
+        row=self.db.execute("SELECT ciphertext FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()
+        if not row: raise ValueError("No credentials")
+        keys=json.loads(Fernet(os.environ["LIVE_CREDENTIAL_KEY"]).decrypt(row["ciphertext"].encode()))
+        nonce=secrets.token_hex(8)
+        ts=str(int(time.time()*1000))
+        signature=digest(digest(nonce+ts+keys["key"]+"marginCoinUSDT")+keys["secret"])
+        with httpx.Client(timeout=10,follow_redirects=False,trust_env=False) as client:
+            response=client.get("https://fapi.bitunix.com/api/v1/futures/account",params={"marginCoin":"USDT"},headers={"api-key":keys["key"],"nonce":nonce,"timestamp":ts,"sign":signature})
+            response.raise_for_status()
+            payload=response.json()
+        if str(payload.get("code"))!="0": raise ValueError("Exchange rejected connection")
+        data=payload["data"]
+        if isinstance(data,list): data=next(x for x in data if x.get("marginCoin")=="USDT")
+        available=Decimal(str(data["available"]))
+        if not available.is_finite() or available<0: raise ValueError("Invalid balance")
+        return {"available_usdt":str(available),"verified_at":time.time(),"execution_enabled":False}
+
+    def configure(self,owner,strategy,capital,risk,leverage,positions,loss):
+        import math,json
+        if not self.member(owner): raise ValueError("Not enrolled")
+        if not all(math.isfinite(x) for x in (capital,risk,loss)) or not (0<capital<=100000 and 0<risk<=5 and 0<loss<=10 and 1<=leverage<=10 and 1<=positions<=5): raise ValueError("Invalid risk settings")
+        row=self.db.execute("SELECT initial_balance FROM research_accounts WHERE id=?",(strategy,)).fetchone()
+        if not row or row["initial_balance"]!=1000: raise ValueError("Unknown strategy")
+        settings={"capital":capital,"risk_pct":risk,"leverage":leverage,"max_positions":positions,"daily_loss_pct":loss,"execution_enabled":False}
+        with self.db:
+            self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(str(owner),strategy,json.dumps(settings)))
+        return settings
