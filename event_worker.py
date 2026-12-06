@@ -26,8 +26,11 @@ def candle_series(store, symbol, frame, start, end):
     best=[]
     for key in keys:
         rows=list(store.series(key, frame, start, end))
-        if len(rows)>len(best): best=rows
-        if len(rows)>=26: return rows
+        # Prefer the freshest series. A stale qualified cache must not win over
+        # a current legacy/backfill series merely because both have 26 rows.
+        if rows and (not best or float(rows[-1]["ts"])>float(best[-1]["ts"]) or
+                     (float(rows[-1]["ts"])==float(best[-1]["ts"]) and len(rows)>len(best))):
+            best=rows
     return best
 
 def main():
