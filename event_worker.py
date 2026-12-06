@@ -15,6 +15,11 @@ GROUP="execution"
 def entry_is_fresh(ts, now, max_age=5.0):
     """Backlogged ticks may update history and exits, never open new positions."""
     return 0 <= now-ts <= max_age
+
+def candle_symbol(symbol):
+    """Historical candles are stored by raw contract symbol, not venue key."""
+    return symbol.split(":", 1)[-1].replace("_", "")
+
 def main():
     logging.basicConfig(level=logging.INFO)
     log=logging.getLogger(__name__)
@@ -89,6 +94,7 @@ def main():
                     else:
                         worker.heartbeat()
                     if dynamic.catalog and symbol not in warmed:
+                        history_symbol=candle_symbol(symbol)
                         saved=bus.hget(state_key,symbol)
                         if saved:
                             for frame,bars in json.loads(saved):
@@ -101,10 +107,11 @@ def main():
                             if features.history[symbol,frame]: continue
                             end=int(trade.ts//frame)*frame
                             retry_at[symbol,frame]=time.monotonic()+30
-                            features.warm(symbol,frame,candle_store.series(symbol,frame,end-256*frame,end),trade.ts)
+                            features.warm(symbol,frame,candle_store.series(history_symbol,frame,end-256*frame,end),trade.ts)
                         warmed.add(symbol)
                         dirty_symbols.add(symbol)
                     if dynamic.catalog:
+                        history_symbol=candle_symbol(symbol)
                         for frame in (60,300,900,3600,14400,86400):
                             key=(symbol,frame)
                             if time.monotonic()<retry_at.get(key,0): continue
@@ -112,7 +119,7 @@ def main():
                             end=int(trade.ts//frame)*frame
                             history=features.history[key]
                             if len(history)>=26 and history[-1][0]==int(end//frame)-1 and all(b[0]==a[0]+1 for a,b in zip(history,list(history)[1:])): continue
-                            rows=list(candle_store.series(symbol,frame,end-256*frame,end))
+                            rows=list(candle_store.series(history_symbol,frame,end-256*frame,end))
                             merged={int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows}
                             merged.update({bar[0]:bar for bar in history if (bar[0]+1)*frame<=end})
                             contiguous=[]
