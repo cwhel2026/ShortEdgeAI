@@ -292,7 +292,9 @@ class DynamicWorker:
             row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
             spec=json.loads(row[0]) if row else None
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
+            outcome="stale_tick" if not allow_entries else "strategy_unavailable" if not spec else "market_filter" if not market_allowed(spec) else "signal_expired"
             if allow_entries and spec and market_allowed(spec) and ts-p["ts"]<=max_delay:
+                outcome="invalid_risk"
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
@@ -306,12 +308,14 @@ class DynamicWorker:
                         target_pct=atr/100*management["atr_target_multiple"]
                     else:
                         stop_pct=target_pct=0
+                        outcome="atr_unavailable"
                 execution_symbol=symbol
                 if spec.get("execution",{}).get("pricing")=="bitunix":
                     raw=symbol.split(":",1)[-1].replace("_","")
                     ref=reference_lookup(raw) if reference_lookup else None
                     if not ref or not 0<=ts-ref["ts"]<=2 or ref["price"]<=0:
                         stop_pct=target_pct=0
+                        outcome="reference_unavailable"
                     else:
                         fill=ref["price"]*(1+sign*.0005)
                         execution_symbol="BITUNIX:"+raw
@@ -319,8 +323,10 @@ class DynamicWorker:
                     from research_leases import open_claim_key, try_claim
                     if self.lease_holder and not try_claim(self.db,open_claim_key(p["id"]),self.lease_holder,self.fence_token):
                         continue
-                    self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
+                    opened=self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
+                    outcome="filled" if opened else "ledger_rejected"
                     self.open_cache.pop(execution_symbol,None)
+            log.info("PAPER ENTRY | id=%s strategy=%s symbol=%s outcome=%s signal_age=%.3fs",p["id"][:12],p["account_id"][:12],symbol,outcome,ts-p["ts"])
             self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
