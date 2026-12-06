@@ -23,8 +23,11 @@ def format_result(cmd,d):
         lines=[]
         for i,x in enumerate(d["strategies"][:10],1):
             m=x["metrics"]
-            e=m.get("expectancy_usd")
-            lines.append(f"{i:02d} | {x['hypothesis'][:140]}\n     Closed: {m['closed']} · Expectancy: "+(f"${e:+.2f}" if e is not None else "Pending evidence"))
+            account=x.get("account")
+            balance=f"${account['balance']:.2f}" if account else "Pending"
+            growth=x.get("account_return_pct")
+            change=f"{growth:+.2f}%" if growth is not None else "Pending"
+            lines.append(f"#{x.get('rank',i)} | {x['name']}\nBalance: {balance} ({change})\nClosed: {m['closed']} · Open: {m['open']}"+(" · Paused" if x.get("paused") else ""))
         return "\n\n".join(lines) or "No strategies yet."
     if cmd=="/accounts":
         return "\n".join(f"{x['id'][:10]} | Balance: {x['balance']:.2f} | Equity: {x['equity_before_funding']} | Open: {x['open_positions']}" for x in d["accounts"][:20]) or "No paper accounts yet."
@@ -120,7 +123,7 @@ def poll():
             logging.info("Trade notification check | candidates=%d",len(alerts))
             def account_summary(p):
                 if p.get("account_balance") is None: return "Account statistics unavailable"
-                return (f"🏆 Leaderboard: #{p['leaderboard_rank']} of {p['leaderboard_total']} (default ranking)\n"
+                return (f"🏆 Leaderboard: #{p['leaderboard_rank']} of {p['leaderboard_total']} (account return)\n"
                         f"💳 Balance: ${p['account_balance']:,.2f}\n"
                         f"📈 Account return: {p['account_return_pct']:+.2f}%\n"
                         + (f"📊 Trades today (UTC): {p['daily_trades']}/{p['daily_limit']}\n"
