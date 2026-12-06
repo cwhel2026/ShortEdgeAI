@@ -249,7 +249,7 @@ def main():
                         grouped[symbol]=[]
                     grouped[symbol].append((event_id,trade_id,trade))
                 now_mono=time.monotonic()
-                feature_frames=dynamic.needed_feature_frames
+                feature_frames=tuple(sorted(dynamic.needed_feature_frames))
                 order.sort(key=lambda sym:(0 if sym in open_symbols else 1,sym))
                 for symbol in order:
                     if time.monotonic()>=lease_at:
@@ -288,7 +288,7 @@ def main():
                             continue
                         feature_values=features.observe(symbol,trade,feature_frames)
                         live_range=None
-                        for frame in sorted(frame for (sym,frame) in features.current if sym==symbol):
+                        for frame in feature_frames:
                             bar=features.current.get((symbol,frame))
                             if bar is not None:
                                 live_range=(bar[5],bar[6])
