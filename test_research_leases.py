@@ -39,5 +39,6 @@ def test_idempotency_prevents_duplicate_claims(tmp_path):
     assert try_claim(db, key, "holder", 3)
     assert not try_claim(db, key, "other", 3)
     assert not try_claim(db, key, "holder", 4)
-    assert not try_claim(db, open_claim_key("pos"), "other", 1)
+    assert try_claim(db, open_claim_key("pos"), "holder", 3)
+    assert not try_claim(db, open_claim_key("pos"), "other", 3)
     db.close()
