@@ -172,14 +172,15 @@ def persist_candles(path,symbol,frame,rows,end):
 
 async def warm_venue(venue,universe,path):
     queue=asyncio.Queue()
-    for symbol in universe: queue.put_nowait(symbol)
+    for frame in (3600,14400,86400,60,300,900):
+        for symbol in universe: queue.put_nowait((symbol,frame))
     limiter=asyncio.Lock()
     async with httpx.AsyncClient(timeout=15) as client:
         async def load():
             while True:
-                try: symbol=queue.get_nowait()
+                try: symbol,frame=queue.get_nowait()
                 except asyncio.QueueEmpty: return
-                for frame in FRAMES:
+                if True:
                     try:
                         async with limiter:
                             await asyncio.sleep(.25)
