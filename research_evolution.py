@@ -1,0 +1,233 @@
+"""Forward-only evolution intelligence from closed paper trades (no backtesting)."""
+import json
+import math
+import statistics
+import time
+from collections import Counter, defaultdict
+
+PROFILE_DDL = """CREATE TABLE IF NOT EXISTS research_evolution_profile(
+  strategy_id TEXT PRIMARY KEY,
+  closed INTEGER NOT NULL,
+  confidence TEXT NOT NULL,
+  metrics_json TEXT NOT NULL,
+  regimes_json TEXT NOT NULL,
+  weaknesses_json TEXT NOT NULL,
+  updated_ts DOUBLE PRECISION NOT NULL
+)"""
+
+MIN_OBSERVE = 30
+MIN_PROMOTE = 50
+MIN_PF_PROMOTE = 1.2
+
+
+def ensure_schema(db):
+    db.execute(PROFILE_DDL)
+    db.commit()
+
+
+def _session_bucket(entry_ts):
+    hour = time.gmtime(entry_ts).tm_hour
+    if 0 <= hour < 8:
+        return "asia"
+    if 8 <= hour < 16:
+        return "europe"
+    return "us"
+
+
+def confidence_label(closed, expectancy, profit_factor):
+    if closed < MIN_OBSERVE:
+        return "insufficient_sample"
+    if closed >= MIN_PROMOTE and expectancy is not None and expectancy > 0:
+        if profit_factor is not None and profit_factor >= MIN_PF_PROMOTE:
+            return "promotion_eligible"
+        if profit_factor is not None and profit_factor >= 1.0:
+            return "qualified_observe"
+    if closed >= MIN_OBSERVE and expectancy is not None and expectancy <= 0:
+        return "mutation_watch"
+    return "observe"
+
+
+def analyze_forward_closes(db, strategy_id, limit=500):
+    """Aggregate closed forward trades only for one strategy account."""
+    rows = db.execute(
+        """SELECT p.*, r.planned_risk, r.initial_stop, r.leverage, c.context
+           FROM research_positions p
+           LEFT JOIN research_position_risk r ON r.id=p.id
+           LEFT JOIN research_entry_context c ON c.id=p.id
+           WHERE p.account_id=? AND p.exit_ts IS NOT NULL
+           ORDER BY p.exit_ts DESC LIMIT ?""",
+        (strategy_id, int(limit)),
+    ).fetchall()
+    if not rows:
+        return None
+    pnls = []
+    rs = []
+    regimes = Counter()
+    sessions = Counter()
+    sides = Counter()
+    reasons = Counter()
+    vol_proxy = []
+    wins = 0
+    losses = 0
+    streak = 0
+    max_loss_streak = 0
+    for row in reversed(list(rows)):
+        pnl = float(row["realized"])
+        pnls.append(pnl)
+        if pnl > 0:
+            wins += 1
+            streak = 0
+        else:
+            losses += 1
+            streak += 1
+            max_loss_streak = max(max_loss_streak, streak)
+        sides[row["side"]] += 1
+        reasons[row["reason"] or "unknown"] += 1
+        sessions[_session_bucket(float(row["entry_ts"]))] += 1
+        risk = row["planned_risk"]
+        if risk and float(risk) > 0:
+            rs.append(pnl / float(risk))
+        if row["context"]:
+            try:
+                ctx = json.loads(row["context"])
+                for label in ctx.get("regimes", []):
+                    regimes[str(label)] += 1
+            except (json.JSONDecodeError, TypeError):
+                pass
+        entry, exit_p = float(row["entry"]), float(row["exit_price"])
+        if entry > 0:
+            move = abs(exit_p / entry - 1) * 100
+            vol_proxy.append(move)
+    gains = sum(x for x in pnls if x > 0)
+    loss_sum = -sum(x for x in pnls if x < 0)
+    expectancy = statistics.mean(pnls) if pnls else None
+    pf = gains / loss_sum if loss_sum else None
+    weaknesses = []
+    if reasons.get("stop", 0) > len(pnls) * 0.55:
+        weaknesses.append("stop-heavy exits")
+    if max_loss_streak >= 5:
+        weaknesses.append(f"loss_streak_{max_loss_streak}")
+    if sessions and max(sessions.values()) / len(pnls) > 0.7:
+        weaknesses.append("session_concentration")
+    metrics = {
+        "closed": len(pnls),
+        "wins": wins,
+        "losses": losses,
+        "expectancy_usd": expectancy,
+        "profit_factor": pf,
+        "win_rate": wins / len(pnls) if pnls else None,
+        "avg_r": statistics.mean(rs) if rs else None,
+        "max_loss_streak": max_loss_streak,
+        "stop_rate": reasons.get("stop", 0) / len(pnls),
+        "target_rate": reasons.get("target", 0) / len(pnls),
+        "avg_abs_move_pct": statistics.mean(vol_proxy) if vol_proxy else None,
+        "long_share": sides.get("long", 0) / len(pnls),
+        "short_share": sides.get("short", 0) / len(pnls),
+    }
+    confidence = confidence_label(len(pnls), expectancy, pf)
+    return {
+        "strategy_id": strategy_id,
+        "confidence": confidence,
+        "metrics": metrics,
+        "regimes": dict(regimes),
+        "sessions": dict(sessions),
+        "weaknesses": weaknesses,
+    }
+
+
+def persist_profile(db, profile, now=None):
+    if not profile:
+        return
+    ensure_schema(db)
+    now = now or time.time()
+    with db:
+        db.execute(
+            """INSERT INTO research_evolution_profile VALUES(?,?,?,?,?,?,?)
+               ON CONFLICT(strategy_id) DO UPDATE SET
+                 closed=excluded.closed,
+                 confidence=excluded.confidence,
+                 metrics_json=excluded.metrics_json,
+                 regimes_json=excluded.regimes_json,
+                 weaknesses_json=excluded.weaknesses_json,
+                 updated_ts=excluded.updated_ts""",
+            (
+                profile["strategy_id"],
+                profile["metrics"]["closed"],
+                profile["confidence"],
+                json.dumps(profile["metrics"], sort_keys=True),
+                json.dumps(profile["regimes"], sort_keys=True),
+                json.dumps(profile["weaknesses"]),
+                now,
+            ),
+        )
+
+
+def refresh_profile(db, strategy_id):
+    profile = analyze_forward_closes(db, strategy_id)
+    if profile:
+        persist_profile(db, profile)
+    return profile
+
+
+def platform_summary(db, limit=25):
+    ensure_schema(db)
+    rows = db.execute(
+        """SELECT strategy_id, closed, confidence, metrics_json, regimes_json, weaknesses_json, updated_ts
+           FROM research_evolution_profile ORDER BY updated_ts DESC LIMIT ?""",
+        (int(limit),),
+    ).fetchall()
+    out = []
+    for row in rows:
+        out.append(
+            {
+                "strategy_id": row[0],
+                "closed": int(row[1]),
+                "confidence": row[2],
+                "metrics": json.loads(row[3]),
+                "regimes": json.loads(row[4]),
+                "weaknesses": json.loads(row[5]),
+                "updated_ts": float(row[6]),
+            }
+        )
+    return out
+
+
+def lineage_row(db, strategy_id):
+    reg = db.execute(
+        "SELECT parent_id, hypothesis FROM strategy_registry WHERE id=?",
+        (strategy_id,),
+    ).fetchone()
+    mut = db.execute(
+        "SELECT parent_id, rationale, changes FROM strategy_mutations WHERE strategy_id=?",
+        (strategy_id,),
+    ).fetchone()
+    if not reg:
+        return None
+    return {
+        "strategy_id": strategy_id,
+        "parent_id": reg["parent_id"],
+        "hypothesis": reg["hypothesis"],
+        "mutation_rationale": mut["rationale"] if mut else None,
+        "mutation_changes": mut["changes"] if mut else None,
+    }
+
+
+def ancestry_summary(db, limit=20):
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS strategy_mutations(
+        strategy_id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, evidence_id TEXT NOT NULL,
+        rationale TEXT NOT NULL, changes TEXT NOT NULL)"""
+    )
+    db.commit()
+    rows = db.execute(
+        """SELECT s.id, s.parent_id, m.rationale
+           FROM strategy_registry s
+           LEFT JOIN strategy_mutations m ON m.strategy_id=s.id
+           WHERE s.parent_id IS NOT NULL
+           ORDER BY s.created_ts DESC LIMIT ?""",
+        (int(limit),),
+    ).fetchall()
+    return [
+        {"strategy_id": r[0], "parent_id": r[1], "mutation_rationale": r[2]}
+        for r in rows
+    ]

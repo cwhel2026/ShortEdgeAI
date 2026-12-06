@@ -65,7 +65,10 @@ def generate(path,day=None,config=None):
         try:
             memory=f.research_memory()
             from research_stats_incremental import leaderboard_snapshot
+            from research_evolution import platform_summary, ancestry_summary
             memory["forward_leaderboard"]=leaderboard_snapshot(f.db,limit=30)
+            memory["forward_evolution"]=platform_summary(f.db,limit=20)
+            memory["ancestry_recent"]=ancestry_summary(f.db,limit=20)
             failed,successful,parent_context=evolution_context(memory)
             f.db.execute("CREATE TABLE IF NOT EXISTS research_rejections(fingerprint TEXT PRIMARY KEY, reason TEXT NOT NULL, attempts INTEGER NOT NULL)")
             f.db.commit()
