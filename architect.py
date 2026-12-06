@@ -57,7 +57,7 @@ def generate(path,day=None,config=None):
             reasons={}
             for attempt in range(3):
                 prompt["remaining_candidates"]=count-len(accepted)
-                if config:
+                if set(config)-{"count"}:
                     prompt["experiment"]=config
                     prompt["research_requirements"]="Follow experiment direction, style, strictness and daily target. Minimum trades are aspirational, never forced. Use only available features and coherent hypotheses. Execution settings are attached by the server, not by the model."
                 prompt["task"]="Return a JSON object with candidates array. Each candidate must have spec object, hypothesis string, parent_id null or existing ID. Return up to remaining_candidates distinct definitions. parent_id MUST be null or an exact string ID from failed_parents or qualified_parents; if neither list contains IDs, all parents must be null. Rule feature and op must be strings, frame an integer, value a number. Forward testing only."
@@ -73,7 +73,7 @@ def generate(path,day=None,config=None):
                         if not isinstance(c,dict) or not isinstance(c.get("spec"),dict) or not isinstance(c.get("hypothesis"),str):
                             raise ValueError("Candidate must contain spec object and hypothesis string")
                         from factory import validate
-                        if config:
+                        if set(config)-{"count"}:
                             spec=c["spec"]
                             if config.get("direction","ai")!="ai" and spec.get("direction")!=config["direction"]:
                                 raise ValueError("Direction mismatch")
