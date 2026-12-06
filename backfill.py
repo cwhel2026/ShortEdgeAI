@@ -39,8 +39,6 @@ def page(client,symbol,frame,end,invalid_counts=None):
                 key=(symbol,frame)
                 invalid_counts[key]=invalid_counts.get(key,0)+1
                 count=invalid_counts[key]
-                if count in (1,10) or count % 100 == 0:
-                    logging.warning("Invalid candle source data | symbol=%s frame=%s count=%d sample=%s",symbol,frame,count,values)
             continue
         rows.append((ts,*values))
     return rows

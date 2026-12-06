@@ -117,8 +117,11 @@ def main():
     from storage import connect
     db=connect(path)
     try:
+        last_wait_log=0.0
         while not db.execute("SELECT pg_try_advisory_lock(824612061) AS acquired").fetchone()["acquired"]:
-            logging.info("Waiting for previous Telegram polling instance")
+            if time.monotonic()-last_wait_log>=30:
+                logging.info("Waiting for previous Telegram polling instance")
+                last_wait_log=time.monotonic()
             time.sleep(5)
         poll()
     finally:
