@@ -353,7 +353,7 @@ class DynamicWorker:
             if state=="awaiting_capacity":
                 counts["awaiting_capacity"]+=1
                 continue
-            if not self.capacity.evaluable(account):
+            if state not in (None,"active_forward_test","awaiting_indicators"):
                 counts["awaiting_capacity"]+=1
                 continue
             spec,frames=self.catalog[account]
@@ -370,7 +370,8 @@ class DynamicWorker:
                 details=counts.setdefault("missing_features",{})
                 for name in missing: details[name]=details.get(name,0)+1
                 label=sorted(missing)[0]
-                self.capacity.mark_awaiting_indicators(account,label)
+                if state!="awaiting_indicators":
+                    self.capacity.mark_awaiting_indicators(account,label)
                 continue
             if state=="awaiting_indicators":
                 self.capacity.set_state(account,"active_forward_test","indicators_ready")
