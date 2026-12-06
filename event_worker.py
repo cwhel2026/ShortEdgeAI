@@ -74,9 +74,12 @@ def main():
                 eligible=set(json.loads(eligible_raw)) if eligible_raw else set()
                 rank_raw=bus.get("shortedge:market_ranks")
                 market_ranks=json.loads(rank_raw) if rank_raw else {}
+                reference_cache={}
                 def reference_lookup(raw):
-                    value=bus.get("shortedge:bitunix_reference:"+raw)
-                    return json.loads(value) if value else None
+                    if raw not in reference_cache:
+                        value=bus.get("shortedge:bitunix_reference:"+raw)
+                        reference_cache[raw]=json.loads(value) if value else None
+                    return reference_cache[raw]
                 for event_id,symbol,trade_id,trade in batch:
                     fresh=entry_is_fresh(trade.ts,time.time())
                     if not fresh: stale_entries+=1
@@ -106,7 +109,7 @@ def main():
                             retry_at[key]=time.monotonic()+30
                             end=int(trade.ts//frame)*frame
                             history=features.history[key]
-                            if len(history)>=26 and history[-1][0]==int(end//frame)-1: continue
+                            if len(history)>=26 and history[-1][0]==int(end//frame)-1 and all(b[0]==a[0]+1 for a,b in zip(history,list(history)[1:])): continue
                             rows=list(candle_store.series(symbol,frame,end-256*frame,end))
                             merged={int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows}
                             merged.update({bar[0]:bar for bar in history if (bar[0]+1)*frame<=end})
@@ -115,7 +118,7 @@ def main():
                             while bucket in merged and len(contiguous)<256:
                                 contiguous.append(merged[bucket])
                                 bucket-=1
-                            if len(contiguous)<=len(history) and history and history[-1][0]==int(end//frame)-1: continue
+                            if len(contiguous)==len(history) and all(a[0]==b[0] for a,b in zip(reversed(contiguous),history)): continue
                             if not contiguous: continue
                             history.clear()
                             features.zones.pop(key,None)
