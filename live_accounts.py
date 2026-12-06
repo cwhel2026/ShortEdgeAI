@@ -16,6 +16,7 @@ class LiveAccounts:
         CREATE TABLE IF NOT EXISTS live_tokens(token_hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, owner_id TEXT NOT NULL, expires REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_credentials(telegram_id TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, updated_ts REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_preferences(telegram_id TEXT PRIMARY KEY, strategy_id TEXT NOT NULL, settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS live_verifications(telegram_id TEXT PRIMARY KEY, credential_ts REAL NOT NULL, checked_ts REAL NOT NULL, outcome TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS live_paused(telegram_id TEXT PRIMARY KEY);
         """)
         self.db.commit()
@@ -46,7 +47,9 @@ class LiveAccounts:
             if not row or not self.member(row["owner_id"]): raise ValueError("Invalid or expired connection")
             self.db.execute("INSERT INTO live_credentials VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET ciphertext=excluded.ciphertext,updated_ts=excluded.updated_ts",(row["owner_id"],cipher,time.time()))
     def status(self,owner):
-        return {"enrolled":self.member(owner),"credentials_saved":bool(self.db.execute("SELECT 1 FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()),"exchange_verified":False,"execution_enabled":False}
+        row=self.db.execute("SELECT v.checked_ts,v.outcome FROM live_verifications v JOIN live_credentials c ON c.telegram_id=v.telegram_id AND c.updated_ts=v.credential_ts WHERE v.telegram_id=?",(str(owner),)).fetchone()
+        verified=bool(row and row["outcome"]=="verified" and 0<=time.time()-row["checked_ts"]<900)
+        return {"enrolled":self.member(owner),"credentials_saved":bool(self.db.execute("SELECT 1 FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()),"exchange_verified":verified,"verification_checked_at":row["checked_ts"] if row else None,"verification_outcome":row["outcome"] if row else "not_checked","execution_enabled":False}
     def disconnect(self,owner):
         with self.db:
             self.db.execute("DELETE FROM live_credentials WHERE telegram_id=?",(str(owner),))
@@ -55,6 +58,21 @@ class LiveAccounts:
             self.db.execute("DELETE FROM live_tokens WHERE owner_id=? AND purpose='connect'",(str(owner),))
 
     def balance(self,owner):
+        row=self.db.execute("SELECT updated_ts FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()
+        if not row: raise ValueError("No credentials")
+        try:
+            result=self._balance(owner)
+        except Exception:
+            self._record_verification(owner,row["updated_ts"],"failed")
+            raise ValueError("Bitunix verification failed; check credentials, permissions and IP restrictions") from None
+        self._record_verification(owner,row["updated_ts"],"verified")
+        return result
+
+    def _record_verification(self,owner,credential_ts,outcome):
+        with self.db:
+            self.db.execute("INSERT INTO live_verifications VALUES(?,?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET credential_ts=excluded.credential_ts,checked_ts=excluded.checked_ts,outcome=excluded.outcome",(str(owner),credential_ts,time.time(),outcome))
+
+    def _balance(self,owner):
         import json,httpx
         from cryptography.fernet import Fernet
         from decimal import Decimal
@@ -65,7 +83,7 @@ class LiveAccounts:
         ts=str(int(time.time()*1000))
         signature=digest(digest(nonce+ts+keys["key"]+"marginCoinUSDT")+keys["secret"])
         with httpx.Client(timeout=10,follow_redirects=False,trust_env=False) as client:
-            response=client.get("https://fapi.bitunix.com/api/v1/futures/account",params={"marginCoin":"USDT"},headers={"api-key":keys["key"],"nonce":nonce,"timestamp":ts,"sign":signature})
+            response=client.get("https://fapi.bitunix.com/api/v1/futures/account",params={"marginCoin":"USDT"},headers={"api-key":keys["key"],"nonce":nonce,"timestamp":ts,"sign":signature,"Content-Type":"application/json"})
             response.raise_for_status()
             payload=response.json()
         if str(payload.get("code"))!="0": raise ValueError("Exchange rejected connection")
@@ -78,9 +96,12 @@ class LiveAccounts:
     def configure(self,owner,strategy,capital,risk,leverage,positions,loss):
         import math,json
         if not self.member(owner): raise ValueError("Not enrolled")
+        if type(leverage) is not int or type(positions) is not int: raise ValueError("Leverage and positions must be integers")
         if not all(math.isfinite(x) for x in (capital,risk,loss)) or not (0<capital<=100000 and 0<risk<=5 and 0<loss<=10 and 1<=leverage<=10 and 1<=positions<=5): raise ValueError("Invalid risk settings")
         row=self.db.execute("SELECT initial_balance FROM research_accounts WHERE id=?",(strategy,)).fetchone()
         if not row or row["initial_balance"]!=1000: raise ValueError("Unknown strategy")
+        if self.db.execute("SELECT 1 FROM research_retired WHERE id=? UNION SELECT 1 FROM research_paused WHERE id=?",(strategy,strategy)).fetchone():
+            raise ValueError("Strategy is paused or retired")
         settings={"capital":capital,"risk_pct":risk,"leverage":leverage,"max_positions":positions,"daily_loss_pct":loss,"execution_enabled":False}
         with self.db:
             self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(str(owner),strategy,json.dumps(settings)))
