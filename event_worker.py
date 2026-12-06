@@ -103,7 +103,7 @@ def restore_symbol_from_redis(features,bus,state_key,symbol,trade_ts):
                 features.calculate(symbol,frame,h,persist=False)
         if h:
             features.persist_frame(symbol,frame)
-    return True
+    return any(features.history.get((symbol,int(frame))) for frame,_ in json.loads(saved))
 
 def warmup_symbol_frames(features,candle_store,symbol,trade_ts,frames=CANDLE_FRAMES):
     for frame in frames:
@@ -118,7 +118,7 @@ def readiness_snapshot(features,now):
         venue=symbol.split(":",1)[0] if ":" in symbol else "BITUNIX"
         counts=readiness.setdefault(venue,{}).setdefault(str(frame),{"series":0,"ready":0})
         counts["series"]+=1
-        if len(bars)>=26 and bars[-1][0]==int(now//frame)-1:
+        if history_ready(bars,frame,int(now//frame)*frame):
             counts["ready"]+=1
     for venue,frames in readiness.items():
         for frame,counts in frames.items():
