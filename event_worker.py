@@ -28,8 +28,8 @@ def candle_symbol(symbol):
     return symbol.split(":", 1)[-1].replace("_", "")
 
 def candle_series(store, symbol, frame, start, end):
-    """Read either venue-qualified warmup candles or legacy raw candles."""
-    keys=[symbol, candle_symbol(symbol)]
+    """Read venue-specific candles; raw legacy candles belong to Bitunix."""
+    keys=[symbol] if ":" in symbol and not symbol.startswith("BITUNIX:") else list(dict.fromkeys([symbol,candle_symbol(symbol)]))
     best=[]
     for key in keys:
         rows=list(store.series(key, frame, start, end))
