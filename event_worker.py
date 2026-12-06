@@ -193,7 +193,7 @@ def main():
     warmed=set()
     retry_at={}
     warm_recovered=0
-    state_key="shortedge:completed_features:v2"
+    state_key="shortedge:completed_features:v3:venue_isolated"
     dirty_symbols=set()
     legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
     legacy_exposed=set()
@@ -270,7 +270,7 @@ def main():
                     last_trade=events[0][2]
                     has_exposure=symbol in open_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
-                    run_dynamic=dynamic.catalog and (has_exposure or entries_ok)
+                    run_dynamic=has_exposure or (bool(dynamic.catalog) and entries_ok)
                     if run_dynamic and symbol not in warmed:
                         if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
                             warm_recovered+=1
