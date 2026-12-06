@@ -298,6 +298,10 @@ def main():
                             skipped_symbols+=1
                             count+=1
                             continue
+                        if has_exposure and not entries_ok:
+                            dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True)
+                            count+=1
+                            continue
                         feature_values=features.observe(symbol,trade,feature_frames)
                         # The stream contains individual trades. A cumulative candle
                         # range may include prices before a position was opened.
