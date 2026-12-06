@@ -165,9 +165,9 @@ class DynamicWorker:
             self.compiled={account:compile_entries(spec) for account,(spec,_) in catalog.items()}
             self.last_bars.clear()
             log.info("Strategy catalog refreshed | active=%d",len(catalog))
+            self.routing_index=StrategyRoutingIndex.from_catalog(catalog)
         self.catalog=catalog
         self.frame_index=index
-        self.routing_index=StrategyRoutingIndex.from_catalog(catalog)
         self.capacity.sync_catalog(catalog.keys())
         self.refresh_at=now+5
     def activate(self,id,spec):
