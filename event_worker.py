@@ -50,6 +50,7 @@ def main():
     stale_entries=0
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.)
     last=time.monotonic()
+    snapshot_at=last+10
     log.info("Redis execution worker started; single replica required")
     try:
         while True:
@@ -102,6 +103,7 @@ def main():
                             retry_at[symbol,frame]=time.monotonic()+30
                             features.warm(symbol,frame,candle_store.series(symbol,frame,end-256*frame,end),trade.ts)
                         warmed.add(symbol)
+                        dirty_symbols.add(symbol)
                     if dynamic.catalog:
                         for frame in (60,300,900,3600,14400,86400):
                             key=(symbol,frame)
@@ -144,6 +146,18 @@ def main():
                     pipe.xdel(STREAM,*ids)
                     pipe.execute()
                 timings["redis"]+=time.monotonic()-started
+            if time.monotonic()>=snapshot_at:
+                snapshot_at=time.monotonic()+10
+                if dirty_symbols:
+                    by_symbol={}
+                    for (sym,frame),bars in features.history.items():
+                        if sym in dirty_symbols and bars: by_symbol.setdefault(sym,[]).append([frame,list(bars)])
+                    with bus.pipeline(transaction=False) as pipe:
+                        for symbol in dirty_symbols:
+                            state=by_symbol.get(symbol,[])
+                            if state: pipe.hset(state_key,symbol,json.dumps(state))
+                        pipe.execute()
+                    dirty_symbols.clear()
             if time.monotonic()-last>=60:
                 log.info("EXECUTION | processed=%d | queue=%d | active_scanners=%d",count,bus.xlen(STREAM),len(dynamic.catalog))
                 oldest=bus.xrange(STREAM,count=1)
@@ -161,16 +175,6 @@ def main():
                 stale_entries=0
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
                 warm_recovered=0
-                if dirty_symbols:
-                    by_symbol={}
-                    for (sym,frame),bars in features.history.items():
-                        if sym in dirty_symbols and bars: by_symbol.setdefault(sym,[]).append([frame,list(bars)])
-                    with bus.pipeline(transaction=False) as pipe:
-                        for symbol in dirty_symbols:
-                            state=by_symbol.get(symbol,[])
-                            if state: pipe.hset(state_key,symbol,json.dumps(state))
-                        pipe.execute()
-                    dirty_symbols.clear()
                 count=0
                 timings=dict.fromkeys(timings,0.)
                 last=time.monotonic()
