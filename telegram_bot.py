@@ -8,8 +8,8 @@ COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/ac
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
 MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour quantitative research command centre.\n\n🧪 Paper research only · Live trading disabled\n\nChoose a section below."
-BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"]]
-LABELS={"📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
+BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"],["🔄 Reverse strategy"]]
+LABELS={"🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
 HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
@@ -85,6 +85,7 @@ def poll():
         api_failures=0
         api_down=False
         next_check=0
+        reverse_pending=None
         def notify(message):
             tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
         def check_notifications():
@@ -167,6 +168,36 @@ def poll():
                     cmd=command(m.get("text",""))
                     reply=MENU
                     keyboard=KEYBOARD
+                    if cmd=="/reverse":
+                        reverse_pending=None
+                        try:
+                            query=m.get("text","").strip().split()
+                            response=client.get(base+"/research/leaderboard",headers=auth)
+                            response.raise_for_status()
+                            rows=response.json()["strategies"]
+                            if len(query)==1:
+                                losers=[x for x in rows if x.get("account") and x["account"]["initial_balance"]==1000 and x["account"]["balance"]<1000]
+                                losers.sort(key=lambda x:x["account"]["balance"])
+                                reply="🔄 REVERSE STRATEGY\nChoose an account by ID using /reverse ID\n\n"+"\n".join(f"{x['id'][:12]} | {x['name']} | ${x['account']['balance']:.2f}" for x in losers[:15])
+                            else:
+                                matches=[x for x in rows if x["id"].startswith(query[1].lower()) and x.get("account") and x["account"]["initial_balance"]==1000]
+                                if len(matches)!=1: reply="Use a unique strategy ID from /reverse."
+                                else:
+                                    x=matches[0]
+                                    reverse_pending=(x["id"],time.monotonic()+120)
+                                    reply=f"Reverse {x['name']} ({x['id'][:12]})?\nCurrent balance: ${x['account']['balance']:.2f}\nNew account: $1,000. Original entries paused; open trades remain managed.\nSend /confirmreverse within 2 minutes."
+                        except Exception: reply="Unable to load strategies."
+                    if cmd=="/confirmreverse":
+                        pending=reverse_pending
+                        reverse_pending=None
+                        if not pending or time.monotonic()>pending[1]: reply="Confirmation expired. Use /reverse again."
+                        else:
+                            try:
+                                response=client.post(base+"/research/strategies/"+pending[0]+"/reverse",headers=auth)
+                                response.raise_for_status()
+                                result=response.json()
+                                reply=f"🔄 {'Reverse strategy created' if result['created'] else 'Reverse strategy already exists'}\nID: {result['id'][:12]}\nBalance: ${result['balance']:.2f}"
+                            except Exception: reply="Reverse request failed. Check /reverse before retrying."
                     if cmd=="/confirm":
                         reply="✨ GENERATE STRATEGIES\n\nCreate up to 20 new research hypotheses? This uses your OpenAI API balance."
                         keyboard=CONFIRM
