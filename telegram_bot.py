@@ -32,6 +32,8 @@ def format_result(cmd,d):
 
 def command(text):
     if text.strip() in LABELS: return LABELS[text.strip()]
+    if text.strip()=="✅ Confirm reversal": return "/confirmreverse"
+    if text.strip().startswith("Reverse ID: "): return "/reverse"
     text=text.strip().lower()
     if text.startswith("/"): return text.split()[0].split("@")[0]
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
@@ -168,24 +170,32 @@ def poll():
                     cmd=command(m.get("text",""))
                     reply=MENU
                     keyboard=KEYBOARD
+                    if cmd=="/start": reverse_pending=None
                     if cmd=="/reverse":
                         reverse_pending=None
                         try:
-                            query=m.get("text","").strip().split()
+                            raw=m.get("text","").strip()
+                            query=["/reverse"] if LABELS.get(raw)=="/reverse" else ["/reverse",raw.split()[2]] if raw.startswith("Reverse ID: ") and len(raw.split())>=3 else raw.split()
                             response=client.get(base+"/research/leaderboard",headers=auth)
                             response.raise_for_status()
                             rows=response.json()["strategies"]
                             if len(query)==1:
-                                losers=[x for x in rows if x.get("account") and x["account"]["initial_balance"]==1000 and x["account"]["balance"]<1000]
+                                reversed_ids={x.get("reverse_of") for x in rows if x.get("account")}
+                                losers=[x for x in rows if x.get("account") and x["account"]["initial_balance"]==1000 and x["account"]["balance"]<1000 and x["id"] not in reversed_ids]
                                 losers.sort(key=lambda x:x["account"]["balance"])
-                                reply="🔄 REVERSE STRATEGY\nChoose an account by ID using /reverse ID\n\n"+"\n".join(f"{x['id'][:12]} | {x['name']} | ${x['account']['balance']:.2f}" for x in losers[:15])
+                                losers=losers[:15]
+                                reply="🔄 REVERSE STRATEGY\nWorst-performing accounts by balance return. Select an account below.\n\n"+"\n\n".join(f"#{rows.index(x)+1} | {x['name']}\n${x['account']['balance']:.2f} | {(x['account']['balance']/1000-1)*100:+.2f}% | {x['metrics']['closed']} closed\nID: {x['id'][:12]}" for x in losers)
+                                if losers:
+                                    keyboard={"keyboard":[[{"text":f"Reverse ID: {x['id'][:12]} | {(x['account']['balance']/1000-1)*100:+.2f}%"}] for x in losers]+[[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
+                                else: reply="No eligible losing accounts without an existing reversal."
                             else:
                                 matches=[x for x in rows if x["id"].startswith(query[1].lower()) and x.get("account") and x["account"]["initial_balance"]==1000]
                                 if len(matches)!=1: reply="Use a unique strategy ID from /reverse."
                                 else:
                                     x=matches[0]
                                     reverse_pending=(x["id"],time.monotonic()+120)
-                                    reply=f"Reverse {x['name']} ({x['id'][:12]})?\nCurrent balance: ${x['account']['balance']:.2f}\nNew account: $1,000. Original entries paused; open trades remain managed.\nSend /confirmreverse within 2 minutes."
+                                    reply=f"Reverse {x['name']} ({x['id'][:12]})?\nCurrent balance: ${x['account']['balance']:.2f}\nNew account: $1,000. Original entries paused; open trades remain managed.\nConfirm within 2 minutes."
+                                    keyboard={"keyboard":[[{"text":"✅ Confirm reversal"},{"text":"🏠 Main menu"}]],"resize_keyboard":True,"one_time_keyboard":True}
                         except Exception: reply="Unable to load strategies."
                     if cmd=="/confirmreverse":
                         pending=reverse_pending
