@@ -1,0 +1,27 @@
+"""Pure hypothetical sizing. Never submits orders or accesses credentials."""
+from decimal import Decimal, ROUND_DOWN
+
+def number(value):
+    n=Decimal(str(value))
+    if not n.is_finite(): raise ValueError("Nonfinite input")
+    return n
+
+def preview(settings,contract,entry,stop,target,side,available,fee="0.0006",slippage="0.001"):
+    if contract.get("symbolStatus")!="OPEN" or contract.get("isApiSupported") is not True:
+        raise ValueError("Contract unavailable")
+    entry,stop,target,available,fee,slippage=map(number,(entry,stop,target,available,fee,slippage))
+    capital,risk,leverage=map(number,(settings["capital"],settings["risk_pct"],settings["leverage"]))
+    if not (entry>0 and stop>0 and target>0 and available>0 and capital>0 and 0<risk<=5 and 0<=fee<1 and 0<=slippage<1):
+        raise ValueError("Invalid sizing inputs")
+    if not (side=="long" and stop<entry<target or side=="short" and target<entry<stop):
+        raise ValueError("Invalid protective distances")
+    if not number(contract["minLeverage"])<=leverage<=number(contract["maxLeverage"]):
+        raise ValueError("Unsupported leverage")
+    precision=contract["basePrecision"]
+    if type(precision) is not int or not 0<=precision<=18: raise ValueError("Invalid precision")
+    budget=min(capital,available)
+    unit_loss=abs(entry-stop)+(entry+stop)*(fee+slippage)
+    quantity=min(budget*risk/100/unit_loss,budget/(entry/leverage+entry*(fee+slippage)),number(contract["maxMarketOrderVolume"]))
+    quantity=quantity.quantize(Decimal(1).scaleb(-precision),rounding=ROUND_DOWN)
+    if quantity<=0 or quantity<number(contract["minTradeVolume"]): raise ValueError("Below exchange minimum")
+    return {"quantity":str(quantity),"estimated_loss":str(quantity*unit_loss),"margin":str(quantity*entry/leverage),"execution_enabled":False}
