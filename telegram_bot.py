@@ -172,7 +172,7 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
-                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect") or raw=="🔗 Connect account":
+                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk") or raw=="🔗 Connect account":
                         from live_accounts import LiveAccounts
                         store=LiveAccounts(os.environ["DATABASE_URL"])
                         try:
@@ -190,10 +190,25 @@ def poll():
                             elif raw=="/disconnect":
                                 store.disconnect(owner)
                                 reply="Saved credentials removed. Revoke the API key on Bitunix as well."
+                            elif raw=="/balance" and store.member(owner):
+                                result=store.balance(owner)
+                                reply="Bitunix connection verified. Available USDT: "+result["available_usdt"]+"\nOrders disabled."
+                            elif raw=="/select" and store.member(owner):
+                                response=client.get(base+"/research/leaderboard",headers=auth)
+                                response.raise_for_status()
+                                rows=[x for x in response.json()["strategies"] if x.get("account") and x["account"]["initial_balance"]==1000 and not x.get("retirement") and not x.get("paused")]
+                                reply="Select strategy for dry-run configuration:\n"+"\n".join(f"{x['id'][:12]} | {x['name']}" for x in rows[:15])+"\n/risk ID capital risk% leverage positions daily-loss%"
+                            elif raw.startswith("/risk ") and store.member(owner):
+                                _,prefix,capital,risk,lev,pos,loss=raw.split()
+                                if len(prefix)<12: raise ValueError("Use strategy ID")
+                                rows=store.db.execute("SELECT id FROM research_accounts WHERE id LIKE ?",(prefix+"%",)).fetchall()
+                                if len(rows)!=1: raise ValueError("Ambiguous strategy")
+                                settings=store.configure(owner,rows[0]["id"],float(capital),float(risk),int(lev),int(pos),float(loss))
+                                reply="Dry-run preferences saved. No orders enabled."
                             elif raw=="/mylive":
                                 status=store.status(owner)
                                 reply="Credentials saved: "+str(status["credentials_saved"])+"\nExchange verified: No\nOrders disabled."
-                            else: reply="Private account menu: /connect /mylive /disconnect" if store.member(owner) else "Invitation required."
+                            else: reply="Private account menu: /connect /balance /select /risk /mylive /disconnect" if store.member(owner) else "Invitation required."
                         except Exception: reply="Account request unavailable or expired."
                         finally: store.close()
                         tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True}})
