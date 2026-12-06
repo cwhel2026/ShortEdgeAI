@@ -37,6 +37,22 @@ def command(text):
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
 
 def main():
+    # Session-scoped lock prevents overlapping Railway polling deployments.
+    path=os.environ.get("DATABASE_URL")
+    if not path:
+        logging.warning("Telegram database lock unavailable; relying on single replica")
+        return poll()
+    from storage import connect
+    db=connect(path)
+    try:
+        while not db.execute("SELECT pg_try_advisory_lock(824612061) AS acquired").fetchone()["acquired"]:
+            logging.info("Waiting for previous Telegram polling instance")
+            time.sleep(5)
+        poll()
+    finally:
+        db.close()
+
+def poll():
     logging.getLogger("httpx").setLevel(logging.CRITICAL)
     logging.getLogger("httpcore").setLevel(logging.CRITICAL)
     token=os.environ["TELEGRAM_BOT_TOKEN"]
