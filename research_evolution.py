@@ -49,11 +49,16 @@ def confidence_label(closed, expectancy, profit_factor):
 
 def analyze_forward_closes(db, strategy_id, limit=500):
     """Aggregate closed forward trades only for one strategy account."""
+    from research_position_excursions import ensure_schema as ensure_excursions
+
+    ensure_excursions(db)
     rows = db.execute(
-        """SELECT p.*, r.planned_risk, r.initial_stop, r.leverage, c.context
+        """SELECT p.*, r.planned_risk, r.initial_stop, r.leverage, c.context,
+                  e.mfe_pct, e.mae_pct
            FROM research_positions p
            LEFT JOIN research_position_risk r ON r.id=p.id
            LEFT JOIN research_entry_context c ON c.id=p.id
+           LEFT JOIN research_position_excursions e ON e.id=p.id
            WHERE p.account_id=? AND p.exit_ts IS NOT NULL
            ORDER BY p.exit_ts DESC LIMIT ?""",
         (strategy_id, int(limit)),
@@ -67,13 +72,25 @@ def analyze_forward_closes(db, strategy_id, limit=500):
     sides = Counter()
     reasons = Counter()
     vol_proxy = []
+    symbols = Counter()
+    mfes = []
+    maes = []
     wins = 0
     losses = 0
     streak = 0
     max_loss_streak = 0
+    equity = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    span_h = 0.0
+    if len(rows) >= 2:
+        span_h = max(0, (float(rows[0]["exit_ts"]) - float(rows[-1]["entry_ts"])) / 3600)
     for row in reversed(list(rows)):
         pnl = float(row["realized"])
         pnls.append(pnl)
+        equity += pnl
+        peak = max(peak, equity)
+        max_dd = max(max_dd, peak - equity)
         if pnl > 0:
             wins += 1
             streak = 0
@@ -82,7 +99,12 @@ def analyze_forward_closes(db, strategy_id, limit=500):
             streak += 1
             max_loss_streak = max(max_loss_streak, streak)
         sides[row["side"]] += 1
+        symbols[row["symbol"]] += 1
         reasons[row["reason"] or "unknown"] += 1
+        if row["mfe_pct"] is not None:
+            mfes.append(float(row["mfe_pct"]))
+        if row["mae_pct"] is not None:
+            maes.append(float(row["mae_pct"]))
         sessions[_session_bucket(float(row["entry_ts"]))] += 1
         risk = row["planned_risk"]
         if risk and float(risk) > 0:
@@ -109,6 +131,12 @@ def analyze_forward_closes(db, strategy_id, limit=500):
         weaknesses.append(f"loss_streak_{max_loss_streak}")
     if sessions and max(sessions.values()) / len(pnls) > 0.7:
         weaknesses.append("session_concentration")
+    if mfes and maes and statistics.mean(mfes) < statistics.mean(maes) * 0.6:
+        weaknesses.append("adverse_excursion_dominance")
+    if mfes and maes and statistics.mean(mfes) > 0:
+        eff = statistics.mean(maes) / statistics.mean(mfes)
+        if eff > 1.4:
+            weaknesses.append("poor_sl_tp_efficiency")
     metrics = {
         "closed": len(pnls),
         "wins": wins,
@@ -123,6 +151,11 @@ def analyze_forward_closes(db, strategy_id, limit=500):
         "avg_abs_move_pct": statistics.mean(vol_proxy) if vol_proxy else None,
         "long_share": sides.get("long", 0) / len(pnls),
         "short_share": sides.get("short", 0) / len(pnls),
+        "max_drawdown_usd": max_dd,
+        "trades_per_day": len(pnls) / max(span_h / 24, 1 / 24),
+        "avg_mfe_pct": statistics.mean(mfes) if mfes else None,
+        "avg_mae_pct": statistics.mean(maes) if maes else None,
+        "symbol_count": len(symbols),
     }
     confidence = confidence_label(len(pnls), expectancy, pf)
     return {
@@ -131,6 +164,7 @@ def analyze_forward_closes(db, strategy_id, limit=500):
         "metrics": metrics,
         "regimes": dict(regimes),
         "sessions": dict(sessions),
+        "symbols": dict(symbols),
         "weaknesses": weaknesses,
     }
 

@@ -13,12 +13,14 @@ def ops_snapshot(db, execution_metrics=None):
     execution_metrics = execution_metrics or {}
     retired = _safe_count(db, "SELECT count(*) FROM research_retired")
     dynamic_active = _safe_count(db, "SELECT count(*) FROM dynamic_active")
+    registered = _safe_count(db, "SELECT count(*) FROM strategy_registry")
     open_positions = _safe_count(
         db, "SELECT count(*) FROM research_positions WHERE exit_ts IS NULL"
     )
     return {
         "retired_count": int(retired),
         "dynamic_active": int(dynamic_active),
+        "registered_strategies": int(registered),
         "open_positions": int(open_positions),
         "evaluation_throughput_eps": execution_metrics.get("throughput_eps"),
         "active_scanners": execution_metrics.get("active_scanners"),
@@ -29,10 +31,15 @@ def ops_snapshot(db, execution_metrics=None):
         "limit_model": {
             "per_strategy_account": [
                 "balance",
+                "equity_estimate",
                 "daily_max",
+                "daily_loss_pct",
                 "max_positions",
                 "risk_pct",
+                "open_margin",
                 "max_exposure",
+                "fees_today",
+                "daily_realized",
                 "cooldown",
             ],
             "platform_global": [

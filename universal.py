@@ -54,59 +54,69 @@ class UniversalLedger:
             raise ValueError("Invalid fill")
         if not (qty>0 and fee>=0 and expires>ts and (0<stop<price<target if side=="long" else 0<target<price<stop)):
             raise ValueError("Invalid risk")
+        from research_account_guard import lock_strategy_account_for_entry, release_strategy_account_lock
+        from research_account_limits import account_risk_snapshot
         with self.db:
-            from research_account_guard import lock_strategy_account_for_entry
-            lock_strategy_account_for_entry(self.db, account)
-            self.db.execute("UPDATE research_accounts SET balance=balance WHERE id=?",(account,))
-            a=self.db.execute("SELECT * FROM research_accounts WHERE id=?",(account,)).fetchone()
-            if a is None:
-                raise ValueError("Unknown account")
-            if self.db.execute("SELECT 1 FROM research_retired WHERE id=?",(account,)).fetchone(): return False
-            if self.db.execute("SELECT 1 FROM research_paused WHERE id=?",(account,)).fetchone(): return False
-            day_start=math.floor(ts/86400)*86400
-            daily=self.db.execute("SELECT count(*) FROM research_positions WHERE account_id=? AND entry_ts>=? AND entry_ts<?",(account,day_start,day_start+86400)).fetchone()[0]
-            if daily>=config.get("daily_max",6):
-                self._log_rejection(account,"daily_limit")
-                return False
-            exposure=self.db.execute("SELECT coalesce(sum(entry*qty),0),count(*) FROM research_positions WHERE account_id=? AND exit_ts IS NULL",(account,)).fetchone()
-            used,count=exposure[0],exposure[1]
-            if count>=config.get("max_positions",max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3")))):
-                self._log_rejection(account,"position_limit")
-                return False
-            raw=symbol.split(":",1)[-1].replace("_","")
-            aliases=(raw,"BITUNIX:"+raw,"BINANCE:"+raw,"MEXC:"+raw)
-            if self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?) AND exit_ts IS NULL",(account,*aliases)).fetchone():
-                return False
-            # Cooldown is based on the most recent completed position in this market.
-            hold=expires-ts
-            cooldown=config.get("cooldown",60 if hold<=300 else 900 if hold<=14400 else 3600)
-            if config.get("one_per_day") and self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?) AND entry_ts>=? AND entry_ts<?",(account,*aliases,day_start,day_start+86400)).fetchone():
-                return False
-            last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?)",(account,*aliases)).fetchone()[0]
-            if last is not None and ts-last<cooldown:
-                return False
-            # Legacy accounts are preserved but cannot take new entries.
-            if a["initial_balance"]!=1000 or a["balance"]<=0:
-                return False
-            sign=1 if side=="long" else -1
-            stop_fill=stop*(1-sign*.0005)
-            risk_per_unit=abs(price-stop_fill)+.0006*(price+stop_fill)
-            # Reject stops beyond a conservative isolated-margin loss boundary.
-            if abs(price-stop_fill)/price>=.9/leverage:
-                return False
-            qty=config.get("risk_pct",.05)*a["balance"]/risk_per_unit
-            fee=qty*price*.0006
-            if (used+price*qty)/leverage> a["max_exposure"] or (used+price*qty)/leverage+fee>a["balance"]:
-                return False
-            cur=self.db.execute("""INSERT INTO research_positions
-              (id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
-              (id,account,symbol,side,ts,price,qty,fee,stop,target,expires))
-            if cur.rowcount!=1:
-                return False
-            self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/leverage,leverage))
-            self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))
-            return True
+            entry_lock = lock_strategy_account_for_entry(self.db, account)
+            try:
+                self.db.execute("UPDATE research_accounts SET balance=balance WHERE id=?",(account,))
+                a=self.db.execute("SELECT * FROM research_accounts WHERE id=?",(account,)).fetchone()
+                if a is None:
+                    raise ValueError("Unknown account")
+                if self.db.execute("SELECT 1 FROM research_retired WHERE id=?",(account,)).fetchone(): return False
+                if self.db.execute("SELECT 1 FROM research_paused WHERE id=?",(account,)).fetchone(): return False
+                snap=account_risk_snapshot(self.db, account, ts, leverage=config.get("leverage",10))
+                if snap is None:
+                    return False
+                if snap["daily_trades"]>=config.get("daily_max",6):
+                    self._log_rejection(account,"daily_limit")
+                    return False
+                daily_loss_cap=config.get("daily_loss_pct")
+                if daily_loss_cap is not None:
+                    cap_usd=snap["initial_balance"]*float(daily_loss_cap)/100
+                    if snap["daily_loss"]>=cap_usd:
+                        self._log_rejection(account,"daily_loss_limit")
+                        return False
+                used,count=snap["open_notional"],snap["open_positions"]
+                if count>=config.get("max_positions",max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3")))):
+                    self._log_rejection(account,"position_limit")
+                    return False
+                raw=symbol.split(":",1)[-1].replace("_","")
+                aliases=(raw,"BITUNIX:"+raw,"BINANCE:"+raw,"MEXC:"+raw)
+                if self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?) AND exit_ts IS NULL",(account,*aliases)).fetchone():
+                    return False
+                hold=expires-ts
+                cooldown=config.get("cooldown",60 if hold<=300 else 900 if hold<=14400 else 3600)
+                day_start=math.floor(ts/86400)*86400
+                if config.get("one_per_day") and self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?) AND entry_ts>=? AND entry_ts<?",(account,*aliases,day_start,day_start+86400)).fetchone():
+                    return False
+                last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?)",(account,*aliases)).fetchone()[0]
+                if last is not None and ts-last<cooldown:
+                    return False
+                # Legacy accounts are preserved but cannot take new entries.
+                if a["initial_balance"]!=1000 or a["balance"]<=0:
+                    return False
+                sign=1 if side=="long" else -1
+                stop_fill=stop*(1-sign*.0005)
+                risk_per_unit=abs(price-stop_fill)+.0006*(price+stop_fill)
+                if abs(price-stop_fill)/price>=.9/leverage:
+                    return False
+                qty=config.get("risk_pct",.05)*a["balance"]/risk_per_unit
+                fee=qty*price*.0006
+                margin_needed=(used+price*qty)/leverage
+                if margin_needed>a["max_exposure"] or margin_needed+fee>a["balance"]:
+                    return False
+                cur=self.db.execute("""INSERT INTO research_positions
+                  (id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires)
+                  VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING""",
+                  (id,account,symbol,side,ts,price,qty,fee,stop,target,expires))
+                if cur.rowcount!=1:
+                    return False
+                self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/leverage,leverage))
+                self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))
+                return True
+            finally:
+                release_strategy_account_lock(entry_lock)
 
     def close(self,id,ts,price,fee,funding,reason):
         if not all(math.isfinite(x) for x in (ts,price,fee,funding)) or price<=0 or fee<0 or not reason:
