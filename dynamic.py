@@ -202,25 +202,7 @@ class DynamicWorker:
             for side in ready:
                 self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
         return ready[0] if len(ready)==1 else None
-    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False):
-        def market_allowed(spec):
-            mode=spec.get("execution",{}).get("market","all")
-            if mode=="all": return True
-            for key in ("gainers","losers","volume"):
-                if mode.startswith(key): return symbol in (market_ranks or {}).get(key,[])[:int(mode[len(key):])]
-            return False
-        import math
-        if not math.isfinite(ts) or not math.isfinite(price) or price<=0:
-            raise ValueError("Invalid tick")
-        if not self.buffered or symbol not in self.marks:
-            last=self.db.execute("SELECT ts FROM dynamic_marks WHERE symbol=?",(symbol,)).fetchone()
-            self.marks[symbol]=last[0] if last else float("-inf")
-        if ts<self.marks[symbol]: return
-        self.marks[symbol]=ts
-        self.dirty_prices[symbol]=(ts,price)
-        if not self.buffered or time.monotonic()-self.flush_at>=2: self.flush_prices()
-        if not catalog_refreshed:
-            self.refresh_catalog()
+    def monitor_positions(self,symbol,ts,price,bar_high=None,bar_low=None):
         # A trade tick is the most precise observation.  When the feed provides
         # a completed/in-progress OHLC range, use it as well so a stop or target
         # touched between two emitted ticks cannot be silently missed.
@@ -284,6 +266,27 @@ class DynamicWorker:
                     with self.db:
                         self.db.execute("UPDATE research_positions SET stop=? WHERE id=? AND exit_ts IS NULL",(proposed,p["id"]))
                     self.open_cache.pop(symbol,None)
+
+    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False):
+        def market_allowed(spec):
+            mode=spec.get("execution",{}).get("market","all")
+            if mode=="all": return True
+            for key in ("gainers","losers","volume"):
+                if mode.startswith(key): return symbol in (market_ranks or {}).get(key,[])[:int(mode[len(key):])]
+            return False
+        import math
+        if not math.isfinite(ts) or not math.isfinite(price) or price<=0:
+            raise ValueError("Invalid tick")
+        if not self.buffered or symbol not in self.marks:
+            last=self.db.execute("SELECT ts FROM dynamic_marks WHERE symbol=?",(symbol,)).fetchone()
+            self.marks[symbol]=last[0] if last else float("-inf")
+        if ts<self.marks[symbol]: return
+        self.marks[symbol]=ts
+        self.dirty_prices[symbol]=(ts,price)
+        if not self.buffered or time.monotonic()-self.flush_at>=2: self.flush_prices()
+        if not catalog_refreshed:
+            self.refresh_catalog()
+        self.monitor_positions(symbol,ts,price,bar_high,bar_low)
         for p in self.pending(symbol):
             if ts<=p["ts"]: continue
             row=self.db.execute("SELECT definition FROM dynamic_active WHERE id=?",(p["account_id"],)).fetchone()
