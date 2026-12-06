@@ -297,10 +297,11 @@ def main():
                 log.info("INDICATOR READINESS | %s",readiness)
                 log.info("ENTRY FRESHNESS | suppressed_ticks=%d | skipped_inactive_symbols=%d",stale_entries,skipped_symbols)
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
+                capacity_summary=dynamic.capacity.summary()
                 last_metrics={"queue_depth":queue_depth,"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
                     "active_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
-                    "candle_refreshes":warm_recovered}
+                    "candle_refreshes":warm_recovered,"research_capacity":capacity_summary}
                 try:
                     from execution_metrics import write_metrics
                     write_metrics(worker.db,last_metrics,now=now)
