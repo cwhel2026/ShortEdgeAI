@@ -3,6 +3,7 @@ import json
 import os
 import time
 import logging
+import signal
 import redis
 from recorder import Recorder
 from reversal import Trade
@@ -27,8 +28,8 @@ def candle_symbol(symbol):
     return symbol.split(":", 1)[-1].replace("_", "")
 
 def candle_series(store, symbol, frame, start, end):
-    """Read either venue-qualified warmup candles or legacy raw candles."""
-    keys=[symbol, candle_symbol(symbol)]
+    """Read venue-specific candles; raw legacy candles belong to Bitunix."""
+    keys=[symbol] if ":" in symbol and not symbol.startswith("BITUNIX:") else list(dict.fromkeys([symbol,candle_symbol(symbol)]))
     best=[]
     for key in keys:
         rows=list(store.series(key, frame, start, end))
@@ -192,7 +193,7 @@ def main():
     warmed=set()
     retry_at={}
     warm_recovered=0
-    state_key="shortedge:completed_features:v2"
+    state_key="shortedge:completed_features:v3:venue_isolated"
     dirty_symbols=set()
     legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
     legacy_exposed=set()
@@ -212,8 +213,14 @@ def main():
         shard.worker_count,
         stream,
     )
+    stopping=False
+    def request_shutdown(signum, frame):
+        nonlocal stopping
+        stopping=True
+    signal.signal(signal.SIGTERM,request_shutdown)
+    signal.signal(signal.SIGINT,request_shutdown)
     try:
-        while True:
+        while not stopping:
             pending=bus.xreadgroup(group,name,{stream:"0"},count=1000)
             rows=pending[0][1] if pending else []
             if not rows:
@@ -263,12 +270,14 @@ def main():
                     last_trade=events[0][2]
                     has_exposure=symbol in open_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
-                    run_dynamic=dynamic.catalog and (has_exposure or entries_ok)
+                    run_dynamic=has_exposure or (bool(dynamic.catalog) and entries_ok)
                     if run_dynamic and symbol not in warmed:
                         if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
                             warm_recovered+=1
                         else:
                             warmup_symbol_frames(features,candle_store,symbol,last_trade.ts)
+                            for frame in CANDLE_FRAMES:
+                                retry_at[(symbol,frame)]=now_mono+30
                         warmed.add(symbol)
                         dirty_symbols.add(symbol)
                         # Reconstructed completed bars are authoritative; a persisted
@@ -365,6 +374,11 @@ def main():
                 timings=dict.fromkeys(timings,0.)
                 last=time.monotonic()
     finally:
+        try:
+            leases.release()
+            log.info("Partition lease released | partition=%s",partition_id)
+        except Exception:
+            log.exception("Partition lease release failed; expiry will recover ownership")
         candle_store.close()
         recorder.close()
         worker.paper.account.db.close()
