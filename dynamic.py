@@ -93,6 +93,8 @@ class DynamicWorker:
         self.frame_index=defaultdict(set)
         self.routing_index=StrategyRoutingIndex()
         self.capacity=ResearchCapacityManager(self.db)
+        self.lease_holder=None
+        self.fence_token=0
         from factory import FRAMES
         self.needed_feature_frames=set(FRAMES)
         self.last_bars={}
@@ -295,6 +297,9 @@ class DynamicWorker:
                         fill=ref["price"]*(1+sign*.0005)
                         execution_symbol="BITUNIX:"+raw
                 if 0<stop_pct<1 and 0<target_pct<1:
+                    from research_leases import open_claim_key, try_claim
+                    if self.lease_holder and not try_claim(self.db,open_claim_key(p["id"]),self.lease_holder,self.fence_token):
+                        continue
                     self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
                     self.open_cache.pop(execution_symbol,None)
             self.open_cache.pop(symbol,None)
@@ -371,6 +376,9 @@ class DynamicWorker:
                 continue
             counts["signals"]+=1
             id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
+            from research_leases import entry_claim_key, try_claim
+            if self.lease_holder and not try_claim(self.db,entry_claim_key(account,symbol,event,side),self.lease_holder,self.fence_token):
+                continue
             with self.db:
                 cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
                 self.pending_cache.pop(symbol,None)

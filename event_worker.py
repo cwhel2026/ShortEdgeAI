@@ -167,6 +167,19 @@ def main():
     log.info("Historical tick recording enabled=%s",record_ticks)
     worker=Worker(path,buffered=True)
     dynamic=DynamicWorker(path,buffered=True)
+    from research_leases import PartitionLeaseManager, read_lease_status, worker_instance_id
+    holder=worker_instance_id(shard)
+    partition_id=shard.worker_id if shard.sharded else 0
+    leases=PartitionLeaseManager(guard,partition_id,holder)
+    acquired,fence=leases.acquire()
+    if not acquired:
+        log.error("Partition lease denied | partition=%s holder=%s",partition_id,holder)
+        guard.close()
+        bus.close()
+        return
+    dynamic.lease_holder=holder
+    dynamic.fence_token=fence
+    log.info("Partition lease acquired | partition=%s fence=%s holder=%s",partition_id,fence,holder)
     features=Features()
     from candles import Candles
     candle_store=Candles(path)
@@ -303,6 +316,9 @@ def main():
             if time.monotonic()-last>=60:
                 window=time.monotonic()-last
                 write_heartbeat(bus,shard,now=time.time())
+                if not leases.renew():
+                    log.error("Partition lease renew failed; stopping consumer")
+                    break
                 queue_depth=bus.xlen(stream)
                 log.info("EXECUTION | processed=%d | queue=%d | active_scanners=%d",count,queue_depth,len(dynamic.catalog))
                 oldest=bus.xrange(stream,count=1)
@@ -320,7 +336,8 @@ def main():
                     "active_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
                     "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,
-                    "worker_shard":{"worker_id":shard.worker_id,"worker_count":shard.worker_count,"stream":stream}}
+                    "worker_shard":{"worker_id":shard.worker_id,"worker_count":shard.worker_count,"stream":stream},
+                    "partition_lease":read_lease_status(dynamic.db,partition_id)}
                 try:
                     from execution_metrics import write_metrics
                     write_metrics(worker.db,last_metrics,now=now)
