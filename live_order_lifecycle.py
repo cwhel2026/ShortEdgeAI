@@ -1,11 +1,11 @@
 """Order journal primitives. No network calls or real execution."""
-import sqlite3
+from storage import connect, Postgres
 import time
 from live_execution_guard import client_order_id
 
 class OrderJournal:
     def __init__(self,path):
-        self.db=sqlite3.connect(path,timeout=15)
+        self.db=connect(path)
         self.db.execute("""CREATE TABLE IF NOT EXISTS order_intents(
             client_id TEXT PRIMARY KEY, owner TEXT NOT NULL, signal TEXT NOT NULL,
             leg TEXT NOT NULL, state TEXT NOT NULL, exchange_id TEXT,
@@ -14,7 +14,10 @@ class OrderJournal:
     def reserve(self,owner,signal,leg):
         cid=client_order_id(owner,signal,leg)
         with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+            if isinstance(self.db,Postgres):
+                self.db.execute("SELECT pg_advisory_xact_lock(hashtext(?))",("live-order:"+str(owner),))
+            else:
+                self.db.execute("BEGIN IMMEDIATE")
             if self.db.execute("SELECT 1 FROM order_intents WHERE owner=? AND state IN ('reserved','unknown','submitted')",(str(owner),)).fetchone():
                 raise ValueError("Unresolved order blocks new intent")
             cur=self.db.execute("INSERT INTO order_intents VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
