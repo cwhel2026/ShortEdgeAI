@@ -6,7 +6,8 @@ import time
 from decimal import Decimal
 
 from live_exchange_readonly import STALE_SECONDS, fetch_state
-from live_reconciliation import snapshot_reconcile_flags
+from live_protection import normalize_pending_tpsl, protection_verified_for_open_positions
+from live_reconciliation import parse_position_quantity, snapshot_reconcile_flags
 
 ADVISORY_LOCK=824612063
 DEFAULT_INTERVAL=2.0
@@ -34,18 +35,16 @@ def _available(account):
     if not available.is_finite() or available<0: raise ValueError("Invalid balance")
     return available
 
-def _position_qty(position):
-    for key in ("qty","quantity","holdVol","holdVolume","size"):
-        if key in position: return Decimal(str(position[key]))
-    return Decimal(0)
-
 def _count_positions(data):
-    if not isinstance(data,list): return 0
-    count=0
+    if not isinstance(data, list):
+        return 0
+    count = 0
     for row in data:
-        try:
-            if _position_qty(row)!=0: count+=1
-        except (ValueError,ArithmeticError,TypeError): continue
+        qty, status = parse_position_quantity(row)
+        if status == "unknown":
+            continue
+        if qty and qty != 0:
+            count += 1
     return count
 
 def _pending_orders(data):
@@ -108,18 +107,45 @@ def preflight_state(db,owner,now,*,global_enabled=False):
     return state
 
 def _poll_user_db(db,owner,*,transport=None,now,**normalize_kwargs):
+    from live_exchange_private import BitunixPrivateWrite
+
     keys=load_api_keys(db,owner)
     reads=fetch_state(keys["key"],keys["secret"],transport=transport)
     paused=bool(db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?",(str(owner),)).fetchone())
     state,raw=normalize_reads(reads,paused=paused,**normalize_kwargs)
+    protection=None
+    positions=raw.get("positions") if isinstance(raw.get("positions"),list) else []
+    open_count=0
+    for row in positions:
+        qty,status=parse_position_quantity(row)
+        if status=="unknown":
+            open_count=-1
+            break
+        if qty and qty!=0:
+            open_count+=1
+    if open_count < 0:
+        protection = False
+    elif open_count>0:
+        writer=BitunixPrivateWrite(keys["key"],keys["secret"],transport=transport,clock=lambda:now)
+        tpsl=writer.get_pending_tpsl()
+        if tpsl["outcome"]=="confirmed":
+            protection=protection_verified_for_open_positions(
+                positions,tpsl.get("data"),now,trigger_source="bitunix_rest",
+            )
+        else:
+            protection=False
+            raw.setdefault("protection_notes",[]).append(
+                {"outcome":tpsl["outcome"],"notes":tpsl.get("notes"),"msg":"pending_tpsl_rest_ambiguous"},
+            )
     flags=snapshot_reconcile_flags(
-        db,owner,pending_orders=raw.get("orders"),positions=raw.get("positions"),
+        db,owner,pending_orders=raw.get("orders"),positions=positions,protection_verified=protection,
     )
     state["reconciled"]=flags["reconciled"]
     state["pending_unknown"]=flags["pending_unknown"]
     state["protection_verified"]=flags["protection_verified"]
     state["journal_unresolved"]=flags["unresolved_intents"]
     state["orphan_pending_orders"]=flags["orphan_pending_orders"]
+    state["quantity_unknown"]=flags.get("quantity_unknown",False)
     _write_snapshot(db,owner,now,state,raw)
     return state
 
