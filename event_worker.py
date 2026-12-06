@@ -10,8 +10,13 @@ from worker import Worker
 from dynamic import DynamicWorker
 from features import Features
 
-STREAM="shortedge:trades"
-GROUP="execution"
+from research_partition import (
+    consumer_group,
+    consumer_name,
+    consumer_stream,
+    load_shard_config,
+    write_heartbeat,
+)
 
 def entry_is_fresh(ts, now, max_age=5.0):
     """Backlogged ticks may update history and exits, never open new positions."""
@@ -140,12 +145,18 @@ def main():
     log=logging.getLogger(__name__)
     path=os.environ["DATABASE_URL"]
     from storage import connect
+    shard=load_shard_config()
+    stream=consumer_stream(shard)
+    group=consumer_group(shard)
+    name=consumer_name(shard)
     guard=connect(path)
-    if not guard.execute("SELECT pg_try_advisory_lock(734820191)").fetchone()[0]:
-        log.warning("Another execution worker holds the database lock; waiting")
-        guard.execute("SELECT pg_advisory_lock(734820191)")
+    from research_partition import advisory_lock_key
+    lock_key=advisory_lock_key(shard)
+    if not guard.execute("SELECT pg_try_advisory_lock(?)", (lock_key,)).fetchone()[0]:
+        log.warning("Another execution worker holds partition lock %s; waiting", lock_key)
+        guard.execute("SELECT pg_advisory_lock(?)", (lock_key,))
     bus=redis.Redis.from_url(os.environ["REDIS_URL"],decode_responses=True)
-    try: bus.xgroup_create(STREAM,GROUP,id="0",mkstream=True)
+    try: bus.xgroup_create(stream,group,id="0",mkstream=True)
     except redis.ResponseError as e:
         if "BUSYGROUP" not in str(e): raise
     from db_indexes import ensure_indexes
@@ -174,13 +185,19 @@ def main():
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.,candle=0.)
     last=time.monotonic()
     snapshot_at=last+10
-    log.info("Redis execution worker started; single replica required")
+    log.info(
+        "Redis execution worker started | role=%s worker_id=%d worker_count=%d stream=%s",
+        shard.role,
+        shard.worker_id,
+        shard.worker_count,
+        stream,
+    )
     try:
         while True:
-            pending=bus.xreadgroup(GROUP,"primary",{STREAM:"0"},count=1000)
+            pending=bus.xreadgroup(group,name,{stream:"0"},count=1000)
             rows=pending[0][1] if pending else []
             if not rows:
-                incoming=bus.xreadgroup(GROUP,"primary",{STREAM:">"},count=1000,block=1000)
+                incoming=bus.xreadgroup(group,name,{stream:">"},count=1000,block=1000)
                 rows=incoming[0][1] if incoming else []
             if rows:
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
@@ -267,8 +284,8 @@ def main():
                 started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
                 with bus.pipeline(transaction=True) as pipe:
-                    pipe.xack(STREAM,GROUP,*ids)
-                    pipe.xdel(STREAM,*ids)
+                    pipe.xack(stream,group,*ids)
+                    pipe.xdel(stream,*ids)
                     pipe.execute()
                 timings["redis"]+=time.monotonic()-started
             if time.monotonic()>=snapshot_at:
@@ -285,9 +302,10 @@ def main():
                     dirty_symbols.clear()
             if time.monotonic()-last>=60:
                 window=time.monotonic()-last
-                queue_depth=bus.xlen(STREAM)
+                write_heartbeat(bus,shard,now=time.time())
+                queue_depth=bus.xlen(stream)
                 log.info("EXECUTION | processed=%d | queue=%d | active_scanners=%d",count,queue_depth,len(dynamic.catalog))
-                oldest=bus.xrange(STREAM,count=1)
+                oldest=bus.xrange(stream,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
                 rate=count/window if window>0 else 0
                 stage={k:round(v,2) for k,v in timings.items()}
@@ -301,7 +319,8 @@ def main():
                 last_metrics={"queue_depth":queue_depth,"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
                     "active_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
-                    "candle_refreshes":warm_recovered,"research_capacity":capacity_summary}
+                    "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,
+                    "worker_shard":{"worker_id":shard.worker_id,"worker_count":shard.worker_count,"stream":stream}}
                 try:
                     from execution_metrics import write_metrics
                     write_metrics(worker.db,last_metrics,now=now)
