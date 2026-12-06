@@ -125,11 +125,14 @@ async def collect_group(venue,group,bus):
         async def flush():
             if not pending: return
             async with bus.pipeline(transaction=False) as pipe:
+                from research_partition import publish_worker_count, trade_stream_for_symbol
+                shard_count=publish_worker_count()
                 for row in pending:
+                    stream=trade_stream_for_symbol(row["symbol"],shard_count)
                     if venue=="BINANCE":
-                        pipe.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],"shortedge:trades",row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
+                        pipe.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],stream,row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
                     else:
-                        pipe.xadd("shortedge:trades",row)
+                        pipe.xadd(stream,row)
                 await pipe.execute()
             pending.clear()
         try:
