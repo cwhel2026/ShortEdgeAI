@@ -31,7 +31,9 @@ class Features:
                 for feature in list(self.values[symbol]):
                     if feature[1]==frame: self.values[symbol].pop(feature,None)
             h.append([bucket,row["open"],row["close"],row["volume"],None,row["high"],row["low"]])
-            self.calculate(symbol,frame,h)
+            self.calculate(symbol,frame,h,persist=False)
+        if h:
+            self.persist_frame(symbol,frame)
     def observe(self,symbol,trade,frames=None):
         for frame in (FRAMES if frames is None else frames):
             key=(symbol,frame)
@@ -69,7 +71,7 @@ class Features:
             bar[3]+=trade.size
             bar[4]+=trade.size*(1 if trade.aggressor=="buy" else -1)
         return dict(self.values[symbol])
-    def calculate(self,symbol,frame,h):
+    def calculate(self,symbol,frame,h,persist=True):
         b=h[-1]
         v=self.values[symbol]
         for feature in list(v):
@@ -215,6 +217,10 @@ class Features:
                 for price in closes[1:]: result+=(price-result)*2/(period+1)
                 return result
             v["macd_pct",frame]=(ema(12)-ema(26))/b[2]*100
+        if persist:
+            self.persist_frame(symbol,frame)
+    def persist_frame(self,symbol,frame):
+        v=self.values[symbol]
         store_db=getattr(self,"indicator_db",None)
         if store_db is not None:
             from research_indicator_store import save_frame
