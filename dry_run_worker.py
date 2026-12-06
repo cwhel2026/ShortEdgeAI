@@ -35,13 +35,35 @@ def scan(store,now=None,contracts=None):
             count+=db.execute("INSERT INTO live_shadow_signals VALUES(?,?,?,?) ON CONFLICT DO NOTHING",(row["telegram_id"],row["id"],now,json.dumps(snapshot))).rowcount
         return count
 
+def fetch_contracts():
+    import httpx
+    with httpx.Client(timeout=10,follow_redirects=False) as client:
+        response=client.get("https://fapi.bitunix.com/api/v1/futures/market/trading_pairs")
+        response.raise_for_status()
+        payload=response.json()
+    if str(payload.get("code"))!="0" or not isinstance(payload.get("data"),list):
+        raise ValueError("Invalid contract response")
+    contracts={x["symbol"]:x for x in payload["data"] if isinstance(x,dict) and x.get("symbol","").endswith("USDT") and x.get("symbolStatus")=="OPEN"}
+    if not contracts: raise ValueError("No open contracts")
+    return contracts
+
 def main():
     logging.basicConfig(level=logging.INFO)
+    contracts={}
+    refresh_at=0
     while True:
+        if time.monotonic()>=refresh_at:
+            try:
+                contracts=fetch_contracts()
+                refresh_at=time.monotonic()+60
+            except Exception:
+                contracts={}
+                refresh_at=time.monotonic()+15
+                logging.warning("Contract metadata unavailable; observation only")
         store=None
         try:
             store=LiveAccounts(os.environ["DATABASE_URL"])
-            count=scan(store)
+            count=scan(store,contracts=contracts)
             if count: logging.info("Shadow signals recorded: %d",count)
         except Exception:
             logging.error("Shadow scan unavailable")
