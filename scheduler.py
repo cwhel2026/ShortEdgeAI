@@ -59,12 +59,51 @@ def admit_forward(path):
         worker.db.close()
         f.db.close()
 
+def repair_reversals(path):
+    import json,hashlib
+    from factory import Factory,canonical,reverse_spec
+    from dynamic import DynamicWorker
+    f=Factory(path)
+    w=DynamicWorker(path)
+    repaired=[]
+    try:
+        db=w.db
+        rows=db.execute("SELECT id,definition FROM strategy_registry").fetchall()
+        definitions={r["id"]:json.loads(r["definition"]) for r in rows}
+        for old,spec in definitions.items():
+            parent=spec.get("reverse_of")
+            if not parent or parent not in definitions: continue
+            original=definitions[parent]
+            if original.get("reverse_of"): continue
+            corrected=reverse_spec(original,parent)
+            body=canonical(corrected)
+            child=hashlib.sha256(body.encode()).hexdigest()
+            if child==old: continue
+            with db:
+                db.execute("UPDATE research_accounts SET balance=balance WHERE id=?",(old,))
+                if not db.execute("SELECT 1 FROM research_accounts WHERE id=?",(old,)).fetchone(): continue
+                db.execute("INSERT INTO research_paused VALUES(?) ON CONFLICT DO NOTHING",(old,))
+                db.execute("DELETE FROM dynamic_pending WHERE account_id=?",(old,))
+                cur=db.execute("INSERT INTO strategy_registry VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",(child,parent,body,"Corrected inverse of "+parent[:12],time.time()))
+                db.execute("INSERT INTO research_accounts VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",(child,1000,1000,1000))
+                if cur.rowcount:
+                    db.execute("INSERT INTO dynamic_active VALUES(?,?) ON CONFLICT(id) DO NOTHING",(child,body))
+                    repaired.append((old,child))
+        return repaired
+    finally:
+        w.db.close()
+        f.db.close()
+
 def main():
     logging.basicConfig(level=logging.INFO)
     path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
     if not os.environ.get("OPENAI_API_KEY") or not os.environ.get("STRATEGY_MODEL"):
         raise RuntimeError("AI configuration required")
     while True:
+        try:
+            logging.info("Corrected inverse accounts: %s",repair_reversals(path))
+        except Exception:
+            logging.exception("Inverse account repair failed")
         try:
             from feedback import snapshot
             snapshot(path)
