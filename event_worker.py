@@ -420,13 +420,13 @@ def main():
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",rate,lag,stage)
                 now=time.time()
                 readiness=readiness_snapshot(features,now)
+                # Count actual backup selections during this metrics window.
+                # Do not re-validate against the moving clock here: that caused
+                # valid fallback usage to be reported as zero.
                 backup_ready={}
-                for sym,frame in list(BACKUP_CANDLE_KEYS):
-                    venue=sym.split(":",1)[0] if ":" in sym else "BINANCE"
+                for _sym,frame in list(BACKUP_CANDLE_KEYS):
                     frame_key=str(frame)
-                    backup_ready.setdefault(frame_key,0)
-                    if history_ready(features.history.get((sym,frame),[]),frame,int(now//frame)*frame):
-                        backup_ready[frame_key]+=1
+                    backup_ready[frame_key]=backup_ready.get(frame_key,0)+1
                 log.info("INDICATOR READINESS | %s | backup_source_ready=%s",readiness,backup_ready)
                 log.info("ENTRY FRESHNESS | suppressed_ticks=%d | skipped_inactive_symbols=%d",stale_entries,skipped_symbols)
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
