@@ -78,18 +78,18 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                         if reference_only:
                             if abs(time.time()-trade.ts)<=10:
                                 await bus.set("shortedge:bitunix_reference:"+symbol,json.dumps({"ts":trade.ts,"price":trade.price}),ex=15)
-                                from research_partition import publish_worker_count, trade_stream_for_symbol
+                                from research_partition import publish_worker_count, live_stream_for_symbol
                                 payload={"symbol":"BITUNIX:"+symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor}
                                 sc=publish_worker_count()
-                                await bus.xadd(trade_stream_for_symbol(payload["symbol"],sc),payload)
+                                await bus.xadd(live_stream_for_symbol(payload["symbol"],sc),payload)
                             events+=1
                             active.add(symbol)
                             continue
                         if bus is not None:
-                            from research_partition import publish_worker_count, trade_stream_for_symbol
+                            from research_partition import publish_worker_count, live_stream_for_symbol
                             payload={"symbol":symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor}
                             sc=publish_worker_count()
-                            await bus.xadd(trade_stream_for_symbol(payload["symbol"],sc),payload)
+                            await bus.xadd(live_stream_for_symbol(payload["symbol"],sc),payload)
                             events+=1
                             active.add(symbol)
                             continue

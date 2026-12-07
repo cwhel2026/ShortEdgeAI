@@ -10,6 +10,8 @@ from research_partition import (
     owns_symbol,
     partition_for_symbol,
     trade_stream_for_symbol,
+    live_stream_for_symbol,
+    consumer_live_stream,
 )
 
 
@@ -30,11 +32,15 @@ def test_trade_stream_single_vs_sharded():
 def test_consumer_stream_per_worker():
     from research_partition import WorkerShardConfig
 
+    sym = "BINANCE:BTCUSDT"
     single = WorkerShardConfig("single", 0, 1)
     shard1 = WorkerShardConfig("shard", 1, 4)
     assert consumer_stream(single) == "shortedge:trades"
     assert consumer_stream(shard1) == "shortedge:trades:p1"
     assert consumer_group(shard1) == "execution-p1"
+    assert live_stream_for_symbol(sym, 1) == "shortedge:trades:live"
+    assert live_stream_for_symbol(sym, 4) == f"shortedge:trades:live:p{partition_for_symbol(sym, 4)}"
+    assert consumer_live_stream(shard1) == "shortedge:trades:live:p1"
 
 
 def test_advisory_lock_keys_unique_per_shard():

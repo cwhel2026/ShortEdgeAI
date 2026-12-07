@@ -15,6 +15,7 @@ from research_partition import (
     consumer_group,
     consumer_name,
     consumer_stream,
+    consumer_live_stream,
     load_shard_config,
     write_heartbeat,
 )
@@ -151,7 +152,9 @@ def main():
     from storage import connect
     shard=load_shard_config()
     stream=consumer_stream(shard)
+    live_stream=consumer_live_stream(shard)
     group=consumer_group(shard)
+    live_group=group+"-live"
     name=consumer_name(shard)
     guard=connect(path)
     from research_partition import advisory_lock_key
@@ -161,6 +164,9 @@ def main():
         guard.execute("SELECT pg_advisory_lock(?)", (lock_key,))
     bus=redis.Redis.from_url(os.environ["REDIS_URL"],decode_responses=True)
     try: bus.xgroup_create(stream,group,id="0",mkstream=True)
+    except redis.ResponseError as e:
+        if "BUSYGROUP" not in str(e): raise
+    try: bus.xgroup_create(live_stream,live_group,id="$",mkstream=True)
     except redis.ResponseError as e:
         if "BUSYGROUP" not in str(e): raise
     from db_indexes import ensure_indexes
@@ -228,13 +234,17 @@ def main():
         while not stopping:
             # Fresh events are read first.  Pending history is deliberately
             # bounded so a replay storm cannot monopolise the worker.
-            incoming=bus.xreadgroup(group,name,{stream:">"},count=1000,block=1000)
+            incoming=bus.xreadgroup(live_group,name,{live_stream:">"},count=1000,block=1000)
             rows=incoming[0][1] if incoming else []
+            active_stream=live_stream
+            active_group=live_group
             if rows:
                 pending_turns = 0
             else:
                 pending=bus.xreadgroup(group,name,{stream:"0"},count=pending_batch_limit)
                 rows=pending[0][1] if pending else []
+                active_stream=stream
+                active_group=group
                 pending_turns += 1 if rows else 0
             if rows:
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
@@ -331,8 +341,8 @@ def main():
                 started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
                 with bus.pipeline(transaction=True) as pipe:
-                    pipe.xack(stream,group,*ids)
-                    pipe.xdel(stream,*ids)
+                    pipe.xack(active_stream,active_group,*ids)
+                    pipe.xdel(active_stream,*ids)
                     pipe.execute()
                 timings["redis"]+=time.monotonic()-started
             if time.monotonic()>=snapshot_at:
