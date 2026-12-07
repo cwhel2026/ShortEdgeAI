@@ -30,7 +30,13 @@ def candle_symbol(symbol):
 
 def candle_series(store, symbol, frame, start, end):
     """Read venue-specific candles; raw legacy candles belong to Bitunix."""
-    keys=[symbol] if ":" in symbol and not symbol.startswith("BITUNIX:") else list(dict.fromkeys([symbol,candle_symbol(symbol)]))
+    # Prefer venue-qualified candles, but retain a safe legacy fallback for
+    # historical rows written before venue qualification was introduced.  The
+    # fallback is only used when no qualified rows exist; it never mixes rows
+    # from two venues into one series.
+    qualified = ":" in symbol
+    keys = [symbol, candle_symbol(symbol)] if qualified else [symbol]
+    keys = list(dict.fromkeys(keys))
     best=[]
     for key in keys:
         rows=list(store.series(key, frame, start, end))
