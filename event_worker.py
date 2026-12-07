@@ -45,6 +45,7 @@ def candle_series(store, symbol, frame, start, end):
     ):
         backup=list(store.series("MEXC:"+candle_symbol(symbol), frame, start, end))
         if backup:
+            BACKUP_CANDLE_KEYS.add((symbol, frame))
             logging.getLogger(__name__).info(
                 "BACKUP CANDLES USED | primary=BINANCE provider=MEXC symbol=%s frame=%s bars=%d",
                 candle_symbol(symbol), frame, len(backup)
@@ -55,6 +56,8 @@ def candle_series(store, symbol, frame, start, end):
             candle_symbol(symbol), frame
         )
     return best
+
+BACKUP_CANDLE_KEYS=set()
 
 CANDLE_FRAMES=(60,300,900,3600,14400,86400)
 
@@ -417,7 +420,14 @@ def main():
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",rate,lag,stage)
                 now=time.time()
                 readiness=readiness_snapshot(features,now)
-                log.info("INDICATOR READINESS | %s",readiness)
+                backup_ready={}
+                for sym,frame in list(BACKUP_CANDLE_KEYS):
+                    venue=sym.split(":",1)[0] if ":" in sym else "BINANCE"
+                    frame_key=str(frame)
+                    backup_ready.setdefault(frame_key,0)
+                    if history_ready(features.history.get((sym,frame),[]),frame,int(now//frame)*frame):
+                        backup_ready[frame_key]+=1
+                log.info("INDICATOR READINESS | %s | backup_source_ready=%s",readiness,backup_ready)
                 log.info("ENTRY FRESHNESS | suppressed_ticks=%d | skipped_inactive_symbols=%d",stale_entries,skipped_symbols)
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
                 if time.monotonic()>=history_trim_at and pending_count==0:
@@ -436,6 +446,7 @@ def main():
                     write_metrics(worker.db,last_metrics,now=now)
                 except Exception as exc:
                     log.warning("METRICS PERSIST | failed=%s",exc)
+                BACKUP_CANDLE_KEYS.clear()
                 stale_entries=0
                 skipped_symbols=0
                 warm_recovered=0
