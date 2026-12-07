@@ -6,6 +6,7 @@ import zlib
 from dataclasses import dataclass
 
 BASE_STREAM = "shortedge:trades"
+LIVE_STREAM = "shortedge:trades:live"
 BASE_ADVISORY_LOCK = 734820191
 
 
@@ -56,6 +57,17 @@ def consumer_stream(config):
     if not config.sharded:
         return BASE_STREAM
     return f"{BASE_STREAM}:p{config.worker_id}"
+
+def live_stream_for_symbol(symbol, worker_count):
+    """Low-latency stream for current market events; replay stays isolated."""
+    if worker_count <= 1:
+        return LIVE_STREAM
+    return f"{LIVE_STREAM}:p{partition_for_symbol(symbol, worker_count)}"
+
+def consumer_live_stream(config):
+    if not config.sharded:
+        return LIVE_STREAM
+    return f"{LIVE_STREAM}:p{config.worker_id}"
 
 
 def consumer_group(config):
