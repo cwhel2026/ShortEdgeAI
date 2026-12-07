@@ -3,6 +3,7 @@ import json
 import hashlib
 import operator
 import logging
+import os
 import time
 from collections import defaultdict
 log=logging.getLogger(__name__)
@@ -147,7 +148,20 @@ class DynamicWorker:
         if now<self.refresh_at: return
         catalog={}
         index=defaultdict(set)
-        for row in self.db.execute("SELECT * FROM dynamic_active").fetchall():
+        # Keep the live execution catalogue bounded during recovery.  The
+        # newest generated candidates are deliberately held out first; this
+        # is reversible via RESEARCH_ACTIVE_STRATEGY_LIMIT and never deletes
+        # registry/evidence or affects existing open positions.
+        limit_raw=os.environ.get("RESEARCH_ACTIVE_STRATEGY_LIMIT")
+        if limit_raw and limit_raw.isdigit() and int(limit_raw)>0:
+            rows=self.db.execute("""
+                SELECT d.* FROM dynamic_active d
+                LEFT JOIN strategy_registry s ON s.id=d.id
+                ORDER BY coalesce(s.created_ts,0) ASC,d.id ASC LIMIT ?
+            """,(int(limit_raw),)).fetchall()
+        else:
+            rows=self.db.execute("SELECT * FROM dynamic_active").fetchall()
+        for row in rows:
             spec=json.loads(row["definition"])
             frames={r["frame"] for rules in spec["entries"].values() for r in rules}
             frames.update(r["frame"] for stages in spec.get("sequence",{}).values() for rules in stages for r in rules)
