@@ -301,7 +301,7 @@ def main():
                                          int(last_trade.ts // frame) * frame)
                     )
                     run_dynamic = has_exposure or (
-                        bool(dynamic.catalog) and entries_ok and bool(ready_frames)
+                        bool(dynamic.catalog) and entries_ok and bool(feature_frames) and len(ready_frames) == len(feature_frames)
                     )
                     if run_dynamic and entries_ok and symbol not in warmed:
                         if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
