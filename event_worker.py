@@ -112,6 +112,30 @@ def refresh_symbol_candles(features,candle_store,symbol,trade_ts,retry_at,now_mo
             refreshed+=1
     return refreshed
 
+def repair_symbol_frames(features,candle_store,symbol,as_of,retry_at,now_mono,frames=CANDLE_FRAMES,budget_seconds=0.25):
+    """Repair missing/stale frames without waiting for a market tick.
+
+    This is deliberately bounded: exits and live-lane consumption always win.
+    Persisted validated candles are enough to rebuild a frame; the collector is
+    responsible for fetching missing history from the primary or backup feed.
+    """
+    repaired=0
+    started=time.monotonic()
+    for frame in frames:
+        if time.monotonic()-started>=budget_seconds:
+            break
+        key=(symbol,frame)
+        if now_mono<retry_at.get(key,0):
+            continue
+        end=int(as_of//frame)*frame
+        if history_ready(features.history[key],frame,end):
+            continue
+        retry_at[key]=now_mono+60
+        rows=candle_series(candle_store,symbol,frame,end-256*frame,end)
+        if rows and merge_candle_history(features,symbol,frame,rows,end):
+            repaired+=1
+    return repaired
+
 def restore_symbol_from_redis(features,bus,state_key,symbol,trade_ts):
     saved=bus.hget(state_key,symbol)
     if not saved:
@@ -329,6 +353,25 @@ def main():
                 now_mono=time.monotonic()
                 feature_frames=tuple(sorted(dynamic.needed_feature_frames))
                 order.sort(key=lambda sym:(0 if sym in open_symbols else 1,sym))
+                # Repair active-universe frames independently of incoming
+                # ticks.  Previously a symbol with no ready frame was skipped
+                # and therefore never reached the refresh path, creating a
+                # permanent readiness deadlock.  Work is bounded and retries
+                # are paced so position exits and live events stay first.
+                repair_limit=max(1,int(os.environ.get("RESEARCH_REPAIR_SYMBOLS_PER_CYCLE","8")))
+                repair_budget=max(0.02,float(os.environ.get("RESEARCH_REPAIR_BUDGET_SECONDS","0.25")))
+                repair_targets=list(order)
+                repair_targets.extend(sorted(research_symbols-set(order)))
+                repaired_symbols=0
+                repaired_series=0
+                repair_as_of=time.time()
+                for symbol in repair_targets[:repair_limit]:
+                    repaired=repair_symbol_frames(features,candle_store,symbol,repair_as_of,retry_at,now_mono,feature_frames or CANDLE_FRAMES,repair_budget/repair_limit)
+                    if repaired:
+                        repaired_symbols+=1
+                        repaired_series+=repaired
+                if repaired_series:
+                    log.info("FRAME REPAIR | symbols=%d series=%d budget_seconds=%.2f",repaired_symbols,repaired_series,repair_budget)
                 for symbol in order:
                     if time.monotonic()>=lease_at:
                         if not leases.renew():
