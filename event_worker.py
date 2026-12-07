@@ -34,11 +34,18 @@ def candle_series(store, symbol, frame, start, end):
     best=[]
     for key in keys:
         rows=list(store.series(key, frame, start, end))
-        # Prefer the freshest series. A stale qualified cache must not win over
-        # a current legacy/backfill series merely because both have 26 rows.
         if rows and (not best or float(rows[-1]["ts"])>float(best[-1]["ts"]) or
                      (float(rows[-1]["ts"])==float(best[-1]["ts"]) and len(rows)>len(best))):
             best=rows
+    # Readiness-aware backup: use explicitly venue-qualified MEXC candles only
+    # when the Binance series cannot provide a contiguous window. The fallback
+    # supplies indicators only; live/paper execution prices remain Binance.
+    if symbol.startswith("BINANCE:") and not history_ready(
+        [[int(float(r["ts"])//frame)] for r in best], frame, int(end//frame)*frame
+    ):
+        backup=list(store.series("MEXC:"+candle_symbol(symbol), frame, start, end))
+        if backup:
+            return backup
     return best
 
 CANDLE_FRAMES=(60,300,900,3600,14400,86400)

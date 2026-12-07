@@ -410,6 +410,15 @@ async def production():
                         tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus)))
                         await asyncio.sleep(2)
                     tasks.append(asyncio.create_task(warm_loop(venue,universe,os.environ["DATABASE_URL"])))
+                    # Keep a separate MEXC candle cache warm while Binance is
+                    # primary; it is consulted only when Binance readiness fails.
+                    if venue=="BINANCE":
+                        try:
+                            backup_universe=intersect_universe("MEXC",await discover("MEXC"),await bitunix_universe())
+                            tasks.append(asyncio.create_task(warm_loop("MEXC",backup_universe,os.environ["DATABASE_URL"])))
+                            logging.info("BACKUP CANDLE FEED | provider=MEXC markets=%d",len(backup_universe))
+                        except Exception:
+                            logging.exception("BACKUP CANDLE FEED unavailable | provider=MEXC")
                     tasks.append(asyncio.create_task(provider_health(venue)))
                     if venue=="MEXC": tasks.append(asyncio.create_task(primary_recovery()))
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
