@@ -52,8 +52,11 @@ def history_ready(history,frame,end):
 def merge_candle_history(features,symbol,frame,rows,end):
     key=(symbol,frame)
     history=features.history[key]
-    merged={int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows}
-    merged.update({bar[0]:bar for bar in history if (bar[0]+1)*frame<=end})
+    # Preserve existing bars, but let the latest validated candle fetch repair
+    # stale values and fill gaps. Previously history overwrote fresh rows,
+    # making missing intervals permanent after a bad backfill.
+    merged={bar[0]:bar for bar in history if (bar[0]+1)*frame<=end}
+    merged.update({int(row["ts"]//frame):[int(row["ts"]//frame),row["open"],row["close"],row["volume"],None,row["high"],row["low"]] for row in rows})
     contiguous=[]
     bucket=int(end//frame)-1
     while bucket in merged and len(contiguous)<256:
