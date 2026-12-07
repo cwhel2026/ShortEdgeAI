@@ -152,6 +152,23 @@ class DynamicWorker:
         # newest generated candidates are deliberately held out first; this
         # is reversible via RESEARCH_ACTIVE_STRATEGY_LIMIT and never deletes
         # registry/evidence or affects existing open positions.
+        # Resume only paused strategies currently in the top leaderboard.
+        # This is opt-in and leaves every other pause untouched.
+        resume_raw=os.environ.get("RESEARCH_AUTO_RESUME_TOP_LEADERBOARD","0")
+        if resume_raw.isdigit() and int(resume_raw)>0:
+            top=int(resume_raw)
+            top_rows=self.db.execute("""
+                SELECT d.id FROM dynamic_active d JOIN research_accounts a ON a.id=d.id
+                WHERE a.initial_balance=1000
+                ORDER BY (a.balance/a.initial_balance) DESC,d.id ASC LIMIT ?
+            """,(top,)).fetchall()
+            top_ids=[r["id"] for r in top_rows]
+            if top_ids:
+                placeholders=",".join("?" for _ in top_ids)
+                with self.db:
+                    resumed=self.db.execute("DELETE FROM research_paused WHERE id IN ("+placeholders+")",tuple(top_ids)).rowcount
+                if resumed:
+                    log.info("Auto-resumed paused leaderboard strategies | top=%d resumed=%d",top,resumed)
         limit_raw=os.environ.get("RESEARCH_ACTIVE_STRATEGY_LIMIT")
         if limit_raw and limit_raw.isdigit() and int(limit_raw)>0:
             limit=int(limit_raw)
