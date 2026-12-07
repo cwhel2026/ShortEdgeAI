@@ -234,8 +234,12 @@ async def warm_venue(venue,universe,path):
                                 end=int(time.time()//frame)*frame
                                 rows=await candles(client,venue,symbol,frame,end)
                             started=time.monotonic()
-                            inserted=await loop.run_in_executor(writer,ingest_with_reconnect,venue+":"+symbol.replace("_",""),frame,rows,end)
-                            if inserted: logging.info("CANDLE WARMUP | venue=%s symbol=%s frame=%s inserted=%s",venue,symbol,frame,inserted)
+                            qualified_symbol=venue+":"+symbol.replace("_","")
+                            inserted=await loop.run_in_executor(writer,ingest_with_reconnect,qualified_symbol,frame,rows,end)
+                            if venue=="MEXC":
+                                logging.info("BACKUP CANDLE RESULT | provider=MEXC symbol=%s frame=%s fetched=%d inserted=%d",symbol,frame,len(rows),inserted)
+                            elif inserted:
+                                logging.info("CANDLE WARMUP | venue=%s symbol=%s frame=%s inserted=%s",venue,symbol,frame,inserted)
                             elapsed=time.monotonic()-started
                             if elapsed>2: logging.warning("SLOW CANDLE WRITE | symbol=%s frame=%s seconds=%.2f",symbol,frame,elapsed)
                         except httpx.HTTPStatusError as exc:
