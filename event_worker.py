@@ -292,7 +292,17 @@ def main():
                     last_trade=events[0][2]
                     has_exposure=symbol in open_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
-                    run_dynamic=has_exposure or (bool(dynamic.catalog) and entries_ok)
+                    # Do not spend evaluation time on newly listed or gappy
+                    # symbols until at least one contiguous indicator frame is
+                    # available. Open positions remain monitored independently.
+                    ready_frames = tuple(
+                        frame for frame in feature_frames
+                        if history_ready(features.history[(symbol, frame)], frame,
+                                         int(last_trade.ts // frame) * frame)
+                    )
+                    run_dynamic = has_exposure or (
+                        bool(dynamic.catalog) and entries_ok and bool(ready_frames)
+                    )
                     if run_dynamic and entries_ok and symbol not in warmed:
                         if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
                             warm_recovered+=1
