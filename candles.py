@@ -38,6 +38,23 @@ class Candles:
     def series(self,symbol,frame,start,end):
         return self.db.execute("SELECT * FROM historical_candles WHERE symbol=? AND frame=? AND ts>=? AND ts<=? ORDER BY ts",(symbol,frame,start,end-frame))
 
+    def recent_series(self,symbol,frame,as_of,limit=256):
+        """Return the newest completed, validated window in chronological order.
+
+        Coverage scans used to hydrate from first_ts through last_ts.  A stale
+        tail or a gap in that range could leave the in-memory frame hydrated
+        with old candles, making readiness fall to zero even when fresh rows
+        existed.  Hydration must always start from the newest closed bucket.
+        """
+        if not symbol or type(frame) is not int or frame <= 0 or not math.isfinite(as_of):
+            raise ValueError("Invalid candle query")
+        end=int(as_of//frame)*frame
+        rows=self.db.execute(
+            "SELECT * FROM historical_candles WHERE symbol=? AND frame=? AND ts<? ORDER BY ts DESC LIMIT ?",
+            (symbol,frame,end,int(limit)),
+        ).fetchall()
+        return list(reversed(rows))
+
     def coverage(self):
         return [dict(r) for r in self.db.execute("SELECT symbol,frame,min(ts) AS first_ts,max(ts) AS last_ts,count(*) AS bars FROM historical_candles GROUP BY symbol,frame ORDER BY symbol,frame")]
 
