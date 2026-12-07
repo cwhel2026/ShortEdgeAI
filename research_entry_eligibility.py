@@ -12,10 +12,10 @@ def entry_blocks(db, candidates, catalog, symbol, ts):
         chunk=ids[offset:offset+200]
         marks=",".join("?" for _ in chunk)
         rows=db.execute("""
-          SELECT a.id,a.balance,a.initial_balance,
+          SELECT a.id AS account_id,a.balance AS balance,a.initial_balance AS initial_balance,
             CASE WHEN r.id IS NOT NULL OR p.id IS NOT NULL THEN 1 ELSE 0 END AS disabled,
-            coalesce(x.open_count,0),coalesce(x.daily_count,0),coalesce(x.realized,0),
-            coalesce(x.market_daily,0),x.last_exit
+            coalesce(x.open_count,0) AS open_count,coalesce(x.daily_count,0) AS daily_count,coalesce(x.realized,0) AS realized,
+            coalesce(x.market_daily,0) AS market_daily,x.last_exit AS last_exit
           FROM research_accounts a
           LEFT JOIN research_retired r ON r.id=a.id
           LEFT JOIN research_paused p ON p.id=a.id
@@ -33,7 +33,7 @@ def entry_blocks(db, candidates, catalog, symbol, ts):
           WHERE a.id IN ("""+marks+")",
           (start,end,start,end,*aliases,start,end,*aliases,*chunk,start,start,*aliases,*chunk)).fetchall()
         for row in rows:
-            account,balance,initial,disabled,opened,daily,realized,market_daily,last_exit=[row[i] for i in range(9)]
+            account,balance,initial,disabled,opened,daily,realized,market_daily,last_exit=[row[key] for key in ("account_id","balance","initial_balance","disabled","open_count","daily_count","realized","market_daily","last_exit")]
             spec=catalog[account][0]
             config=spec.get("execution",{})
             hold=spec.get("hold_seconds") or 3153600000

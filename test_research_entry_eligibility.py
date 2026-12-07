@@ -16,3 +16,18 @@ def test_daily_limit_and_market_cooldown(tmp_path):
     catalog["a"][0]["execution"]["daily_max"]=1
     assert entry_blocks(ledger.db,["a"],catalog,"BINANCE:ETHUSDT",86400)=={}
     ledger.db.close()
+
+
+def test_postgres_dict_row_projection(tmp_path):
+    from storage import Row
+    ledger=UniversalLedger(str(tmp_path/"dict-eligibility.db"))
+    ledger.account("a")
+    class DictDB:
+        def execute(self, sql, params):
+            cursor=ledger.db.execute(sql,params)
+            names=[column[0] for column in cursor.description]
+            assert len(names)==len(set(names))==9
+            return type("Result",(),{"fetchall":lambda self:[Row(dict(zip(names,tuple(row)))) for row in cursor.fetchall()]})()
+    catalog={"a":({"execution":{"daily_max":6}},())}
+    assert entry_blocks(DictDB(),["a"],catalog,"BINANCE:BTCUSDT",101)=={}
+    ledger.db.close()
