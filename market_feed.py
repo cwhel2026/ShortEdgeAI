@@ -393,6 +393,7 @@ async def production():
     bus=Redis.from_url(os.environ["REDIS_URL"])
     await bus.set("shortedge:active_venue","NONE")
     exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"]))
+    backup_tasks=[]
     try:
         while True:
             for venue in ("BINANCE","MEXC"):
@@ -419,8 +420,13 @@ async def production():
                     if venue=="BINANCE":
                         try:
                             backup_universe=intersect_universe("MEXC",await discover("MEXC"),await bitunix_universe())
-                            tasks.append(asyncio.create_task(warm_loop("MEXC",backup_universe,os.environ["DATABASE_URL"])))
-                            logging.info("BACKUP CANDLE FEED | provider=MEXC markets=%d",len(backup_universe))
+                            if not backup_tasks or backup_tasks[-1].done():
+                                backup_tasks.append(asyncio.create_task(
+                                    warm_loop("MEXC",backup_universe,os.environ["DATABASE_URL"])
+                                ))
+                                logging.info("BACKUP CANDLE FEED | provider=MEXC markets=%d",len(backup_universe))
+                            else:
+                                logging.info("BACKUP CANDLE FEED | provider=MEXC already_running=true")
                         except Exception:
                             logging.exception("BACKUP CANDLE FEED unavailable | provider=MEXC")
                     tasks.append(asyncio.create_task(provider_health(venue)))
@@ -437,7 +443,9 @@ async def production():
             await asyncio.sleep(10)
     finally:
         exits.cancel()
-        await asyncio.gather(exits,return_exceptions=True)
+        for task in backup_tasks:
+            task.cancel()
+        await asyncio.gather(exits,*backup_tasks,return_exceptions=True)
         await bus.set("shortedge:active_venue","NONE")
         await bus.aclose()
 
