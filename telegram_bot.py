@@ -166,7 +166,7 @@ def poll():
         def check_notifications():
             nonlocal collector,failures,api_failures,api_down
             try:
-                response=client.get(base+"/system/worker",headers=auth)
+                response=client.get(base+"/system/execution-metrics",headers=auth)
                 response.raise_for_status()
                 fresh=response.json()["status"]=="fresh"
             except Exception:
