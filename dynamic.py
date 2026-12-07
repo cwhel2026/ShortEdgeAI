@@ -154,11 +154,24 @@ class DynamicWorker:
         # registry/evidence or affects existing open positions.
         limit_raw=os.environ.get("RESEARCH_ACTIVE_STRATEGY_LIMIT")
         if limit_raw and limit_raw.isdigit() and int(limit_raw)>0:
-            rows=self.db.execute("""
+            limit=int(limit_raw)
+            pin_raw=os.environ.get("RESEARCH_ACTIVE_LEADERBOARD_PIN","0")
+            pin=int(pin_raw) if pin_raw.isdigit() else 0
+            pinned=[]
+            if pin>0:
+                pinned=self.db.execute("""
+                    SELECT d.* FROM dynamic_active d
+                    JOIN research_accounts a ON a.id=d.id
+                    WHERE a.initial_balance=1000
+                    ORDER BY (a.balance/a.initial_balance) DESC,d.id ASC LIMIT ?
+                """,(pin,)).fetchall()
+            pinned_ids={r["id"] for r in pinned}
+            remaining=self.db.execute("""
                 SELECT d.* FROM dynamic_active d
                 LEFT JOIN strategy_registry s ON s.id=d.id
-                ORDER BY coalesce(s.created_ts,0) ASC,d.id ASC LIMIT ?
-            """,(int(limit_raw),)).fetchall()
+                ORDER BY coalesce(s.created_ts,0) ASC,d.id ASC
+            """).fetchall()
+            rows=pinned + [r for r in remaining if r["id"] not in pinned_ids][:max(0,limit-len(pinned))]
         else:
             rows=self.db.execute("SELECT * FROM dynamic_active").fetchall()
         for row in rows:
