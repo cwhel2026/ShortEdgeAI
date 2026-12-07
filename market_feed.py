@@ -204,7 +204,11 @@ async def warm_venue(venue,universe,path):
     for frame in (60,300,900,3600,14400,86400):
         for symbol in universe:
             if (symbol,frame) not in priority: queue.put_nowait((symbol,frame))
-    limiter=asyncio.Lock()
+    # Bounded concurrency: the previous global lock serialized all candle
+    # requests, making recovery take hours across the shared universe.
+    # Eight in-flight requests stays below exchange limits while allowing
+    # short timeframes to catch up promptly.
+    limiter=asyncio.Semaphore(8)
     loop=asyncio.get_running_loop()
     with ThreadPoolExecutor(max_workers=1) as writer:
         store=await loop.run_in_executor(writer,Candles,path)
@@ -226,7 +230,7 @@ async def warm_venue(venue,universe,path):
                         except asyncio.QueueEmpty: return
                         try:
                             async with limiter:
-                                await asyncio.sleep(.25)
+                                await asyncio.sleep(.05)
                                 end=int(time.time()//frame)*frame
                                 rows=await candles(client,venue,symbol,frame,end)
                             started=time.monotonic()
