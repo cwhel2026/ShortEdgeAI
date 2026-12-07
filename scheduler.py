@@ -108,14 +108,21 @@ def main():
     if not os.environ.get("OPENAI_API_KEY") or not os.environ.get("STRATEGY_MODEL"):
         raise RuntimeError("AI configuration required")
     while True:
+        auto_create = os.environ.get("STRATEGY_AUTO_CREATION_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+        if not auto_create:
+            logging.info("Automatic strategy creation disabled; preserving current catalogue")
         try:
-            logging.info("Corrected inverse accounts: %s",repair_reversals(path))
+            if auto_create:
+                logging.info("Corrected inverse accounts: %s",repair_reversals(path))
         except Exception:
             logging.exception("Inverse account repair failed")
         try:
             from feedback import snapshot
             snapshot(path)
-            result=generate(path)
+            if not auto_create:
+                result={"status":"disabled","run_status":"disabled","accepted_ids":[]}
+            else:
+                result=generate(path)
             if result.get("status")=="already_attempted":
                 logging.info("Daily generation already completed | status=%s",result.get("run_status"))
             else:
