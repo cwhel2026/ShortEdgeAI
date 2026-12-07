@@ -41,7 +41,7 @@ def candle_series(store, symbol, frame, start, end):
     # when the Binance series cannot provide a contiguous window. The fallback
     # supplies indicators only; live/paper execution prices remain Binance.
     if symbol.startswith("BINANCE:") and not history_ready(
-        [int(float(r["ts"])//frame) for r in best], frame, int(end//frame)*frame
+        [[int(float(r["ts"])//frame)] for r in best], frame, int(end//frame)*frame
     ):
         backup=list(store.series("MEXC:"+candle_symbol(symbol), frame, start, end))
         if backup:
