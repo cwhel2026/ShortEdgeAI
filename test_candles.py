@@ -12,3 +12,13 @@ def test_candles(tmp_path):
     with pytest.raises(ValueError):
         s.ingest("BTCUSDT",60,[(120,10,9,8,11,100)],180)
     s.close()
+
+def test_recent_series_uses_newest_closed_window(tmp_path):
+    s=Candles(str(tmp_path/"recent.sqlite"))
+    rows=[(i*60,10+i,11+i,9+i,10.5+i,100) for i in range(40)]
+    assert s.ingest("BTCUSDT",60,rows,2400)==40
+    recent=s.recent_series("BTCUSDT",60,2400,26)
+    assert len(recent)==26
+    assert recent[0]["ts"]==14*60
+    assert recent[-1]["ts"]==39*60
+    s.close()

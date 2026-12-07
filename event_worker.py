@@ -227,14 +227,19 @@ def main():
         for row in coverage:
             if int(row["bars"]) >= 26:
                 grouped.setdefault(row["symbol"], []).append(row)
+        prewarm_as_of=time.time()
         for symbol in sorted(grouped)[:prewarm_max]:
             for row in grouped[symbol]:
                 frame=int(row["frame"])
-                rows=candle_series(candle_store,symbol,frame,float(row["first_ts"]),float(row["last_ts"])+frame)
+                # Always hydrate the newest closed window.  Hydrating the full
+                # first_ts..last_ts range allowed stale tails/gaps to win and
+                # left a frame permanently unready despite fresh persisted
+                # candles being available.
+                rows=list(candle_store.recent_series(symbol,frame,prewarm_as_of,256))
                 if len(rows) >= 26:
-                    features.warm(symbol,frame,rows,time.time())
+                    features.warm(symbol,frame,rows,prewarm_as_of)
                     prewarmed += 1
-        log.info("INDICATOR PREWARM | symbols=%d series=%d",len(grouped),prewarmed)
+        log.info("INDICATOR PREWARM | symbols=%d series=%d as_of=%.0f",len(grouped),prewarmed,prewarm_as_of)
     except Exception:
         log.exception("INDICATOR PREWARM FAILED")
     warmed=set()
