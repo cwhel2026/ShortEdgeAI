@@ -45,7 +45,15 @@ def candle_series(store, symbol, frame, start, end):
     ):
         backup=list(store.series("MEXC:"+candle_symbol(symbol), frame, start, end))
         if backup:
+            logging.getLogger(__name__).info(
+                "BACKUP CANDLES USED | primary=BINANCE provider=MEXC symbol=%s frame=%s bars=%d",
+                candle_symbol(symbol), frame, len(backup)
+            )
             return backup
+        logging.getLogger(__name__).warning(
+            "BACKUP CANDLES EMPTY | primary=BINANCE provider=MEXC symbol=%s frame=%s",
+            candle_symbol(symbol), frame
+        )
     return best
 
 CANDLE_FRAMES=(60,300,900,3600,14400,86400)
