@@ -214,6 +214,11 @@ def main():
         stream,
     )
     stopping=False
+    # Always service the live lane before replaying consumer-pending history.
+    # A previous outage left millions of stale entries pending; draining those
+    # first can starve current prices and delay exits indefinitely.
+    pending_turns = 0
+    pending_batch_limit = max(100, int(os.environ.get("PENDING_BATCH_LIMIT", "250")))
     def request_shutdown(signum, frame):
         nonlocal stopping
         stopping=True
@@ -221,11 +226,16 @@ def main():
     signal.signal(signal.SIGINT,request_shutdown)
     try:
         while not stopping:
-            pending=bus.xreadgroup(group,name,{stream:"0"},count=1000)
-            rows=pending[0][1] if pending else []
-            if not rows:
-                incoming=bus.xreadgroup(group,name,{stream:">"},count=1000,block=1000)
-                rows=incoming[0][1] if incoming else []
+            # Fresh events are read first.  Pending history is deliberately
+            # bounded so a replay storm cannot monopolise the worker.
+            incoming=bus.xreadgroup(group,name,{stream:">"},count=1000,block=1000)
+            rows=incoming[0][1] if incoming else []
+            if rows:
+                pending_turns = 0
+            else:
+                pending=bus.xreadgroup(group,name,{stream:"0"},count=pending_batch_limit)
+                rows=pending[0][1] if pending else []
+                pending_turns += 1 if rows else 0
             if rows:
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
                 started=time.monotonic()
