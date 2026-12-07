@@ -217,6 +217,26 @@ def main():
     features.buffer_indicators=True
     from candles import Candles
     candle_store=Candles(path)
+    # Prehydrate indicator history from verified persisted candles so readiness
+    # does not depend on receiving a fresh trade for every symbol.
+    prewarm_max=int(os.environ.get("RESEARCH_PREWARM_MAX_SYMBOLS","600"))
+    prewarmed=0
+    try:
+        coverage=candle_store.coverage()
+        grouped={}
+        for row in coverage:
+            if int(row["bars"]) >= 26:
+                grouped.setdefault(row["symbol"], []).append(row)
+        for symbol in sorted(grouped)[:prewarm_max]:
+            for row in grouped[symbol]:
+                frame=int(row["frame"])
+                rows=candle_series(candle_store,symbol,frame,float(row["first_ts"]),float(row["last_ts"])+frame)
+                if len(rows) >= 26:
+                    features.warm(symbol,frame,rows,time.time())
+                    prewarmed += 1
+        log.info("INDICATOR PREWARM | symbols=%d series=%d",len(grouped),prewarmed)
+    except Exception:
+        log.exception("INDICATOR PREWARM FAILED")
     warmed=set()
     retry_at={}
     warm_recovered=0
