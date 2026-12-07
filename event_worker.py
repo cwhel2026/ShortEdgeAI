@@ -211,6 +211,8 @@ def main():
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.,candle=0.)
     last=time.monotonic()
     snapshot_at=last+10
+    history_trim_at=last+300
+    history_maxlen=max(10000,int(os.environ.get("RESEARCH_HISTORY_STREAM_MAXLEN","500000")))
     lease_at=last+min(10,leases.ttl/3)
     log.info(
         "Redis execution worker started | role=%s worker_id=%d worker_count=%d stream=%s",
@@ -390,6 +392,10 @@ def main():
                 log.info("INDICATOR READINESS | %s",readiness)
                 log.info("ENTRY FRESHNESS | suppressed_ticks=%d | skipped_inactive_symbols=%d",stale_entries,skipped_symbols)
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
+                if time.monotonic()>=history_trim_at and pending_count==0:
+                    history_trim_at=time.monotonic()+300
+                    removed=bus.xtrim(stream,maxlen=history_maxlen,approximate=True)
+                    if removed: log.info("HISTORY STREAM TRIM | stream=%s removed=%d maxlen=%d",stream,removed,history_maxlen)
                 capacity_summary=dynamic.capacity.summary()
                 last_metrics={"queue_depth":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
                     "active_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
