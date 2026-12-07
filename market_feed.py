@@ -186,9 +186,12 @@ async def warm_venue(venue,universe,path):
         try:
             tasks=[]
             now=time.time()
-            for symbol in universe:
-                for frame in (60,300,900,3600,14400,86400):
-                    end=int(now//frame)*frame
+            # Prioritise short timeframes globally so a restart restores
+            # entry indicator readiness quickly instead of warming one symbol
+            # across all frames before moving to the next symbol.
+            for frame in (60,300,900,3600,14400,86400):
+                end=int(now//frame)*frame
+                for symbol in universe:
                     rows=list(store.series(venue+":"+symbol.replace("_",""),frame,end-26*frame,end))
                     if len({int(row["ts"]) for row in rows})<26:
                         tasks.append((symbol,frame))
@@ -198,8 +201,8 @@ async def warm_venue(venue,universe,path):
     missing=await asyncio.to_thread(pending)
     priority=set(missing)
     for task in missing: queue.put_nowait(task)
-    for symbol in universe:
-        for frame in (60,300,900,3600,14400,86400):
+    for frame in (60,300,900,3600,14400,86400):
+        for symbol in universe:
             if (symbol,frame) not in priority: queue.put_nowait((symbol,frame))
     limiter=asyncio.Lock()
     loop=asyncio.get_running_loop()
