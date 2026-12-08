@@ -480,7 +480,7 @@ def main():
                 live_depth=bus.xlen(live_stream)
                 live_oldest=bus.xrange(live_stream,count=1)
                 live_lag=max(0,time.time()-float(live_oldest[0][1]["ts"])) if live_oldest else 0
-                log.info("EXECUTION | processed=%d | history_retained=%d | history_pending=%d | live_retained=%d | active_scanners=%d",count,history_depth,pending_count,live_depth,len(dynamic.catalog))
+                log.info("EXECUTION | processed=%d | history_retained=%d | history_pending=%d | live_retained=%d | active_scanners=%d | sleeping_scanners=%d | catalog_scanners=%d",count,history_depth,pending_count,live_depth,len(dynamic.routing_index.specs),len(dynamic.scan_sleeping),len(dynamic.catalog))
                 oldest=bus.xrange(stream,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
                 rate=count/window if window>0 else 0
@@ -504,7 +504,7 @@ def main():
                     if removed: log.info("HISTORY STREAM TRIM | stream=%s removed=%d maxlen=%d",stream,removed,history_maxlen)
                 capacity_summary=dynamic.capacity.summary()
                 last_metrics={"queue_depth":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
-                    "active_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
+                    "active_scanners":len(dynamic.routing_index.specs),"sleeping_scanners":len(dynamic.scan_sleeping),"catalog_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
                     "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,
                     "worker_shard":{"worker_id":shard.worker_id,"worker_count":shard.worker_count,"stream":stream},
