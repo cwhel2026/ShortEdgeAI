@@ -31,7 +31,7 @@ def publish_scanner_status(worker, rows, catalog, sleeping):
             elif not row["registered"] or not row["funded"]:
                 reason = "unregistered"
             elif sid not in catalog:
-                reason = "catalogue_limit"
+                reason = sleeping.get(sid, "catalogue_limit")
             else:
                 reason = sleeping.get(sid, "scanning")
             status[sid] = reason

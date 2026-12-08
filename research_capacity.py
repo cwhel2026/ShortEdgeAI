@@ -120,7 +120,7 @@ class ResearchCapacityManager:
             (strategy_id, state, reason, now),
         )
 
-    def sync_catalog(self, active_ids, *, reconcile_excluded=False):
+    def sync_catalog(self, active_ids, *, reconcile_excluded=False, displaced=()):
         """Ensure every dynamic_active id has a capacity row; respect cap ordering."""
         active_ids = list(dict.fromkeys(active_ids))
         active_set = set(active_ids)
@@ -147,8 +147,7 @@ class ResearchCapacityManager:
                     WHERE p.id IS NOT NULL OR r.id IS NOT NULL
                        OR d.definition LIKE ?
                     """,('%"reverse_of"%',)).fetchall()
-                for row in excluded:
-                    sid = row[0]
+                for sid in sorted(set(displaced) | {row[0] for row in excluded}):
                     if sid not in active_set and existing.get(sid) != "awaiting_capacity":
                         changes.append((sid, "awaiting_capacity", "outside_entry_catalogue", now))
             for sid in active_ids:

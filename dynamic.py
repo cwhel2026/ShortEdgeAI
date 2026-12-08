@@ -197,36 +197,41 @@ class DynamicWorker:
             """,('%"reverse_of"%',)).fetchall()
         self.reverse_created={r["id"]:r["created_ts"] for r in reverse_rows}
         rows=self.db.execute("""
-            SELECT d.*
+            SELECT d.*, p.id AS paused_id, a.initial_balance,
+                   a.balance, coalesce(s.created_ts,0) AS registered_at
             FROM dynamic_active d
             LEFT JOIN research_paused p ON p.id=d.id
             LEFT JOIN research_retired r ON r.id=d.id
             LEFT JOIN strategy_registry s ON s.id=d.id
-            WHERE p.id IS NULL AND r.id IS NULL
+            LEFT JOIN research_accounts a ON a.id=d.id
+            WHERE r.id IS NULL
             ORDER BY coalesce(s.created_ts,0),d.id
             """).fetchall()
+        from research_routing import spec_frames
+        from research_scanner_schedule import prioritize_reversals
+        definitions={}
+        for row in rows:
+            if row["paused_id"] is None:
+                spec=json.loads(row["definition"])
+                definitions[row["id"]]=(spec,tuple(sorted(spec_frames(spec))))
+        checked=time.time()
+        reverse_blocks=global_entry_blocks(self.db,{
+            sid:definitions[sid] for sid in self.reverse_created if sid in definitions
+        },checked)
+        priority={}
+        borrowed=[]
         if limit:
             pin_raw=os.environ.get("RESEARCH_ACTIVE_LEADERBOARD_PIN","0")
             pin=min(limit,int(pin_raw)) if pin_raw.isdigit() else 0
-            pinned=[]
-            if pin:
-                pinned=self.db.execute("""
-                    SELECT d.* FROM dynamic_active d
-                    JOIN research_accounts a ON a.id=d.id
-                    LEFT JOIN research_paused p ON p.id=d.id
-                    LEFT JOIN research_retired r ON r.id=d.id
-                    WHERE p.id IS NULL AND r.id IS NULL AND a.initial_balance=1000
-                       AND d.definition NOT LIKE ?
-                    ORDER BY (a.balance/a.initial_balance) DESC,d.id ASC LIMIT ?
-                    """,('%"reverse_of"%',pin)).fetchall()
-            pinned_ids={r["id"] for r in pinned}
-            rows=pinned+[r for r in rows if r["id"] not in pinned_ids][:limit-len(pinned)]
-        for row in rows:
-            spec=json.loads(row["definition"])
-            frames={r["frame"] for rules in spec["entries"].values() for r in rules}
-            frames.update(r["frame"] for stages in spec.get("sequence",{}).values() for rules in stages for r in rules)
-            catalog[row["id"]]=(spec,tuple(sorted(frames)))
-            for frame in frames: index[frame].add(row["id"])
+            chosen,priority,borrowed=prioritize_reversals(
+                self.db, rows, definitions, reverse_rows, reverse_blocks, limit, pin, checked
+            )
+        else:
+            chosen=list(definitions)
+        catalog={sid:definitions[sid] for sid in chosen}
+        for sid,(_,frames) in catalog.items():
+            for frame in frames:
+                index[frame].add(sid)
         needed=set()
         for spec,frames in catalog.values():
             needed.update(frames)
@@ -240,8 +245,8 @@ class DynamicWorker:
             self.needed_feature_frames=needed
         # Refresh admission once per catalogue interval, rather than on every
         # symbol/bar.  The ledger still makes all fill-time admission decisions.
-        self.capacity.sync_catalog(catalog, reconcile_excluded=True)
-        sleeping=global_entry_blocks(self.db,catalog,time.time())
+        self.capacity.sync_catalog(catalog, reconcile_excluded=True, displaced=borrowed)
+        sleeping=global_entry_blocks(self.db,catalog,checked)
         states=self.capacity.states_of(catalog.keys())
         for account,(state,_) in states.items():
             if state=="awaiting_capacity":
@@ -259,8 +264,12 @@ class DynamicWorker:
             for reason in sleeping.values(): reasons[reason]=reasons.get(reason,0)+1
             log.info("SCANNER SCHEDULE | catalog=%d active=%d sleeping=%d reasons=%s",
                      len(catalog),len(routed),len(sleeping),reasons)
+        if catalog_changed and priority:
+            log.info("REVERSE ADMISSION | assignments=%s lent_slots=%s limit=%d",
+                     {sid[:12]: kind for sid,kind in priority.items()},
+                     [sid[:12] for sid in borrowed],limit)
         from research_reverse import publish_scanner_status
-        publish_scanner_status(self, reverse_rows, catalog, sleeping)
+        publish_scanner_status(self, reverse_rows, catalog, {**reverse_blocks, **sleeping})
         self.catalog=catalog
         self.scan_sleeping=sleeping
         self.frame_index=index

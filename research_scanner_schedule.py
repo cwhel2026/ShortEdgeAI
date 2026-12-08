@@ -63,3 +63,52 @@ def global_entry_blocks(db, catalog, ts):
             if reason:
                 blocked[account] = reason
     return blocked
+
+
+
+def prioritize_reversals(db, rows, definitions, reverse_rows, reverse_blocks, limit, pin, ts):
+    """Transfer a paused parent's slot and lend entry-blocked slots to reversals."""
+    reversals = sorted(
+        (row for row in reverse_rows
+         if row["id"] in definitions and row["funded"] and row["id"] not in reverse_blocks),
+        key=lambda row: (row["created_ts"], row["id"]),
+    )
+    successors = {}
+    for row in reversals:
+        successors.setdefault(row["parent_id"], row["id"])
+
+    eligible = [row for row in rows if row["paused_id"] is None or row["id"] in successors]
+    reverse_ids = {row["id"] for row in reverse_rows}
+    pinned = sorted(
+        (row for row in eligible if row["initial_balance"] == 1000
+         and row["id"] not in reverse_ids),
+        key=lambda row: (-(row["balance"] / row["initial_balance"]), row["id"]),
+    )[:pin] if pin else []
+    pinned_ids = {row["id"] for row in pinned}
+    ordered = pinned + [row for row in eligible if row["id"] not in pinned_ids]
+    selected = {}
+    priority = {}
+    for row in ordered:
+        sid = row["id"]
+        if row["paused_id"] is not None:
+            sid = successors[sid]
+            if sid not in selected:
+                priority[sid] = "parent_slot"
+        selected[sid] = definitions[sid]
+        if len(selected) == limit:
+            break
+
+    waiting = [row["id"] for row in reversals if row["id"] not in selected]
+    displaced = []
+    if waiting and len(selected) == limit:
+        blocked = global_entry_blocks(db, selected, ts)
+        for sid in reversed(selected):
+            if sid in blocked:
+                displaced.append(sid)
+                if len(displaced) == len(waiting):
+                    break
+        for sid, reverse in zip(displaced, waiting):
+            del selected[sid]
+            selected[reverse] = definitions[reverse]
+            priority[reverse] = "borrowed_slot"
+    return list(selected), priority, displaced
