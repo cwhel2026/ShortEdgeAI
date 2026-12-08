@@ -12,6 +12,7 @@ from factory import validate
 from research_routing import StrategyRoutingIndex
 from research_features import FeatureDependencyGraph
 from research_capacity import ResearchCapacityManager
+from research_scanner_schedule import global_entry_blocks
 
 OPS={">":operator.gt,">=":operator.ge,"<":operator.lt,"<=":operator.le}
 
@@ -94,6 +95,7 @@ class DynamicWorker:
         self.dirty_clocks={}
         self.frame_index=defaultdict(set)
         self.routing_index=StrategyRoutingIndex()
+        self.scan_sleeping={}
         self.capacity=ResearchCapacityManager(self.db)
         self.lease_holder=None
         self.fence_token=0
@@ -205,14 +207,29 @@ class DynamicWorker:
         needed &= FRAMES
         if needed:
             self.needed_feature_frames=needed
-        if catalog!=self.catalog:
+        # Refresh admission once per catalogue interval, rather than on every
+        # symbol/bar.  The ledger still makes all fill-time admission decisions.
+        self.capacity.sync_catalog(catalog.keys())
+        sleeping=global_entry_blocks(self.db,catalog,time.time())
+        states=self.capacity.states_of(catalog.keys())
+        for account,(state,_) in states.items():
+            if state=="awaiting_capacity":
+                sleeping[account]="awaiting_capacity"
+        catalog_changed=catalog!=self.catalog
+        schedule_changed=sleeping!=self.scan_sleeping
+        if catalog_changed:
             self.compiled={account:compile_entries(spec) for account,(spec,_) in catalog.items()}
             self.last_bars.clear()
-            log.info("Strategy catalog refreshed | active=%d",len(catalog))
-            self.routing_index=StrategyRoutingIndex.from_catalog(catalog)
+        if catalog_changed or schedule_changed:
+            routed={account:definition for account,definition in catalog.items() if account not in sleeping}
+            self.routing_index=StrategyRoutingIndex.from_catalog(routed)
+            reasons={}
+            for reason in sleeping.values(): reasons[reason]=reasons.get(reason,0)+1
+            log.info("SCANNER SCHEDULE | catalog=%d active=%d sleeping=%d reasons=%s",
+                     len(catalog),len(routed),len(sleeping),reasons)
         self.catalog=catalog
+        self.scan_sleeping=sleeping
         self.frame_index=index
-        self.capacity.sync_catalog(catalog.keys())
         self.refresh_at=now+5
     def activate(self,id,spec):
         validate(spec)
@@ -290,6 +307,8 @@ class DynamicWorker:
                     self.dirty_excursions.pop(p["id"])
                 closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
                 if closed:
+                    # An account capped by open positions can scan again.
+                    self.refresh_at=0
                     log.info("PAPER EXIT | id=%s strategy=%s symbol=%s reason=%s observed=%.10g fill=%.10g",p["id"][:12],p["account_id"][:12],symbol,reason,price,fill)
                 self.open_cache.pop(symbol,None)
             else:
@@ -379,6 +398,9 @@ class DynamicWorker:
                         continue
                     opened=self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
                     outcome="filled" if opened else "ledger_rejected"
+                    if opened:
+                        # Re-evaluate position/daily caps before the next batch.
+                        self.refresh_at=0
                     self.open_cache.pop(execution_symbol,None)
             log.info("PAPER ENTRY | id=%s strategy=%s symbol=%s outcome=%s signal_age=%.3fs",p["id"][:12],p["account_id"][:12],symbol,outcome,ts-p["ts"])
             self.open_cache.pop(symbol,None)
