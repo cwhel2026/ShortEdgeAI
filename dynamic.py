@@ -431,7 +431,19 @@ class DynamicWorker:
         # One bounded read per candidate batch instead of one per strategy.
         from research_entry_eligibility import entry_blocks
         capacity_states=self.capacity.states_of(candidates)
-        eligible_candidates=[account for account in candidates if account not in occupied and capacity_states.get(account,(None,None))[0] in (None,"active_forward_test","awaiting_indicators") and not self.catalog[account][0].get("sequence")]
+        # Missing indicator dependencies are symbol-specific. Keep the
+        # strategy in the index for other ready symbols, but never send this
+        # symbol to the costly per-market admission SQL until it has data.
+        missing_by_account={
+            account: FeatureDependencyGraph.missing_labels(
+                self.routing_index.features.get(account,set()),features)
+            for account in candidates
+        }
+        eligible_candidates=[account for account in candidates
+            if account not in occupied
+            and capacity_states.get(account,(None,None))[0] in (None,"active_forward_test","awaiting_indicators")
+            and not self.catalog[account][0].get("sequence")
+            and not missing_by_account[account]]
         blocked=entry_blocks(self.db,eligible_candidates,self.catalog,symbol,ts)
         for account in sorted(candidates):
             counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
@@ -458,8 +470,7 @@ class DynamicWorker:
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)):
                 counts["stale"]+=1
                 continue
-            required=self.routing_index.features.get(account,set())
-            missing=FeatureDependencyGraph.missing_labels(required,features)
+            missing=missing_by_account[account]
             if missing:
                 counts["missing"]+=1
                 details=counts.setdefault("missing_features",{})
