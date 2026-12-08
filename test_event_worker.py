@@ -1,4 +1,4 @@
-from event_worker import candle_symbol, candle_series, entry_is_fresh
+from event_worker import candle_symbol, candle_series, entry_is_fresh, should_run_dynamic
 
 
 def test_candle_symbol_strips_venue_and_separator():
@@ -38,3 +38,17 @@ def test_candle_series_prefers_freshest_source():
     assert candle_series(store,"BINANCE:BTCUSDT",60,0,200)==stale
     bitunix=FakeStore({"BITUNIX:BTCUSDT":stale,"BTCUSDT":fresh})
     assert candle_series(bitunix,"BITUNIX:BTCUSDT",60,0,200)==fresh
+
+
+def test_sleeping_scanners_skip_unnecessary_indicator_work():
+    assert not should_run_dynamic(False, False, False, True, (60,), (60,))
+    assert not should_run_dynamic(False, False, True, False, (60,), (60,))
+    assert not should_run_dynamic(False, False, True, True, (60, 300), (60,))
+    assert should_run_dynamic(False, False, True, True, (60,), (60,))
+
+
+def test_paper_positions_and_pending_entries_bypass_scanner_sleep():
+    assert should_run_dynamic(True, False, False, False, (60,), ())
+    assert should_run_dynamic(False, True, False, False, (60,), ())
+    assert should_run_dynamic(True, False, False, True, (), ())
+    assert should_run_dynamic(False, True, False, True, (), ())

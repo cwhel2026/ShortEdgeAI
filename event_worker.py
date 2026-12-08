@@ -24,6 +24,15 @@ def entry_is_fresh(ts, now, max_age=5.0):
     """Backlogged ticks may update history and exits, never open new positions."""
     return 0 <= now-ts <= max_age
 
+
+def should_run_dynamic(has_exposure, has_pending, scanners_active, entries_ok,
+                       feature_frames, ready_frames):
+    """Never skip paper exits or pending fills, even when all scanners sleep."""
+    return bool(has_exposure or has_pending or (
+        scanners_active and entries_ok and feature_frames
+        and len(ready_frames) == len(feature_frames)
+    ))
+
 def candle_symbol(symbol):
     """Historical candles are stored by raw contract symbol, not venue key."""
     return symbol.split(":", 1)[-1].replace("_", "")
@@ -341,6 +350,7 @@ def main():
                         reference_cache[raw]=json.loads(value) if value else None
                     return reference_cache[raw]
                 open_symbols={r[0] for r in worker.db.execute("SELECT DISTINCT symbol FROM research_positions WHERE exit_ts IS NULL")}
+                pending_symbols={r[0] for r in dynamic.db.execute("SELECT DISTINCT symbol FROM dynamic_pending")}
                 research_symbols=research_universe(eligible,open_symbols,active_venue)
                 catalog_refreshed=True
                 grouped={}
@@ -380,6 +390,7 @@ def main():
                     events=grouped[symbol]
                     last_trade=events[0][2]
                     has_exposure=symbol in open_symbols
+                    has_pending=symbol in pending_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
                     # Do not spend evaluation time on newly listed or gappy
                     # symbols until at least one contiguous indicator frame is
@@ -389,8 +400,9 @@ def main():
                         if history_ready(features.history[(symbol, frame)], frame,
                                          int(last_trade.ts // frame) * frame)
                     )
-                    run_dynamic = has_exposure or (
-                        bool(dynamic.catalog) and entries_ok and bool(feature_frames) and len(ready_frames) == len(feature_frames)
+                    run_dynamic=should_run_dynamic(
+                        has_exposure,has_pending,bool(dynamic.routing_index.specs),
+                        entries_ok,feature_frames,ready_frames
                     )
                     if run_dynamic and entries_ok and symbol not in warmed:
                         if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
@@ -480,7 +492,7 @@ def main():
                 live_depth=bus.xlen(live_stream)
                 live_oldest=bus.xrange(live_stream,count=1)
                 live_lag=max(0,time.time()-float(live_oldest[0][1]["ts"])) if live_oldest else 0
-                log.info("EXECUTION | processed=%d | history_retained=%d | history_pending=%d | live_retained=%d | active_scanners=%d",count,history_depth,pending_count,live_depth,len(dynamic.catalog))
+                log.info("EXECUTION | processed=%d | history_retained=%d | history_pending=%d | live_retained=%d | active_scanners=%d | sleeping_scanners=%d | catalog_scanners=%d",count,history_depth,pending_count,live_depth,len(dynamic.routing_index.specs),len(dynamic.scan_sleeping),len(dynamic.catalog))
                 oldest=bus.xrange(stream,count=1)
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
                 rate=count/window if window>0 else 0
@@ -504,7 +516,7 @@ def main():
                     if removed: log.info("HISTORY STREAM TRIM | stream=%s removed=%d maxlen=%d",stream,removed,history_maxlen)
                 capacity_summary=dynamic.capacity.summary()
                 last_metrics={"queue_depth":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
-                    "active_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
+                    "active_scanners":len(dynamic.routing_index.specs),"sleeping_scanners":len(dynamic.scan_sleeping),"catalog_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
                     "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,
                     "worker_shard":{"worker_id":shard.worker_id,"worker_count":shard.worker_count,"stream":stream},
