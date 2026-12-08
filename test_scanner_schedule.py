@@ -109,3 +109,33 @@ def test_missing_symbol_indicators_skip_admission_query(tmp_path, monkeypatch):
     assert calls == [()]
     assert worker.capacity.state_of("a")[0] == "awaiting_indicators"
     worker.db.close()
+
+
+def test_off_catalogue_position_uses_cached_management_and_closes(tmp_path, monkeypatch):
+    from factory import Factory
+
+    monkeypatch.setenv("RESEARCH_ACTIVE_STRATEGY_LIMIT", "1")
+    path = str(tmp_path / "off-catalogue.db")
+    factory = Factory(path)
+    spec = {**_spec(), "management": {"trail_pct": .02}}
+    account = factory.register(spec, "Trailing stop")
+    factory.db.close()
+    worker = DynamicWorker(path, buffered=True)
+    worker.activate("incumbent", _spec())
+    worker.activate(account, spec)
+    worker.refresh_catalog()
+    assert account not in worker.catalog
+
+    ts = time.time()
+    symbol = "BITUNIX:BTCUSDT"
+    assert worker.ledger.open("managed", account, symbol, "long",
+                              ts - 1, 100, 1, .06, 95, 106, ts + 100)
+    queries = []
+    worker.db.set_trace_callback(queries.append)
+    worker.monitor_positions(symbol, ts, 104)
+    worker.monitor_positions(symbol, ts + 1, 103)
+    worker.monitor_positions(symbol, ts + 2, 101)
+    assert worker.db.execute("SELECT reason FROM research_positions WHERE id='managed'").fetchone()[0] == "stop"
+    assert len([query for query in queries if "strategy_registry" in query]) == 2
+    assert all("LEFT JOIN strategy_registry" in query for query in queries if "strategy_registry" in query)
+    worker.db.close()
