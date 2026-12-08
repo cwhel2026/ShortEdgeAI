@@ -186,3 +186,62 @@ def test_reverse_swaps_atr_multipliers_and_preserves_sequence():
     assert reverse["entries"] == {"long": [rule]}
     assert reverse["sequence"] == {"long": [[setup]]}
     assert reverse["management"] == {"atr_frame": 900, "atr_stop_multiple": 4, "atr_target_multiple": 2}
+
+
+def test_reverse_borrows_blocked_slot_and_both_positions_remain_monitored(tmp_path, monkeypatch):
+    import time
+
+    monkeypatch.setenv("RESEARCH_ACTIVE_STRATEGY_LIMIT", "1")
+    monkeypatch.setenv("RESEARCH_MAX_ACTIVE_FORWARD", "1")
+    client, worker, parent, spec = setup_strategy(tmp_path, monkeypatch, max_positions=1)
+    worker.activate("unrelated", spec)
+    ts = time.time()
+    assert worker.ledger.open(
+        "incumbent", "unrelated", "BITUNIX:ETHUSDT", "long",
+        ts-10, 100, 1, .06, 95, 105, ts+1000, execution=spec["execution"],
+    )
+    worker.refresh_catalog()
+    assert worker.scan_sleeping == {"unrelated": "position_limit"}
+    child = client.post(f"/research/strategies/{parent}/reverse").raise_for_status().json()["id"]
+    worker.refresh_at = 0
+    worker.refresh_catalog()
+    assert set(worker.catalog) == set(worker.routing_index.specs) == {child}
+    assert worker.capacity.state_of("unrelated")[0] == "awaiting_capacity"
+    assert client.get(f"/research/strategies/{child}/reverse-status").json()["scanner"]["included"]
+
+    ts = time.time()
+    symbol = "BITUNIX:BTCUSDT"
+    features = {("_bar_end", 60): ts, ("body_pct", 60): 2}
+    worker.observe(symbol, ts, 100, features)
+    worker.observe(symbol, ts+1, 100, features)
+    trade, = worker.positions(symbol)
+    assert trade["side"] == "short"
+
+    worker.observe("BITUNIX:ETHUSDT", ts+2, 94, {}, allow_entries=False)
+    assert worker.db.execute("SELECT reason FROM research_positions WHERE id='incumbent'").fetchone()[0] == "stop"
+    worker.refresh_catalog()
+    assert set(worker.catalog) == set(worker.routing_index.specs) == {"unrelated"}
+
+    worker.observe(symbol, ts+3, 96, {}, allow_entries=False)
+    assert worker.db.execute("SELECT reason FROM research_positions WHERE id=?", (trade["id"],)).fetchone()[0] == "target"
+    worker.db.close()
+
+
+def test_reverse_inherits_parent_slot_ahead_of_later_strategy(tmp_path, monkeypatch):
+    from factory import Factory
+
+    monkeypatch.setenv("RESEARCH_ACTIVE_STRATEGY_LIMIT", "1")
+    client, worker, parent, spec = setup_strategy(tmp_path, monkeypatch)
+    factory = Factory(str(tmp_path / "reverse.db"))
+    newer = {**spec, "stop_pct": .02}
+    unrelated = factory.register(newer, "Later paper experiment")
+    factory.db.close()
+    worker.activate(unrelated, newer)
+    worker.refresh_catalog()
+    assert set(worker.routing_index.specs) == {parent}
+
+    child = client.post(f"/research/strategies/{parent}/reverse").raise_for_status().json()["id"]
+    worker.refresh_at = 0
+    worker.refresh_catalog()
+    assert set(worker.catalog) == set(worker.routing_index.specs) == {child}
+    worker.db.close()

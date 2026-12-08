@@ -131,7 +131,7 @@ def main():
             import json,datetime
             day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
             detail=json.loads(result.get("detail") or "{}") if result.get("status")=="already_attempted" else result
-            if result.get("run_status") in ("complete","failed","partial") or "accepted_ids" in result:
+            if auto_create and (result.get("run_status") in ("complete","failed","partial") or "accepted_ids" in result):
                 accepted=set(detail.get("accepted_ids",[]))
                 for suffix in (":recovery",":schema-recovery",":topup-1",":topup-2",":topup-3",":topup-4"):
                     if len(accepted)>=20: break
