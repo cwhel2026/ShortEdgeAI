@@ -87,3 +87,25 @@ def test_batch_admission_handles_more_than_200_accounts(tmp_path):
     blocked = global_entry_blocks(ledger.db, catalog, 100)
     assert blocked == {}
     ledger.db.close()
+
+
+def test_missing_symbol_indicators_skip_admission_query(tmp_path, monkeypatch):
+    import research_entry_eligibility
+    worker = DynamicWorker(str(tmp_path / "missing.db"))
+    worker.activate("a", _spec(daily_max=6, max_positions=3))
+    worker.refresh_catalog()
+    calls = []
+    original = research_entry_eligibility.entry_blocks
+
+    def spy(db, candidates, catalog, symbol, ts):
+        calls.append(tuple(candidates))
+        return original(db, candidates, catalog, symbol, ts)
+
+    monkeypatch.setattr(research_entry_eligibility, "entry_blocks", spy)
+    ts = time.time()
+    worker.observe("BITUNIX:BTCUSDT", ts, 100.0,
+                   {("_bar_end", 60): ts - 1},
+                   allow_entries=True, catalog_refreshed=True)
+    assert calls == [()]
+    assert worker.capacity.state_of("a")[0] == "awaiting_indicators"
+    worker.db.close()
