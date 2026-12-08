@@ -14,14 +14,17 @@ def test_reverse_preserves_rules_and_swaps_distances():
     assert canonical(reverse)!=canonical(spec)
 
 
-def setup_strategy(tmp_path, monkeypatch, **config):
+def setup_strategy(tmp_path, monkeypatch, database_url=None, **config):
     from app import app
     from dynamic import DynamicWorker
     from factory import Factory
     from fastapi.testclient import TestClient
 
-    path = str(tmp_path / "reverse.db")
-    monkeypatch.delenv("DATABASE_URL", raising=False)
+    path = database_url or str(tmp_path / "reverse.db")
+    if database_url:
+        monkeypatch.setenv("DATABASE_URL", database_url)
+    else:
+        monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("DASHBOARD_TOKEN", "reverse-test")
     monkeypatch.setenv("PAPER_DB", path)
     worker = DynamicWorker(path)
@@ -38,7 +41,34 @@ def setup_strategy(tmp_path, monkeypatch, **config):
     return TestClient(app, headers={"Authorization": "Bearer reverse-test"}), worker, parent, spec
 
 
-def test_reverse_http_creation_retry_and_forward_fill(tmp_path, monkeypatch):
+@pytest.fixture(params=["sqlite", "postgres"])
+def reverse_database(request):
+    if request.param == "sqlite":
+        yield None
+        return
+
+    import os
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    from uuid import uuid4
+
+    import psycopg
+    from psycopg import sql
+
+    url = os.getenv("RESEARCH_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Disposable PostgreSQL not configured")
+    schema = "reverse_" + uuid4().hex
+    parts = urlsplit(url)
+    query = urlencode([*parse_qsl(parts.query), ("options", "-csearch_path=" + schema)])
+    with psycopg.connect(url, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        try:
+            yield urlunsplit(parts._replace(query=query))
+        finally:
+            db.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+
+def test_reverse_http_creation_retry_and_forward_fill(tmp_path, monkeypatch, reverse_database):
     import asyncio
     import httpx
     from app import app
@@ -49,7 +79,7 @@ def test_reverse_http_creation_retry_and_forward_fill(tmp_path, monkeypatch):
     monkeypatch.setenv("RESEARCH_MAX_ACTIVE_FORWARD", "1")
     monkeypatch.setenv("RESEARCH_ACTIVE_LEADERBOARD_PIN", "5")
     monkeypatch.setenv("RESEARCH_AUTO_RESUME_TOP_LEADERBOARD", "5")
-    client, worker, parent, spec = setup_strategy(tmp_path, monkeypatch, leverage=5)
+    client, worker, parent, spec = setup_strategy(tmp_path, monkeypatch, database_url=reverse_database, leverage=5)
     ts = time.time()
     assert worker.ledger.open("original", parent, "BITUNIX:ETHUSDT", "long",
                               ts-1, 100, 1, .06, 97, 106, ts+1000, execution=spec["execution"])

@@ -169,10 +169,10 @@ class DynamicWorker:
                 WHERE a.initial_balance=1000
                   AND NOT EXISTS (
                     SELECT 1 FROM strategy_registry r
-                    WHERE r.parent_id=d.id AND r.definition LIKE '%"reverse_of"%'
+                    WHERE r.parent_id=d.id AND r.definition LIKE ?
                   )
                 ORDER BY (a.balance/a.initial_balance) DESC,d.id ASC LIMIT ?
-            """,(top,)).fetchall()
+            """,('%"reverse_of"%',top)).fetchall()
             top_ids=[r["id"] for r in top_rows]
             if top_ids:
                 placeholders=",".join("?" for _ in top_ids)
@@ -193,8 +193,8 @@ class DynamicWorker:
             LEFT JOIN research_paused p ON p.id=s.id
             LEFT JOIN research_retired r ON r.id=s.id
             LEFT JOIN research_accounts a ON a.id=s.id
-            WHERE s.parent_id IS NOT NULL AND s.definition LIKE '%"reverse_of"%'
-            """).fetchall()
+            WHERE s.parent_id IS NOT NULL AND s.definition LIKE ?
+            """,('%"reverse_of"%',)).fetchall()
         self.reverse_created={r["id"]:r["created_ts"] for r in reverse_rows}
         rows=self.db.execute("""
             SELECT d.*
@@ -216,9 +216,9 @@ class DynamicWorker:
                     LEFT JOIN research_paused p ON p.id=d.id
                     LEFT JOIN research_retired r ON r.id=d.id
                     WHERE p.id IS NULL AND r.id IS NULL AND a.initial_balance=1000
-                       AND d.definition NOT LIKE '%"reverse_of"%'
+                       AND d.definition NOT LIKE ?
                     ORDER BY (a.balance/a.initial_balance) DESC,d.id ASC LIMIT ?
-                    """,(pin,)).fetchall()
+                    """,('%"reverse_of"%',pin)).fetchall()
             pinned_ids={r["id"] for r in pinned}
             rows=pinned+[r for r in rows if r["id"] not in pinned_ids][:limit-len(pinned)]
         for row in rows:

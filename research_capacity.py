@@ -145,8 +145,8 @@ class ResearchCapacityManager:
                     LEFT JOIN research_paused p ON p.id=d.id
                     LEFT JOIN research_retired r ON r.id=d.id
                     WHERE p.id IS NOT NULL OR r.id IS NOT NULL
-                       OR d.definition LIKE '%"reverse_of"%'
-                    """).fetchall()
+                       OR d.definition LIKE ?
+                    """,('%"reverse_of"%',)).fetchall()
                 for row in excluded:
                     sid = row[0]
                     if sid not in active_set and existing.get(sid) != "awaiting_capacity":
