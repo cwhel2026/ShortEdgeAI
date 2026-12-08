@@ -146,7 +146,20 @@ class DynamicWorker:
         self.flush_at=time.monotonic()
     def positions(self,symbol):
         if not self.buffered or symbol not in self.open_cache:
-            self.open_cache[symbol]=self.db.execute("SELECT p.*,r.leverage AS risk_leverage FROM research_positions p LEFT JOIN research_position_risk r ON r.id=p.id WHERE p.symbol=? AND p.exit_ts IS NULL",(symbol,)).fetchall()
+            rows=self.db.execute("""
+                SELECT p.*, r.leverage AS risk_leverage, s.definition AS strategy_definition
+                FROM research_positions p
+                LEFT JOIN research_position_risk r ON r.id=p.id
+                LEFT JOIN strategy_registry s ON s.id=p.account_id
+                WHERE p.symbol=? AND p.exit_ts IS NULL
+                """,(symbol,)).fetchall()
+            positions=[]
+            for row in rows:
+                position=dict(row)
+                definition=position.pop("strategy_definition")
+                position["management"]=json.loads(definition).get("management",{}) if definition else {}
+                positions.append(position)
+            self.open_cache[symbol]=positions
         return self.open_cache[symbol]
     def pending(self,symbol):
         if not self.buffered or symbol not in self.pending_cache:
@@ -355,11 +368,8 @@ class DynamicWorker:
                     log.info("PAPER EXIT | id=%s strategy=%s symbol=%s reason=%s observed=%.10g fill=%.10g",p["id"][:12],p["account_id"][:12],symbol,reason,price,fill)
                 self.open_cache.pop(symbol,None)
             else:
-                spec=self.catalog.get(p["account_id"],({},()))[0]
-                if not spec:
-                    row=self.db.execute("SELECT definition FROM strategy_registry WHERE id=?",(p["account_id"],)).fetchone() if self.db.execute("SELECT 1 FROM "+("information_schema.tables WHERE table_schema=current_schema() AND table_name='strategy_registry'" if hasattr(self.db,"conn") else "sqlite_master WHERE type='table' AND name='strategy_registry'")).fetchone() else None
-                    spec=json.loads(row[0]) if row else {}
-                management=spec.get("management",{})
+                spec=self.catalog.get(p["account_id"])
+                management=spec[0].get("management",{}) if spec else p["management"]
                 sign=1 if long else -1
                 stop=p["stop"]
                 trail=management.get("trail_pct")

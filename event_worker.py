@@ -370,11 +370,13 @@ def main():
                 # are paced so position exits and live events stay first.
                 repair_limit=max(1,int(os.environ.get("RESEARCH_REPAIR_SYMBOLS_PER_CYCLE","8")))
                 repair_budget=max(0.02,float(os.environ.get("RESEARCH_REPAIR_BUDGET_SECONDS","0.25")))
-                repair_targets=list(order)
-                repair_targets.extend(sorted(research_symbols-set(order)))
+                repair_as_of=time.time()
+                repair_targets=[]
+                if any(entry_is_fresh(trade.ts,repair_as_of) for _,_,_,trade in batch):
+                    repair_targets=list(order)
+                    repair_targets.extend(sorted(research_symbols-set(order)))
                 repaired_symbols=0
                 repaired_series=0
-                repair_as_of=time.time()
                 for symbol in repair_targets[:repair_limit]:
                     repaired=repair_symbol_frames(features,candle_store,symbol,repair_as_of,retry_at,now_mono,feature_frames or CANDLE_FRAMES,repair_budget/repair_limit)
                     if repaired:
@@ -392,6 +394,8 @@ def main():
                     has_exposure=symbol in open_symbols
                     has_pending=symbol in pending_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
+                    now=time.time()
+                    entry_work=entries_ok and any(entry_is_fresh(tick.ts,now) for _,_,tick in events)
                     # Do not spend evaluation time on newly listed or gappy
                     # symbols until at least one contiguous indicator frame is
                     # available. Open positions remain monitored independently.
@@ -402,11 +406,11 @@ def main():
                     )
                     run_dynamic=should_run_dynamic(
                         has_exposure,has_pending,bool(dynamic.routing_index.specs),
-                        entries_ok,dynamic.scanner_frames,ready_frames
+                        entry_work,dynamic.scanner_frames,ready_frames
                     )
-                    if not run_dynamic and entries_ok and entry_is_fresh(last_trade.ts,time.time()):
+                    if not run_dynamic and entry_work:
                         dynamic.record_warming(symbol,last_trade.ts,ready_frames,market_ranks)
-                    if run_dynamic and entries_ok and symbol not in warmed:
+                    if run_dynamic and entry_work and symbol not in warmed:
                         if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
                             warm_recovered+=1
                         else:
@@ -417,7 +421,7 @@ def main():
                         dirty_symbols.add(symbol)
                         # Reconstructed completed bars are authoritative; a persisted
                         # feature snapshot may be newer than the first queued tick.
-                    if run_dynamic and entries_ok:
+                    if run_dynamic and entry_work:
                         candle_started=time.monotonic()
                         warm_recovered+=refresh_symbol_candles(features,candle_store,symbol,last_trade.ts,retry_at,now_mono)
                         timings["candle"]+=time.monotonic()-candle_started
@@ -433,7 +437,9 @@ def main():
                             skipped_symbols+=1
                             count+=1
                             continue
-                        if has_exposure and not entries_ok:
+                        if not entry_work:
+                            # Replay ordered ticks for exits and pending-signal
+                            # expiry. Current candles rebuild scanner features.
                             dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True)
                             count+=1
                             continue
