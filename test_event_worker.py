@@ -41,14 +41,16 @@ def test_candle_series_prefers_freshest_source():
 
 
 def test_sleeping_scanners_skip_unnecessary_indicator_work():
-    assert not should_run_dynamic(False, False, False, True, (60,), (60,))
-    assert not should_run_dynamic(False, False, True, False, (60,), (60,))
-    assert not should_run_dynamic(False, False, True, True, (60, 300), (60,))
-    assert should_run_dynamic(False, False, True, True, (60,), (60,))
+    minute = frozenset({60})
+    multiple = frozenset({60, 300})
+    assert not should_run_dynamic(False, False, False, True, (minute,), (60,))
+    assert not should_run_dynamic(False, False, True, False, (minute,), (60,))
+    assert not should_run_dynamic(False, False, True, True, (multiple,), (60,))
+    assert should_run_dynamic(False, False, True, True, (multiple, minute), (60,))
 
 
 def test_paper_positions_and_pending_entries_bypass_scanner_sleep():
-    assert should_run_dynamic(True, False, False, False, (60,), ())
-    assert should_run_dynamic(False, True, False, False, (60,), ())
+    assert should_run_dynamic(True, False, False, False, (), ())
+    assert should_run_dynamic(False, True, False, False, (), ())
     assert should_run_dynamic(True, False, False, True, (), ())
     assert should_run_dynamic(False, True, False, True, (), ())

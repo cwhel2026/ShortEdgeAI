@@ -26,11 +26,11 @@ def entry_is_fresh(ts, now, max_age=5.0):
 
 
 def should_run_dynamic(has_exposure, has_pending, scanners_active, entries_ok,
-                       feature_frames, ready_frames):
-    """Never skip paper exits or pending fills, even when all scanners sleep."""
+                       scanner_frames, ready_frames):
+    """Run when any scanner has its required candle frames."""
     return bool(has_exposure or has_pending or (
-        scanners_active and entries_ok and feature_frames
-        and len(ready_frames) == len(feature_frames)
+        scanners_active and entries_ok
+        and any(required.issubset(ready_frames) for required in scanner_frames)
     ))
 
 def candle_symbol(symbol):
@@ -402,8 +402,10 @@ def main():
                     )
                     run_dynamic=should_run_dynamic(
                         has_exposure,has_pending,bool(dynamic.routing_index.specs),
-                        entries_ok,feature_frames,ready_frames
+                        entries_ok,dynamic.scanner_frames,ready_frames
                     )
+                    if not run_dynamic and entries_ok and entry_is_fresh(last_trade.ts,time.time()):
+                        dynamic.record_warming(symbol,last_trade.ts,ready_frames,market_ranks)
                     if run_dynamic and entries_ok and symbol not in warmed:
                         if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
                             warm_recovered+=1

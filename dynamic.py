@@ -96,10 +96,17 @@ class DynamicWorker:
         self.frame_index=defaultdict(set)
         self.routing_index=StrategyRoutingIndex()
         self.scan_sleeping={}
+        self.reverse_scanner={}
+        self.reverse_report_at=0
+        self.reverse_activity={}
+        self.reverse_signals={}
+        self.scanner_frames=()
+        self.reverse_created={}
         self.capacity=ResearchCapacityManager(self.db)
         self.lease_holder=None
         self.fence_token=0
-        from factory import FRAMES
+        from factory import FRAMES, ensure_schema
+        ensure_schema(self.db)
         self.needed_feature_frames=set(FRAMES)
         self.last_bars={}
         self.refresh_at=0
@@ -150,10 +157,8 @@ class DynamicWorker:
         if now<self.refresh_at: return
         catalog={}
         index=defaultdict(set)
-        # Keep the live execution catalogue bounded during recovery.  The
-        # newest generated candidates are deliberately held out first; this
-        # is reversible via RESEARCH_ACTIVE_STRATEGY_LIMIT and never deletes
-        # registry/evidence or affects existing open positions.
+        # Entry slots are for accounts that can still take entries. Position
+        # monitoring continues independently of admission.
         # Resume only paused strategies currently in the top leaderboard.
         # This is opt-in and leaves every other pause untouched.
         resume_raw=os.environ.get("RESEARCH_AUTO_RESUME_TOP_LEADERBOARD","0")
@@ -162,8 +167,12 @@ class DynamicWorker:
             top_rows=self.db.execute("""
                 SELECT d.id FROM dynamic_active d JOIN research_accounts a ON a.id=d.id
                 WHERE a.initial_balance=1000
+                  AND NOT EXISTS (
+                    SELECT 1 FROM strategy_registry r
+                    WHERE r.parent_id=d.id AND r.definition LIKE ?
+                  )
                 ORDER BY (a.balance/a.initial_balance) DESC,d.id ASC LIMIT ?
-            """,(top,)).fetchall()
+            """,('%"reverse_of"%',top)).fetchall()
             top_ids=[r["id"] for r in top_rows]
             if top_ids:
                 placeholders=",".join("?" for _ in top_ids)
@@ -171,28 +180,47 @@ class DynamicWorker:
                     resumed=self.db.execute("DELETE FROM research_paused WHERE id IN ("+placeholders+")",tuple(top_ids)).rowcount
                 if resumed:
                     log.info("Auto-resumed paused leaderboard strategies | top=%d resumed=%d",top,resumed)
-        limit_raw=os.environ.get("RESEARCH_ACTIVE_STRATEGY_LIMIT")
-        if limit_raw and limit_raw.isdigit() and int(limit_raw)>0:
-            limit=int(limit_raw)
+        limit_raw=os.environ.get("RESEARCH_ACTIVE_STRATEGY_LIMIT","")
+        limit=int(limit_raw) if limit_raw.isdigit() else 0
+        reverse_rows=self.db.execute("""
+            SELECT s.id,s.parent_id,s.created_ts,
+                   CASE WHEN d.id IS NOT NULL THEN 1 ELSE 0 END AS registered,
+                   CASE WHEN p.id IS NOT NULL THEN 1 ELSE 0 END AS paused,
+                   CASE WHEN r.id IS NOT NULL THEN 1 ELSE 0 END AS retired,
+                   CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END AS funded
+            FROM strategy_registry s
+            LEFT JOIN dynamic_active d ON d.id=s.id
+            LEFT JOIN research_paused p ON p.id=s.id
+            LEFT JOIN research_retired r ON r.id=s.id
+            LEFT JOIN research_accounts a ON a.id=s.id
+            WHERE s.parent_id IS NOT NULL AND s.definition LIKE ?
+            """,('%"reverse_of"%',)).fetchall()
+        self.reverse_created={r["id"]:r["created_ts"] for r in reverse_rows}
+        rows=self.db.execute("""
+            SELECT d.*
+            FROM dynamic_active d
+            LEFT JOIN research_paused p ON p.id=d.id
+            LEFT JOIN research_retired r ON r.id=d.id
+            LEFT JOIN strategy_registry s ON s.id=d.id
+            WHERE p.id IS NULL AND r.id IS NULL
+            ORDER BY coalesce(s.created_ts,0),d.id
+            """).fetchall()
+        if limit:
             pin_raw=os.environ.get("RESEARCH_ACTIVE_LEADERBOARD_PIN","0")
-            pin=int(pin_raw) if pin_raw.isdigit() else 0
+            pin=min(limit,int(pin_raw)) if pin_raw.isdigit() else 0
             pinned=[]
-            if pin>0:
+            if pin:
                 pinned=self.db.execute("""
                     SELECT d.* FROM dynamic_active d
                     JOIN research_accounts a ON a.id=d.id
-                    WHERE a.initial_balance=1000
+                    LEFT JOIN research_paused p ON p.id=d.id
+                    LEFT JOIN research_retired r ON r.id=d.id
+                    WHERE p.id IS NULL AND r.id IS NULL AND a.initial_balance=1000
+                       AND d.definition NOT LIKE ?
                     ORDER BY (a.balance/a.initial_balance) DESC,d.id ASC LIMIT ?
-                """,(pin,)).fetchall()
+                    """,('%"reverse_of"%',pin)).fetchall()
             pinned_ids={r["id"] for r in pinned}
-            remaining=self.db.execute("""
-                SELECT d.* FROM dynamic_active d
-                LEFT JOIN strategy_registry s ON s.id=d.id
-                ORDER BY coalesce(s.created_ts,0) ASC,d.id ASC
-            """).fetchall()
-            rows=pinned + [r for r in remaining if r["id"] not in pinned_ids][:max(0,limit-len(pinned))]
-        else:
-            rows=self.db.execute("SELECT * FROM dynamic_active").fetchall()
+            rows=pinned+[r for r in rows if r["id"] not in pinned_ids][:limit-len(pinned)]
         for row in rows:
             spec=json.loads(row["definition"])
             frames={r["frame"] for rules in spec["entries"].values() for r in rules}
@@ -200,8 +228,11 @@ class DynamicWorker:
             catalog[row["id"]]=(spec,tuple(sorted(frames)))
             for frame in frames: index[frame].add(row["id"])
         needed=set()
-        for _,frames in catalog.values():
+        for spec,frames in catalog.values():
             needed.update(frames)
+            atr_frame=spec.get("management",{}).get("atr_frame")
+            if atr_frame is not None:
+                needed.add(atr_frame)
         from factory import FRAMES
         needed.update((60,300,900,3600,14400,86400))
         needed &= FRAMES
@@ -209,7 +240,7 @@ class DynamicWorker:
             self.needed_feature_frames=needed
         # Refresh admission once per catalogue interval, rather than on every
         # symbol/bar.  The ledger still makes all fill-time admission decisions.
-        self.capacity.sync_catalog(catalog.keys())
+        self.capacity.sync_catalog(catalog, reconcile_excluded=True)
         sleeping=global_entry_blocks(self.db,catalog,time.time())
         states=self.capacity.states_of(catalog.keys())
         for account,(state,_) in states.items():
@@ -223,10 +254,13 @@ class DynamicWorker:
         if catalog_changed or schedule_changed:
             routed={account:definition for account,definition in catalog.items() if account not in sleeping}
             self.routing_index=StrategyRoutingIndex.from_catalog(routed)
+            self.scanner_frames=tuple({frozenset(frames) for _,frames in routed.values()})
             reasons={}
             for reason in sleeping.values(): reasons[reason]=reasons.get(reason,0)+1
             log.info("SCANNER SCHEDULE | catalog=%d active=%d sleeping=%d reasons=%s",
                      len(catalog),len(routed),len(sleeping),reasons)
+        from research_reverse import publish_scanner_status
+        publish_scanner_status(self, reverse_rows, catalog, sleeping)
         self.catalog=catalog
         self.scan_sleeping=sleeping
         self.frame_index=index
@@ -332,6 +366,27 @@ class DynamicWorker:
                         self.db.execute("UPDATE research_positions SET stop=? WHERE id=? AND exit_ts IS NULL",(proposed,p["id"]))
                     self.open_cache.pop(symbol,None)
 
+    def record_warming(self,symbol,ts,ready_frames,market_ranks):
+        from research_routing import market_allowed
+        ready=set(ready_frames)
+        for account in self.reverse_scanner.keys() & self.routing_index.specs.keys():
+            spec,frames=self.catalog[account]
+            if not market_allowed(spec,symbol,market_ranks):
+                self.record_reverse_activity(account,symbol,ts,"market_filter")
+                continue
+            missing=set(frames)-ready
+            if missing:
+                self.record_reverse_activity(account,symbol,ts,"warming_frames",
+                    ", ".join(f"{frame}s" for frame in sorted(missing)))
+
+    def record_reverse_activity(self,account,symbol,ts,outcome,missing=None):
+        created=self.reverse_created.get(account)
+        if created is None or ts<created:
+            return
+        previous=self.reverse_activity.get(account)
+        if previous is None or ts>=previous[0]:
+            self.reverse_activity[account]=(ts,symbol,outcome,missing)
+
     def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False):
         def market_allowed(spec):
             mode=spec.get("execution",{}).get("market","all")
@@ -403,6 +458,7 @@ class DynamicWorker:
                         self.refresh_at=0
                     self.open_cache.pop(execution_symbol,None)
             log.info("PAPER ENTRY | id=%s strategy=%s symbol=%s outcome=%s signal_age=%.3fs",p["id"][:12],p["account_id"][:12],symbol,outcome,ts-p["ts"])
+            self.record_reverse_activity(p["account_id"],symbol,ts,"entry_"+outcome)
             self.open_cache.pop(symbol,None)
             with self.db:
                 self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
@@ -415,6 +471,9 @@ class DynamicWorker:
         changed=[frame for frame,value in bars.items() if value is not None and value!=previous.get(frame)]
         self.last_bars[symbol]=bars
         candidates=self.routing_index.route(symbol,changed,market_ranks or {})
+        for account in self.reverse_created.keys() & self.routing_index.candidate_ids(changed):
+            if account not in candidates:
+                self.record_reverse_activity(account,symbol,ts,"market_filter")
         if not candidates: return
         regimes=market_regimes(features,ts)
         self.opportunities[symbol]=(ts,opportunity_score(features,ts),sorted(regimes))
@@ -448,7 +507,11 @@ class DynamicWorker:
         for account in sorted(candidates):
             counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
             counts["evaluated"]+=1
+            created=self.reverse_created.get(account)
+            if created is not None and ts<created:
+                continue
             if account in occupied:
+                self.record_reverse_activity(account,symbol,ts,"position_open")
                 counts["occupied"]+=1
                 continue
             state,_=capacity_states.get(account,(None,None))
@@ -462,12 +525,14 @@ class DynamicWorker:
             # Sequential strategies retain their existing state progression.
             if account in blocked and not spec.get("sequence"):
                 reason="sleep_"+blocked[account]
+                self.record_reverse_activity(account,symbol,ts,blocked[account])
                 counts[reason]=counts.get(reason,0)+1
                 continue
             if not market_allowed(spec): continue
             scalp=(spec.get("hold_seconds") or 3153600000)<=300
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)):
+                self.record_reverse_activity(account,symbol,ts,"stale_bars")
                 counts["stale"]+=1
                 continue
             missing=missing_by_account[account]
@@ -476,6 +541,7 @@ class DynamicWorker:
                 details=counts.setdefault("missing_features",{})
                 for name in missing: details[name]=details.get(name,0)+1
                 label=sorted(missing)[0]
+                self.record_reverse_activity(account,symbol,ts,"missing_indicators",", ".join(sorted(missing)))
                 if state!="awaiting_indicators":
                     self.capacity.mark_awaiting_indicators(account,label)
                 continue
@@ -495,6 +561,7 @@ class DynamicWorker:
             self.clocks[key]=event
             side=self.sequential_direction(account,symbol,ts,spec,features) if spec.get("sequence") else compiled_direction(self.compiled[account],features)
             if not side:
+                self.record_reverse_activity(account,symbol,ts,"entry_rules_unmatched")
                 counts["no_match"]+=1
                 continue
             counts["signals"]+=1
@@ -506,6 +573,9 @@ class DynamicWorker:
                 cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
                 self.pending_cache.pop(symbol,None)
                 if cur.rowcount:
+                    if account in self.reverse_created:
+                        self.reverse_signals[account]={"symbol":symbol,"side":side,"ts":ts}
+                    self.record_reverse_activity(account,symbol,ts,"signal_"+side)
                     self.db.execute("CREATE TABLE IF NOT EXISTS research_entry_context(id TEXT PRIMARY KEY, context TEXT NOT NULL)")
                     context={"signal_ts":ts,"signal_price":price,"regimes":sorted(regimes),"rules":[{**rule,"observed":features.get((rule["feature"],rule["frame"])),"bar_end":features.get(("_bar_end",rule["frame"]))} for rule in spec["entries"][side]],"sequence_definition":spec.get("sequence",{}).get(side,[])}
                     self.db.execute("INSERT INTO research_entry_context VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(context)))

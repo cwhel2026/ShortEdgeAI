@@ -48,6 +48,7 @@ def admit_forward(path):
             spec=json.loads(row["definition"])
             try:
                 validate(spec)
+                if spec.get("reverse_of"): continue
                 rules=[r for group in spec["entries"].values() for r in group]+[r for stages in spec.get("sequence",{}).values() for group in stages for r in group]
                 if any(r["feature"] in {"funding_rate","book_imbalance"} for r in rules): continue
                 if capacity.active_count()>=capacity.limit:

@@ -29,6 +29,8 @@ class UniversalLedger:
         CREATE UNIQUE INDEX IF NOT EXISTS research_one_open
           ON research_positions(account_id,symbol) WHERE exit_ts IS NULL;
         """)
+        from research_reverse import DDL
+        self.db.execute(DDL)
         self.db.commit()
         self._rejection_log={}
 

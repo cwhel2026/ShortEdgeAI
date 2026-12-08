@@ -95,10 +95,8 @@ def canonical(spec):
         normalized[key]=float(normalized[key])
     return json.dumps(normalized,sort_keys=True,separators=(",",":"))
 
-class Factory:
-    def __init__(self,path):
-        self.db=connect(path)
-        self.db.executescript("""
+def ensure_schema(db):
+    db.executescript("""
         CREATE TABLE IF NOT EXISTS strategy_registry(
             id TEXT PRIMARY KEY, parent_id TEXT REFERENCES strategy_registry(id),
             definition TEXT NOT NULL, hypothesis TEXT NOT NULL, created_ts REAL NOT NULL);
@@ -107,7 +105,13 @@ class Factory:
             phase TEXT NOT NULL, start_ts REAL NOT NULL, end_ts REAL NOT NULL,
             metrics TEXT NOT NULL);
         """)
-        self.db.commit()
+    db.commit()
+
+
+class Factory:
+    def __init__(self,path):
+        self.db=connect(path)
+        ensure_schema(self.db)
     def register(self,spec,hypothesis,parent_id=None):
         body=canonical(spec)
         id=hashlib.sha256(body.encode()).hexdigest()
