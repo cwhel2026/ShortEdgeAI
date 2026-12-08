@@ -120,9 +120,10 @@ class ResearchCapacityManager:
             (strategy_id, state, reason, now),
         )
 
-    def sync_catalog(self, active_ids):
+    def sync_catalog(self, active_ids, *, reconcile_excluded=False):
         """Ensure every dynamic_active id has a capacity row; respect cap ordering."""
-        active_ids = sorted(set(active_ids))
+        active_ids = list(dict.fromkeys(active_ids))
+        active_set = set(active_ids)
         now = time.time()
         with self.db:
             if hasattr(self.db, "conn"):
@@ -138,6 +139,18 @@ class ResearchCapacityManager:
                     break
                 selected.add(sid)
             changes=[]
+            if reconcile_excluded:
+                excluded = self.db.execute("""
+                    SELECT d.id FROM dynamic_active d
+                    LEFT JOIN research_paused p ON p.id=d.id
+                    LEFT JOIN research_retired r ON r.id=d.id
+                    WHERE p.id IS NOT NULL OR r.id IS NOT NULL
+                       OR d.definition LIKE '%"reverse_of"%'
+                    """).fetchall()
+                for row in excluded:
+                    sid = row[0]
+                    if sid not in active_set and existing.get(sid) != "awaiting_capacity":
+                        changes.append((sid, "awaiting_capacity", "outside_entry_catalogue", now))
             for sid in active_ids:
                 old=existing.get(sid)
                 state=(old if old in ("active_forward_test","awaiting_indicators")
