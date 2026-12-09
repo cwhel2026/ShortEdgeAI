@@ -261,7 +261,22 @@ def main():
             if int(row["bars"]) >= 26:
                 grouped.setdefault(row["symbol"], []).append(row)
         prewarm_as_of=time.time()
-        for symbol in sorted(grouped)[:prewarm_max]:
+        # Keep indicator prewarm aligned with the live top-gainer universe.
+        # Historical coverage may contain thousands of legacy symbols; only
+        # hydrate the current eligible set plus symbols with open positions.
+        eligible_raw=bus.get("shortedge:eligible_symbols")
+        eligible=set(json.loads(eligible_raw)) if eligible_raw else set()
+        open_symbols={r[0] for r in worker.db.execute(
+            "SELECT DISTINCT symbol FROM research_positions WHERE exit_ts IS NULL"
+        )}
+        open_raw={candle_symbol(s) for s in open_symbols}
+        selected=[symbol for symbol in sorted(grouped)
+                  if candle_symbol(symbol) in eligible or symbol in eligible
+                  or symbol in open_symbols or candle_symbol(symbol) in open_raw]
+        if not selected:
+            selected=sorted(grouped)[:prewarm_max]
+        selected=selected[:prewarm_max]
+        for symbol in selected:
             for row in grouped[symbol]:
                 frame=int(row["frame"])
                 # Always hydrate the newest closed window.  Hydrating the full
@@ -272,7 +287,7 @@ def main():
                 if len(rows) >= 26:
                     features.warm(symbol,frame,rows,prewarm_as_of)
                     prewarmed += 1
-        log.info("INDICATOR PREWARM | symbols=%d series=%d as_of=%.0f",len(grouped),prewarmed,prewarm_as_of)
+        log.info("INDICATOR PREWARM | eligible_symbols=%d selected_symbols=%d series=%d as_of=%.0f",len(eligible),len(selected),prewarmed,prewarm_as_of)
     except Exception:
         log.exception("INDICATOR PREWARM FAILED")
     warmed=set()
