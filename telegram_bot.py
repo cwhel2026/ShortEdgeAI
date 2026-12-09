@@ -451,9 +451,12 @@ def poll():
                         keyboard=CONFIRM
                     if cmd in COMMANDS:
                         try:
-                            response=client.request("POST" if cmd=="/pumpgenerate" else "GET", endpoint, json={"count":20} if cmd=="/pumpgenerate" else None)
+                            endpoint=base+COMMANDS[cmd]
+                            response=client.request("POST" if cmd=="/pumpgenerate" else "GET", endpoint, headers=auth, json={"count":20} if cmd=="/pumpgenerate" else None)
                             reply=format_result(cmd,response.json()) if response.is_success else f"Research API returned {response.status_code}. Check configuration or generation limits."
-                        except Exception: reply="Research API unavailable. Check Railway service logs."
+                        except Exception as exc:
+                            logging.warning("Telegram research request failed | command=%s | type=%s",cmd,type(exc).__name__)
+                            reply="Research API unavailable. Check Railway service logs."
                     if cmd in HEADINGS: reply=HEADINGS[cmd]+"\n━━━━━━━━━━━━━━━━━━━━\n\n"+reply
                     tg("sendMessage",{"chat_id":chat,"text":reply[:3900],"reply_markup":keyboard})
             except Exception:
