@@ -117,7 +117,8 @@ def risk_dialog(store,owner,raw,now=None):
         d["step"]+=1
         save(d)
     else:
-        if row: clear()        if raw=="✅ Save strategy settings": return ("Setup expired. Select your strategy again.",LIVE_KEYBOARD)
+        if row: clear()
+        if raw=="✅ Save strategy settings": return ("Setup expired. Select your strategy again.",LIVE_KEYBOARD)
         return None
     if d["step"]<len(RISK_FIELDS):
         _,question,choices=RISK_FIELDS[d["step"]]
@@ -125,9 +126,7 @@ def risk_dialog(store,owner,raw,now=None):
     return (f"Review live strategy settings\nStrategy ID: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk: {d['risk']:g}%\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nShadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
 
 def main():
-    # Telegram runs as a single Railway replica; start polling immediately.
-    # Railway provides the one-replica/restart guard, so a database advisory
-    # lock cannot prevent the bot from becoming responsive.
+    # Single Telegram replica; start polling immediately.
     poll()
 
 def poll():
@@ -223,7 +222,8 @@ def poll():
             response.raise_for_status()
             runs=response.json()["runs"]
             initialized=bool(seen)
-            for run in runs:                key=run["day"]
+            for run in runs:
+                key=run["day"]
                 status=run["status"]
                 previous=seen.get(key)
                 if previous!=status and status.lower() not in ("running","queued","pending","started") and (previous is not None or initialized):
@@ -342,7 +342,8 @@ def poll():
                                     rows=store.db.execute("SELECT snapshot FROM live_shadow_signals WHERE telegram_id=? ORDER BY observed_ts DESC LIMIT 5",(owner,)).fetchall()
                                 except Exception:
                                     rows=[]
-                                lines=[]                                for row in rows:
+                                lines=[]
+                                for row in rows:
                                     s=json.loads(row["snapshot"])
                                     p=s.get("preview",{})
                                     lines.append(f"{s['symbol']} | {s['side']} | {s['status']}\nEntry: {s['entry']} | SL: {s['stop']} | TP: {s['target']}\nHypothetical quantity: {p.get('quantity','Unavailable')} | Planned loss: {p.get('estimated_loss','Unavailable')}")
