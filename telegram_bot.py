@@ -23,18 +23,18 @@ def format_result(cmd,d):
         lines=["🚨 PUMP SWING WATCH","100%+ from rolling 24h / 3d / 7d low",""]
         for x in rows[:15]:
             flag="✅ reversal confirmed" if x.get("reversal_confirmed") else "⏳ waiting for reversal"
-            lines.append(f"{x["symbol"]} · {x.get("window", "window")} · +{float(x["gain_pct"]):.1f}%\\nPeak {float(x["peak"]):.8g} → now {float(x["last"]):.8g} · retrace {float(x["retracement_pct"]):.1f}%\\n{flag} · {x.get("reversal_reason", "")}")
+            lines.append(f"{x['symbol']} · {x.get('window', 'window')} · +{float(x['gain_pct']):.1f}%\\nPeak {float(x['peak']):.8g} → now {float(x['last']):.8g} · retrace {float(x['retracement_pct']):.1f}%\\n{flag} · {x.get('reversal_reason', '')}")
         return "\\n\\n".join(lines)
     if cmd=="/strategies":
         lines=["📚 NAMED STRATEGY CATALOGUE",""]
         for i,x in enumerate(d.get("strategies",[])[:20],1):
             cfg=x.get("execution") or {}; account=x.get("account") or {}; m=x.get("metrics") or {}
-            lines.append(f"{i}. {x.get("name", "Unnamed strategy")}\\nID {x["id"][:12]} · {x.get("direction", "") } · {cfg.get("leverage", 10)}x · {m.get("closed",0)} closed · ${float(account.get("balance",1000)):.2f}")
+            lines.append(f"{i}. {x.get('name', 'Unnamed strategy')}\\nID {x['id'][:12]} · {x.get('direction', '')} · {cfg.get('leverage', 10)}x · {m.get('closed',0)} closed · ${float(account.get('balance',1000)):.2f}")
         return "\\n\\n".join(lines) if len(lines)>2 else "No named strategies yet."
     if cmd=="/status": return f"Collector: {d['status']}\nEvents: {d['events_processed']}\nLive trading: disabled"
-    if cmd in ("/generate","/pumpgenerate"): return f"Queued up to {d["max_candidates"]} candidates. Check /strategies or AI laboratory."
+    if cmd in ("/generate","/pumpgenerate"): return f"Queued up to {d['max_candidates']} candidates. Check /strategies or AI laboratory."
     if cmd=="/data": return f"Candle series: {len(d['candles'])}\nCandles: {sum(x['bars'] for x in d['candles'])}\nTrade markets: {len(d['trades'])}"
-    if cmd=="/markets": return f"Bitunix markets: {d["count"]}"
+    if cmd=="/markets": return f"Bitunix markets: {d['count']}"
     if cmd in ("/leaderboard","/reverseleaderboard"):
         lines=[]
         for i,x in enumerate(d["strategies"][:10],1):
@@ -451,7 +451,7 @@ def poll():
                         keyboard=CONFIRM
                     if cmd in COMMANDS:
                         try:
-                            response=client.request("POST" if cmd in ("/generate","/pumpgenerate") else "GET",base+COMMANDS[cmd],headers=auth,json={"count":20} if cmd=="/pumpgenerate" else None)
+    if cmd in ("/generate","/pumpgenerate"): return f"Queued up to {d['max_candidates']} candidates. Check /strategies or AI laboratory."
                             reply=format_result(cmd,response.json()) if response.is_success else f"Research API returned {response.status_code}. Check configuration or generation limits."
                         except Exception: reply="Research API unavailable. Check Railway service logs."
                     if cmd in HEADINGS: reply=HEADINGS[cmd]+"\n━━━━━━━━━━━━━━━━━━━━\n\n"+reply
