@@ -350,7 +350,7 @@ async def top_bitunix_universe(limit=25):
         payload=response.json()
         rows=payload.get("data") if isinstance(payload,dict) else None
         if not isinstance(rows,list): raise RuntimeError("Bitunix ticker ranking failed")
-        eligible=await top_bitunix_universe()
+        eligible=await bitunix_universe()
         ranked=[]
         for row in rows:
             symbol=str(row.get("symbol","")).replace("_","")
