@@ -124,7 +124,7 @@ def scan_candidates(path, now=None, persist=True, eligible_symbols=None):
             with db:
                 db.execute("DELETE FROM pump_swing_candidates")
                 for item in result:
-                    db.execute("INSERT INTO pump_swing_candidates(symbol,window_seconds,low,peak,last,gain_pct,retracement_pct,reversal_confirmed,reversal_reason,bars,updated_ts,phase,limit_entry,limit_stop,target2_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    db.execute("INSERT INTO pump_swing_candidates(symbol,window_seconds,low,peak,last,gain_pct,retracement_pct,reversal_confirmed,reversal_reason,bars,updated_ts,phase,limit_entry,limit_stop,target2_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (symbol,window_seconds) DO UPDATE SET low=EXCLUDED.low, peak=EXCLUDED.peak, last=EXCLUDED.last, gain_pct=EXCLUDED.gain_pct, retracement_pct=EXCLUDED.retracement_pct, reversal_confirmed=EXCLUDED.reversal_confirmed, reversal_reason=EXCLUDED.reversal_reason, bars=EXCLUDED.bars, updated_ts=EXCLUDED.updated_ts, phase=EXCLUDED.phase, limit_entry=EXCLUDED.limit_entry, limit_stop=EXCLUDED.limit_stop, target2_price=EXCLUDED.target2_price",
                         (item["symbol"], item["window_seconds"], item["low"], item["peak"], item["last"],
                          item["gain_pct"], item["retracement_pct"], int(item["reversal_confirmed"]),
                          item["reversal_reason"], item["bars"], item["updated_ts"], item["phase"], item["limit_entry"], item["limit_stop"], item["target2_price"]))
