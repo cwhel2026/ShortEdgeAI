@@ -145,11 +145,17 @@ def market_payload(rows):
         previous = confirmed.get(symbol)
         if previous is None or (bool(item["reversal_confirmed"]), float(item["gain_pct"])) > (bool(previous["reversal_confirmed"]), float(previous["gain_pct"])):
             confirmed[symbol] = item
+    pump_symbols=set()
+    levels={}
+    for symbol,row in confirmed.items():
+        raw=str(symbol).split(":",1)[-1].replace("_","")
+        aliases={raw, symbol, "BINANCE:"+raw}
+        pump_symbols.update(aliases)
+        payload={key: row[key] for key in ("low", "peak", "last", "half_retrace_price", "target2_price", "limit_entry", "limit_stop", "phase", "gain_pct", "window_seconds", "retracement_pct")}
+        for alias in aliases:
+            levels[alias]=payload
     return {
-        "pump_swings": sorted(confirmed),
-        "pump_swing_levels": {
-            symbol: {key: row[key] for key in ("low", "peak", "last", "half_retrace_price", "target2_price", "limit_entry", "limit_stop", "phase", "gain_pct", "window_seconds", "retracement_pct")}
-            for symbol, row in confirmed.items()
-        },
+        "pump_swings": sorted(pump_symbols),
+        "pump_swing_levels": levels,
         "pump_swing_candidates": rows,
     }
