@@ -459,7 +459,8 @@ class DynamicWorker:
                     end=features.get(("_bar_end",frame),-1)
                     if atr is not None and 0<=ts-end<frame:
                         stop_pct=atr/100*management["atr_stop_multiple"]
-                        target_pct=atr/100*management["atr_target_multiple"]
+                        if not (execution.get("market")=="pump_swings" and execution.get("pump_target")=="half_retrace"):
+                            target_pct=atr/100*management["atr_target_multiple"]
                     else:
                         stop_pct=target_pct=0
                         outcome="atr_unavailable"
