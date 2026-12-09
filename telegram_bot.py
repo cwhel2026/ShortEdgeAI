@@ -480,7 +480,7 @@ def poll():
                     if cmd in COMMANDS:
                         try:
                             endpoint=base+COMMANDS[cmd]
-                            response=client.request("POST" if cmd in ("/pumpgenerate","/resetshorts") else "GET", endpoint, headers=auth, json={"count":5 if cmd=="/snipergenerate" else 20} if cmd in ("/pumpgenerate","/snipergenerate") else None)
+                            response=client.request("POST" if cmd in ("/pumpgenerate","/snipergenerate","/resetshorts") else "GET", endpoint, headers=auth, json={"count":5 if cmd=="/snipergenerate" else 20} if cmd in ("/pumpgenerate","/snipergenerate") else None)
                             reply=format_result(cmd,response.json()) if response.is_success else f"Research API returned {response.status_code}. Check configuration or generation limits."
                         except Exception as exc:
                             logging.warning("Telegram research request failed | command=%s | type=%s",cmd,type(exc).__name__)
