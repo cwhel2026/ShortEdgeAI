@@ -447,8 +447,24 @@ class DynamicWorker:
                 fill=price*(1+sign*.0005)
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
                 execution=spec.get("execution",{})
+                pump_levels=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol) or {}
+                # Pump shorts default to a persistent paper limit entry above
+                # the current price. The pending signal remains armed until
+                # price reaches the zone or the setup expires.
+                pump_limit=(execution.get("market")=="pump_swings"
+                    and execution.get("entry_mode","limit")=="limit"
+                    and p["side"]=="short")
+                limit_entry=float(pump_levels.get("limit_entry",0) or 0)
+                if pump_limit and limit_entry>0 and price < limit_entry:
+                    if ts-p["ts"] <= 3600:
+                        log.info("PAPER LIMIT ARMED | strategy=%s symbol=%s entry=%.8g current=%.8g age=%.1fs",p["account_id"][:12],symbol,limit_entry,price,ts-p["ts"])
+                        self.record_reverse_activity(p["account_id"],symbol,ts,"limit_wait")
+                        continue
+                    outcome="limit_expired"
+                if pump_limit and limit_entry>0 and price >= limit_entry:
+                    fill=limit_entry*(1-0.0005)
                 if execution.get("market")=="pump_swings" and execution.get("pump_target")=="half_retrace":
-                    levels=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol)
+                    levels=pump_levels
                     midpoint=float(levels.get("half_retrace_price",0)) if levels else 0
                     target_pct=(fill-midpoint)/fill if midpoint>0 and midpoint<fill else 0
                     if target_pct<=0: outcome="half_retrace_already_reached"
