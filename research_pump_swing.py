@@ -137,11 +137,13 @@ def market_payload(rows):
     """Format scanner rows for the shared execution worker's market gate."""
     confirmed = {}
     for item in rows:
-        if not item["reversal_confirmed"]:
+        # Fresh slowing setups may arm a limit; confirmed reversals may enter
+        # immediately. Fresh pumping setups remain watch-only.
+        if not item["reversal_confirmed"] and item.get("phase") != "slowing":
             continue
         symbol = item["symbol"]
         previous = confirmed.get(symbol)
-        if previous is None or item["gain_pct"] > previous["gain_pct"]:
+        if previous is None or (bool(item["reversal_confirmed"]), float(item["gain_pct"])) > (bool(previous["reversal_confirmed"]), float(previous["gain_pct"])):
             confirmed[symbol] = item
     return {
         "pump_swings": sorted(confirmed),
