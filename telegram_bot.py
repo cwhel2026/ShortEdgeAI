@@ -4,17 +4,17 @@ import time
 import logging
 import httpx
 
-COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/strategies":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate"}
+COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/strategies":"/research/leaderboard","/shorts":"/research/leaderboard","/shortleaderboard":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
 MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour quantitative research command centre.\n\n🧪 Paper research only · Live trading disabled\n\nChoose a section below."
-BUTTONS=[["📊 System status","🏆 Leaderboard"],["📚 Named strategies","🚨 Pump swing watch"],["🧠 Generate pump shorts","💼 Paper accounts"],["🌐 Markets","🗄 Data centre"],["🧠 AI laboratory","✨ Generate strategies"],["🏠 Main menu"],["🔄 Reverse strategy","🏆 Reverse leaderboard"],["🔗 Connect account"]]
-LABELS={"🏆 Reverse leaderboard":"/reverseleaderboard","📚 Named strategies":"/strategies","🚨 Pump swing watch":"/pumpwatch","🧠 Generate pump shorts":"/pumpgenerate","🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
+BUTTONS=[["📊 System status","🏆 Leaderboard"],["📚 Named strategies","📉 Short strategies"],["🧠 Generate pump shorts","💼 Paper accounts"],["🌐 Markets","🗄 Data centre"],["🧠 AI laboratory","✨ Generate strategies"],["🏠 Main menu"],["🔄 Reverse strategy","🏆 Reverse leaderboard"],["🔗 Connect account"]]
+LABELS={"🏆 Reverse leaderboard":"/reverseleaderboard","📚 Named strategies":"/strategies","📉 Short strategies":"/shorts","🚨 Pump swing watch":"/pumpwatch","🧠 Generate pump shorts":"/pumpgenerate","🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
 LIVE_LABELS={"🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select live strategy":"/select","⚙️ Live strategy & risk":"/mysettings","👻 Shadow signals":"/mytrades","📈 Exchange status":"/exchangestatus","📊 Readiness review":"/readiness","✅ Enable live trading":"/activatelive","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive","🧾 Live fills (exchange)":"/livefills"}
 LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select live strategy","⚙️ Live strategy & risk"],["👻 Shadow signals","📈 Exchange status"],["🧾 Live fills (exchange)","📊 Readiness review"],["✅ Enable live trading","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
-HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/reverseleaderboard":"🏆 REVERSE LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
+HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/reverseleaderboard":"🏆 REVERSE LEADERBOARD","/shorts":"📉 SHORT STRATEGIES","/shortleaderboard":"🏆 SHORT LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
 
 def format_result(cmd,d):
     if cmd=="/pumpwatch":
@@ -25,6 +25,17 @@ def format_result(cmd,d):
             flag="✅ reversal confirmed" if x.get("reversal_confirmed") else "⏳ waiting for reversal"
             lines.append(f"{x['symbol']} · {x.get('window', 'window')} · +{float(x['gain_pct']):.1f}%\nPeak {float(x['peak']):.8g} → now {float(x['last']):.8g} · retrace {float(x['retracement_pct']):.1f}%\n{flag} · {x.get('reversal_reason', '')}")
         return "\n\n".join(lines)
+    if cmd in ("/shorts","/shortleaderboard"):
+        rows=[x for x in d.get("strategies",[]) if str(x.get("direction","")).lower()=="short" or str(x.get("side","")).lower()=="short"]
+        if not rows: return "📉 SHORT STRATEGIES\\n\\nNo short strategies are currently available."
+        lines=["🏆 SHORT-SWING LEADERBOARD" if cmd=="/shortleaderboard" else "📉 SHORT STRATEGY CATALOGUE","━━━━━━━━━━━━━━━━━━━━",""]
+        for i,x in enumerate(rows[:15],1):
+            m=x.get("metrics") or {}; a=x.get("account") or {}; cfg=x.get("execution") or {}
+            lines.append(f"#{i} · {x.get('name','Unnamed short strategy')}\\nID: {x.get('id','')[:12]}\\n"
+                         f"Leverage: {cfg.get('leverage',10)}x · Closed: {m.get('closed',0)} · Open: {m.get('open',0)}\\n"
+                         f"Balance: ${float(a.get('balance',1000)):.2f}\\n"
+                         f"Logic: {x.get('hypothesis','No hypothesis recorded')[:240]}")
+        return "\\n\\n".join(lines)
     if cmd=="/strategies":
         lines=["📚 NAMED STRATEGY CATALOGUE",""]
         for i,x in enumerate(d.get("strategies",[])[:20],1):
