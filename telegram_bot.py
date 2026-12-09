@@ -4,12 +4,12 @@ import time
 import logging
 import httpx
 
-COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate"}
+COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/strategies":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
 MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour quantitative research command centre.\n\n🧪 Paper research only · Live trading disabled\n\nChoose a section below."
-BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"],["🔄 Reverse strategy","🏆 Reverse leaderboard"],["🔗 Connect account"]]
-LABELS={"🏆 Reverse leaderboard":"/reverseleaderboard","🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
+BUTTONS=[["📊 System status","🏆 Leaderboard"],["📚 Named strategies","🚨 Pump swing watch"],["🧠 Generate pump shorts","💼 Paper accounts"],["🌐 Markets","🗄 Data centre"],["🧠 AI laboratory","✨ Generate strategies"],["🏠 Main menu"],["🔄 Reverse strategy","🏆 Reverse leaderboard"],["🔗 Connect account"]]
+LABELS={"🏆 Reverse leaderboard":"/reverseleaderboard","📚 Named strategies":"/strategies","🚨 Pump swing watch":"/pumpwatch","🧠 Generate pump shorts":"/pumpgenerate","🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
 LIVE_LABELS={"🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select live strategy":"/select","⚙️ Live strategy & risk":"/mysettings","👻 Shadow signals":"/mytrades","📈 Exchange status":"/exchangestatus","📊 Readiness review":"/readiness","✅ Enable live trading":"/activatelive","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive","🧾 Live fills (exchange)":"/livefills"}
 LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select live strategy","⚙️ Live strategy & risk"],["👻 Shadow signals","📈 Exchange status"],["🧾 Live fills (exchange)","📊 Readiness review"],["✅ Enable live trading","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
@@ -17,8 +17,22 @@ CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],
 HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/reverseleaderboard":"🏆 REVERSE LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
 
 def format_result(cmd,d):
+    if cmd=="/pumpwatch":
+        rows=d.get("candidates",[])
+        if not rows: return "🚨 PUMP SWING WATCH\\n\\nNo qualifying 100%+ pump candidates yet. Scanner may still be warming candle history."
+        lines=["🚨 PUMP SWING WATCH","100%+ from rolling 24h / 3d / 7d low",""]
+        for x in rows[:15]:
+            flag="✅ reversal confirmed" if x.get("reversal_confirmed") else "⏳ waiting for reversal"
+            lines.append(f"{x['symbol']} · {x.get('window', 'window')} · +{float(x['gain_pct']):.1f}%\\nPeak {float(x['peak']):.8g} → now {float(x['last']):.8g} · retrace {float(x['retracement_pct']):.1f}%\\n{flag} · {x.get('reversal_reason', '')}")
+        return "\\n\\n".join(lines)
+    if cmd=="/strategies":
+        lines=["📚 NAMED STRATEGY CATALOGUE",""]
+        for i,x in enumerate(d.get("strategies",[])[:20],1):
+            cfg=x.get("execution") or {}; account=x.get("account") or {}; m=x.get("metrics") or {}
+            lines.append(f"{i}. {x.get('name', 'Unnamed strategy')}\\nID {x['id'][:12]} · {x.get('direction', '')} · {cfg.get('leverage', 10)}x · {m.get('closed',0)} closed · ${float(account.get('balance',1000)):.2f}")
+        return "\\n\\n".join(lines) if len(lines)>2 else "No named strategies yet."
     if cmd=="/status": return f"Collector: {d['status']}\nEvents: {d['events_processed']}\nLive trading: disabled"
-    if cmd=="/generate": return f"Queued up to {d['max_candidates']} candidates. Check /batches."
+    if cmd in ("/generate","/pumpgenerate"): return f"Queued up to {d['max_candidates']} candidates. Check /strategies or AI laboratory."
     if cmd=="/data": return f"Candle series: {len(d['candles'])}\nCandles: {sum(x['bars'] for x in d['candles'])}\nTrade markets: {len(d['trades'])}"
     if cmd=="/markets": return f"Bitunix markets: {d['count']}"
     if cmd in ("/leaderboard","/reverseleaderboard"):
@@ -215,7 +229,7 @@ def poll():
                 age=max(0,int(time.time()-p["exit_ts"]))
                 venue,_,market=p["symbol"].partition(":")
                 if not market: market,venue=venue,"BITUNIX"
-                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 {p['hypothesis'][:180]}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
+                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 STRATEGY\\nName: {p.get('strategy_name','Unnamed strategy')}\\nLeverage: {(p.get('leverage') or (p.get('execution') or {}).get('leverage') or 10)}x\\n{p['hypothesis'][:150]}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+":closed/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade closure notification delivered | id=%s",p["id"])
@@ -437,7 +451,7 @@ def poll():
                         keyboard=CONFIRM
                     if cmd in COMMANDS:
                         try:
-                            response=client.request("POST" if cmd=="/generate" else "GET",base+COMMANDS[cmd],headers=auth)
+                            response=client.request("POST" if cmd=="/pumpgenerate" else "GET", endpoint, json={"count":20} if cmd=="/pumpgenerate" else None)
                             reply=format_result(cmd,response.json()) if response.is_success else f"Research API returned {response.status_code}. Check configuration or generation limits."
                         except Exception: reply="Research API unavailable. Check Railway service logs."
                     if cmd in HEADINGS: reply=HEADINGS[cmd]+"\n━━━━━━━━━━━━━━━━━━━━\n\n"+reply
