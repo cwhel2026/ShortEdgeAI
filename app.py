@@ -283,6 +283,31 @@ def generate_strategies(background: BackgroundTasks, config: dict | None = None)
     background.add_task(generate_and_admit)
     return {"batch":batch,"status":"queued","max_candidates":config.get("count",20)}
 
+@app.post("/research/pump-swing/reset-today")
+def reset_today_pump_shorts():
+    """Remove generic short strategies created today so the dedicated 5x track can restart cleanly."""
+    from storage import connect
+    import json, datetime
+    path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
+    db=connect(path)
+    day_start=datetime.datetime.now(datetime.timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0).timestamp()
+    try:
+        rows=db.execute("SELECT id,definition FROM strategy_registry WHERE created_ts>=?",(day_start,)).fetchall()
+        ids=[]
+        for row in rows:
+            try: spec=json.loads(row["definition"])
+            except Exception: continue
+            execution=spec.get("execution") or {}
+            if spec.get("direction")=="short" and execution.get("leverage")==10: ids.append(row["id"])
+        with db:
+            for sid in ids:
+                for table,column in (("research_positions","account_id"),("research_position_risk","id"),("strategy_evidence","strategy_id"),("research_paused","id"),("research_retired","id"),("research_reverse_scan","id"),("research_accounts","id")):
+                    try: db.execute(f"DELETE FROM {table} WHERE {column}=?",(sid,))
+                    except Exception: pass
+                db.execute("DELETE FROM strategy_registry WHERE id=?",(sid,))
+        return {"deleted":len(ids),"reset_utc":datetime.datetime.fromtimestamp(day_start,datetime.timezone.utc).isoformat(),"execution_enabled":False}
+    finally: db.close()
+
 @app.get("/research/pump-swing/candidates")
 def pump_swing_candidates():
     from research_pump_swing import ensure_schema
