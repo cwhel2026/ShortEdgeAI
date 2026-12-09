@@ -16,10 +16,113 @@ def ensure_schema(db):
       retracement_pct REAL NOT NULL, reversal_confirmed INTEGER NOT NULL,
       reversal_reason TEXT NOT NULL, bars INTEGER NOT NULL, updated_ts REAL NOT NULL,
       PRIMARY KEY(symbol,window_seconds))""")
-    # Index is provisioned once; do not issue CREATE INDEX on every 30-second scan.
+    # Index is provisioned once; avoid repeated DDL in the hot scan loop.
     db.commit()
 
 
 def _reversal(bars):
     if len(bars) < 4:
         return False, "insufficient_hourly_bars"
+    current, previous = bars[-1], bars[-2]
+    prior_lows = [float(row["low"]) for row in bars[-4:-1]]
+    volume_base = [float(row["volume"]) for row in bars[-21:-1] if float(row["volume"]) > 0]
+    volume_ratio = float(current["volume"]) / (sum(volume_base) / len(volume_base)) if volume_base else 0
+    close_below_structure = float(current["close"]) < min(prior_lows) and volume_ratio >= 1.2
+    bearish_engulf = (float(previous["close"]) > float(previous["open"])
+        and float(current["close"]) < float(current["open"])
+        and float(current["open"]) >= float(previous["close"])
+        and float(current["close"]) <= float(previous["open"]))
+    span = float(current["high"]) - float(current["low"])
+    upper_wick = (float(current["high"]) - max(float(current["open"]), float(current["close"]))) / span if span > 0 else 0
+    wick_rejection = upper_wick >= .55 and float(current["close"]) < float(previous["close"]) and float(current["close"]) <= float(current["low"]) + span / 3
+    if close_below_structure:
+        return True, "hourly_structure_break_with_volume"
+    if bearish_engulf:
+        return True, "hourly_bearish_engulfing"
+    if wick_rejection:
+        return True, "hourly_upper_wick_rejection"
+    return False, "pump_watch_waiting_for_reversal"
+
+
+def scan_candidates(path, now=None, persist=True):
+    """Scan stored 1h bars; 24h/3d/7d gains are measured from window lows to latest price."""
+    now = time.time() if now is None else float(now)
+    db = connect(path)
+    try:
+        ensure_schema(db)
+        start = now - max(WINDOWS) - FRAME
+        rows = db.execute(
+            "SELECT symbol,ts,open,high,low,close,volume FROM historical_candles "
+            "WHERE frame=? AND ts>=? AND ts<=? ORDER BY symbol,ts",
+            (FRAME, start, int(now // FRAME) * FRAME - FRAME),
+        ).fetchall()
+        by_symbol = defaultdict(list)
+        for row in rows:
+            by_symbol[str(row["symbol"])].append(row)
+        fresh_prices = {}
+        try:
+            price_rows = db.execute("SELECT symbol,ts,price FROM research_prices WHERE ts>=?", (now - 120,)).fetchall()
+            fresh_prices = {str(row["symbol"]): float(row["price"]) for row in price_rows}
+        except Exception:
+            pass
+        result = []
+        for symbol, history in by_symbol.items():
+            history = sorted(history, key=lambda row: float(row["ts"]))
+            latest = float(history[-1]["close"])
+            latest = fresh_prices.get(symbol, latest)
+            if not math.isfinite(latest) or latest <= 0:
+                continue
+            reversal, reason = _reversal(history)
+            for window in WINDOWS:
+                bars = [row for row in history if float(row["ts"]) >= now - window]
+                required = max(12, int(window / FRAME * .8))
+                if len(bars) < required:
+                    continue
+                low_row = min(bars, key=lambda row: float(row["low"]))
+                low = float(low_row["low"])
+                after_low = [row for row in bars if float(row["ts"]) >= float(low_row["ts"])]
+                peak = max(float(row["high"]) for row in after_low)
+                gain = (latest / low - 1) * 100
+                if not math.isfinite(gain) or gain < THRESHOLD_PCT:
+                    continue
+                run = max(peak - low, 0)
+                retracement = (peak - latest) / run * 100 if run else 0
+                result.append({
+                    "symbol": symbol, "window_seconds": window, "window": {86400:"24h",259200:"3d",604800:"7d"}[window],
+                    "low": low, "peak": peak, "last": latest, "gain_pct": gain,
+                    "retracement_pct": retracement, "half_retrace_price": low + run * .5,
+                    "reversal_confirmed": reversal, "reversal_reason": reason,
+                    "bars": len(bars), "updated_ts": now,
+                })
+        result.sort(key=lambda item: (-int(item["reversal_confirmed"]), -item["gain_pct"], item["symbol"], item["window_seconds"]))
+        if persist:
+            with db:
+                db.execute("DELETE FROM pump_swing_candidates")
+                for item in result:
+                    db.execute("INSERT INTO pump_swing_candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (item["symbol"], item["window_seconds"], item["low"], item["peak"], item["last"],
+                         item["gain_pct"], item["retracement_pct"], int(item["reversal_confirmed"]),
+                         item["reversal_reason"], item["bars"], item["updated_ts"]))
+        return result
+    finally:
+        db.close()
+
+
+def market_payload(rows):
+    """Format scanner rows for the shared execution worker's market gate."""
+    confirmed = {}
+    for item in rows:
+        if not item["reversal_confirmed"]:
+            continue
+        symbol = item["symbol"]
+        previous = confirmed.get(symbol)
+        if previous is None or item["gain_pct"] > previous["gain_pct"]:
+            confirmed[symbol] = item
+    return {
+        "pump_swings": sorted(confirmed),
+        "pump_swing_levels": {
+            symbol: {key: row[key] for key in ("low", "peak", "last", "half_retrace_price", "gain_pct", "window_seconds", "retracement_pct")}
+            for symbol, row in confirmed.items()
+        },
+        "pump_swing_candidates": rows,
+    }
