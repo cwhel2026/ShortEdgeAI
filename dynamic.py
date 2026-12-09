@@ -453,7 +453,8 @@ class DynamicWorker:
                 # price reaches the zone or the setup expires.
                 pump_limit=(execution.get("market")=="pump_swings"
                     and execution.get("entry_mode","limit")=="limit"
-                    and p["side"]=="short")
+                    and p["side"]=="short"
+                    and pump_levels.get("phase")=="slowing")
                 limit_entry=float(pump_levels.get("limit_entry",0) or 0)
                 if pump_limit and limit_entry>0 and price < limit_entry:
                     if ts-p["ts"] <= 3600:
