@@ -10,7 +10,7 @@ OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
 def validate_execution(config):
-    allowed={"daily_max","cooldown","one_per_day","leverage","risk_pct","max_positions","market","pricing","daily_loss_pct"}
+    allowed={"daily_max","cooldown","one_per_day","leverage","risk_pct","max_positions","market","pricing","daily_loss_pct","pump_target"}
     if not isinstance(config,dict) or set(config)-allowed:
         raise ValueError("Invalid execution configuration")
     for key,low,high in (("daily_max",1,30),("cooldown",0,86400),("leverage",1,20),("max_positions",1,10)):
@@ -24,10 +24,12 @@ def validate_execution(config):
         type(config["daily_loss_pct"]) not in (int, float) or not 1 <= config["daily_loss_pct"] <= 50
     ):
         raise ValueError("Invalid daily loss percentage")
-    if config.get("market","all") not in ("all","gainers10","gainers25","gainers50","losers25","volume50"):
+    if config.get("market","all") not in ("all","gainers10","gainers25","gainers50","losers25","volume50","pump_swings"):
         raise ValueError("Invalid market selection")
     if config.get("pricing","signal") not in ("signal","bitunix"):
         raise ValueError("Invalid pricing mode")
+    if config.get("pump_target","fixed") not in ("fixed","half_retrace"):
+        raise ValueError("Invalid pump target mode")
     return config
 
 def validate(spec):
@@ -37,6 +39,8 @@ def validate(spec):
         raise ValueError("Unexpected strategy fields")
     if "reverse_of" in spec and (not isinstance(spec["reverse_of"],str) or len(spec["reverse_of"])!=64 or any(x not in "0123456789abcdef" for x in spec["reverse_of"])): raise ValueError("Invalid reverse parent")
     direction=spec["direction"]
+    if spec.get("execution",{}).get("market")=="pump_swings" and (direction!="short" or spec.get("execution",{}).get("leverage")!=5):
+        raise ValueError("Pump swing strategies must be short-only at 5x leverage")
     if direction not in ("long","short","both"):
         raise ValueError("Invalid direction")
     expected={"long","short"} if direction=="both" else {direction}

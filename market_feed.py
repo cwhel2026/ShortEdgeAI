@@ -359,7 +359,7 @@ def rank_markets(rows,venue,universe):
     if len({x[0] for x in valid})!=len(allowed): raise RuntimeError("Incomplete market ranking")
     return {"gainers":[x[0] for x in sorted(valid,key=lambda x:(-x[1],x[0])) if x[1]>0],"losers":[x[0] for x in sorted(valid,key=lambda x:(x[1],x[0])) if x[1]<0],"volume":[x[0] for x in sorted(valid,key=lambda x:(-x[2],x[0]))]}
 
-async def ranking_loop(venue,universe,bus):
+async def ranking_loop(venue,universe,bus,path):
     while True:
         try:
             async with httpx.AsyncClient(timeout=15) as client:
@@ -367,6 +367,9 @@ async def ranking_loop(venue,universe,bus):
                 response.raise_for_status()
                 payload=response.json()
                 ranks=rank_markets(payload if venue=="BINANCE" else payload["data"],venue,universe)
+                from research_pump_swing import scan_candidates, market_payload
+                pump_rows=await asyncio.to_thread(scan_candidates,path)
+                ranks.update(market_payload(pump_rows))
                 await bus.set("shortedge:market_ranks",json.dumps(ranks),ex=90)
         except Exception:
             await bus.delete("shortedge:market_ranks")
@@ -405,7 +408,7 @@ async def production():
                     await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)
                     tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus)))
-                    tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus)))
+                    tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus,os.environ["DATABASE_URL"])))
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
                     if os.getenv("BITUNIX_REFERENCE_ENABLED","false").lower()=="true":
                         for i in range(0,len(universe),100):
