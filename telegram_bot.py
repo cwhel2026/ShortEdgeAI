@@ -26,11 +26,12 @@ def format_result(cmd,d):
             symbol=str(x.get("symbol",""))
             if symbol.upper().startswith(("BINANCE:","MEXC:")):
                 continue
-            key=(symbol, int(x.get("window_seconds",0) or 0))
+            key=symbol
             previous=clean.get(key)
-            if previous is None or float(x.get("gain_pct",0))>float(previous.get("gain_pct",0)):
+            priority=lambda row: (bool(row.get("reversal_confirmed")), str(row.get("phase",""))=="slowing", float(row.get("gain_pct",0)))
+            if previous is None or priority(x)>priority(previous):
                 clean[key]=x
-        rows=sorted(clean.values(), key=lambda x:(not bool(x.get("reversal_confirmed")), -float(x.get("gain_pct",0)))) 
+        rows=sorted(clean.values(), key=lambda x:(not bool(x.get("reversal_confirmed")), str(x.get("phase",""))!="slowing", -float(x.get("gain_pct",0)))) 
         if not rows: return "🚨 PUMP SWING WATCH\n\nNo Bitunix-only candidates are currently available."
         lines=["🚨 BITUNIX PUMP SWING WATCH","Any Bitunix coin · 100%+ pump over 24h / 3d / 7d","Only confirmed reversal setups may enter",""]
         window_names={86400:"24h",259200:"3d",604800:"7d"}
