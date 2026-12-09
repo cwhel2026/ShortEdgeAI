@@ -614,10 +614,13 @@ class DynamicWorker:
             execution=spec.get("execution",{})
             pump_level=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol) or {}
             pump_phase=pump_level.get("phase")
-            pump_trigger=(execution.get("market")=="pump_swings"
+            pump_track=(execution.get("market")=="pump_swings" or
+                         (spec.get("direction")=="short" and
+                          float(execution.get("leverage",0) or 0)==5))
+            pump_trigger=(pump_track
                 and pump_phase in ("top_confirmed","slowing")
-                and execution.get("pump_target") in ("half_retrace","fixed"))
-            if execution.get("market")=="pump_swings":
+                and (execution.get("pump_target","half_retrace") in ("half_retrace","fixed")))
+            if pump_track:
                 log.info("PUMP WATCH CHECK | strategy=%s symbol=%s phase=%s target=%s rule_side=%s",
                          account[:12],symbol,pump_phase,execution.get("pump_target"),side)
             if not side and pump_trigger:
