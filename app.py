@@ -232,7 +232,7 @@ def generate_strategies(background: BackgroundTasks, config: dict | None = None)
     from factory import validate_execution
     config=config or {}
     try:
-        if set(config)-{"count","direction","style","strictness","rr","execution","notes","stop_pct","target_pct"}: raise ValueError("Unknown configuration")
+        if set(config)-{"count","direction","style","strictness","rr","execution","notes","stop_pct","target_pct","track"}: raise ValueError("Unknown configuration")
         if type(config.get("count",20)) is not int or not 1<=config.get("count",20)<=20: raise ValueError("Invalid count")
         if config.get("direction","ai") not in ("ai","long","short","both"): raise ValueError("Invalid direction")
         if config.get("style","mixed") not in ("mixed","scalp","intraday","swing"): raise ValueError("Invalid style")
@@ -241,6 +241,12 @@ def generate_strategies(background: BackgroundTasks, config: dict | None = None)
         if not isinstance(config.get("notes",""),str) or len(config.get("notes",""))>1000: raise ValueError("Invalid notes")
         for key in ("stop_pct","target_pct"):
             if key in config and (type(config[key]) not in (int,float) or not 0<=config[key]<=.25): raise ValueError("Invalid "+key)
+        if config.get("track") not in (None,"pump_swing"): raise ValueError("Invalid research track")
+        if config.get("track")=="pump_swing":
+            config["direction"]="short"
+            config["style"]="swing"
+            config["execution"]={"market":"pump_swings","leverage":5,"risk_pct":0.01,"daily_max":3,"max_positions":3,"cooldown":3600,"one_per_day":True}
+            config["notes"]="Dedicated 5x forward-paper swing-short track. Candidate universe: 24h/3d/7d pumps up at least 100% from rolling lows; enter only after confirmed hourly reversal. Compare 50% pump-range retracement targets with fixed targets."
         validate_execution(config.get("execution",{}))
     except ValueError as exc:
         raise HTTPException(422,str(exc))
@@ -276,6 +282,32 @@ def generate_strategies(background: BackgroundTasks, config: dict | None = None)
             admit_forward(path)
     background.add_task(generate_and_admit)
     return {"batch":batch,"status":"queued","max_candidates":config.get("count",20)}
+
+@app.get("/research/pump-swing/candidates")
+def pump_swing_candidates():
+    from research_pump_swing import ensure_schema
+    from storage import connect
+    path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
+    db=connect(path)
+    try:
+        ensure_schema(db)
+        now=time.time()
+        rows=[dict(row) for row in db.execute("SELECT * FROM pump_swing_candidates ORDER BY reversal_confirmed DESC,gain_pct DESC,symbol,window_seconds").fetchall()]
+        for row in rows:
+            row["reversal_confirmed"]=bool(row["reversal_confirmed"])
+            row["age_seconds"]=max(0,now-float(row["updated_ts"]))
+        return {"status":"fresh" if rows and max(x["age_seconds"] for x in rows)<=120 else "warming_or_stale",
+                "threshold_pct":100,"lookbacks":["24h","3d","7d"],"candidates":rows,
+                "confirmed_reversals":sum(1 for row in rows if row["reversal_confirmed"]),
+                "execution_enabled":False}
+    finally:
+        db.close()
+
+@app.post("/research/pump-swing/generate",status_code=202)
+def generate_pump_swing_strategies(background: BackgroundTasks, request: dict | None = None):
+    request=request or {}
+    if set(request)-{"count"}: raise HTTPException(422,"Only count is configurable for this dedicated track")
+    return generate_strategies(background,{"count":request.get("count",20),"track":"pump_swing"})
 
 @app.get("/research/batches")
 def research_batches():
