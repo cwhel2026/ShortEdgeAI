@@ -26,7 +26,7 @@ def format_result(cmd,d):
             lines.append(f"{x['symbol']} · {x.get('window', 'window')} · +{float(x['gain_pct']):.1f}%\nPeak {float(x['peak']):.8g} → now {float(x['last']):.8g} · retrace {float(x['retracement_pct']):.1f}%\n{flag} · {x.get('reversal_reason', '')}")
         return "\n\n".join(lines)
     if cmd in ("/shorts","/shortleaderboard"):
-        rows=[x for x in d.get("strategies",[]) if str(x.get("direction","")).lower()=="short" or str(x.get("side","")).lower()=="short"]
+        rows=[x for x in d.get("strategies",[]) if str(x.get("direction","")).lower()=="short" and (x.get("execution") or {}).get("market")=="pump_swings" and (x.get("execution") or {}).get("leverage")==5]
         if not rows: return "📉 SHORT STRATEGIES\n\nNo short strategies are currently available."
         lines=[""]
         for i,x in enumerate(rows[:15],1):
