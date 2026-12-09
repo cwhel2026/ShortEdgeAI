@@ -27,15 +27,15 @@ def format_result(cmd,d):
         return "\n\n".join(lines)
     if cmd in ("/shorts","/shortleaderboard"):
         rows=[x for x in d.get("strategies",[]) if str(x.get("direction","")).lower()=="short" or str(x.get("side","")).lower()=="short"]
-        if not rows: return "📉 SHORT STRATEGIES\\n\\nNo short strategies are currently available."
-        lines=["🏆 SHORT-SWING LEADERBOARD" if cmd=="/shortleaderboard" else "📉 SHORT STRATEGY CATALOGUE","━━━━━━━━━━━━━━━━━━━━",""]
+        if not rows: return "📉 SHORT STRATEGIES\n\nNo short strategies are currently available."
+        lines=[""]
         for i,x in enumerate(rows[:15],1):
             m=x.get("metrics") or {}; a=x.get("account") or {}; cfg=x.get("execution") or {}
-            lines.append(f"#{i} · {x.get('name','Unnamed short strategy')}\\nID: {x.get('id','')[:12]}\\n"
-                         f"Leverage: {cfg.get('leverage',10)}x · Closed: {m.get('closed',0)} · Open: {m.get('open',0)}\\n"
-                         f"Balance: ${float(a.get('balance',1000)):.2f}\\n"
+            lines.append(f"#{i} · {x.get('name','Unnamed short strategy')}\nID: {x.get('id','')[:12]}\n"
+                         f"Leverage: {cfg.get('leverage',10)}x · Closed: {m.get('closed',0)} · Open: {m.get('open',0)}\n"
+                         f"Balance: ${float(a.get('balance',1000)):.2f}\n"
                          f"Logic: {x.get('hypothesis','No hypothesis recorded')[:240]}")
-        return "\\n\\n".join(lines)
+        return "\n\n".join(lines)
     if cmd=="/strategies":
         lines=["📚 NAMED STRATEGY CATALOGUE",""]
         for i,x in enumerate(d.get("strategies",[])[:20],1):
