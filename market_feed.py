@@ -368,6 +368,21 @@ async def top_bitunix_universe(limit=25):
 def intersect_universe(venue,universe,eligible):
     return sorted(s for s in universe if s.replace("_","") in eligible)
 
+async def pump_watch_universe(path, eligible):
+    """Return live-feed symbols for all current 100%+ Bitunix pump candidates."""
+    from research_pump_swing import scan_candidates
+    rows=await asyncio.to_thread(scan_candidates,path,persist=False,eligible_symbols=eligible)
+    watched=set()
+    for row in rows:
+        if float(row.get("gain_pct",0)) < 100:
+            continue
+        if row.get("phase") == "missed_top":
+            continue
+        raw=str(row.get("symbol","")).split(":",1)[-1].replace("_","")
+        if raw in eligible:
+            watched.add(raw)
+    return watched
+
 def rank_markets(rows,venue,universe):
     allowed={s.replace("_","") for s in universe}
     valid=[]
@@ -402,11 +417,13 @@ async def ranking_loop(venue,universe,bus,path):
             logging.exception("Market rankings unavailable")
         await asyncio.sleep(30)
 
-async def universe_refresh(venue,universe,bus):
+async def universe_refresh(venue,universe,bus,path):
     while True:
         await asyncio.sleep(300)
-        eligible=await top_bitunix_universe()
-        current=intersect_universe(venue,await discover(venue),eligible)
+        eligible=await bitunix_universe()
+        top25=await top_bitunix_universe()
+        pump_watch=await pump_watch_universe(path,eligible)
+        current=intersect_universe(venue,await discover(venue),top25 | pump_watch)
         if current!=universe:
             await bus.delete("shortedge:eligible_symbols")
             raise RuntimeError("Tradable universe changed; rebuilding subscriptions")
@@ -433,11 +450,14 @@ async def production():
                 tasks=[]
                 try:
                     await probe(venue)
-                    universe=intersect_universe(venue,await discover(venue),await top_bitunix_universe())
+                    bitunix_eligible=await bitunix_universe()
+                    top25=await top_bitunix_universe()
+                    pump_watch=await pump_watch_universe(os.environ["DATABASE_URL"],bitunix_eligible)
+                    universe=intersect_universe(venue,await discover(venue),top25 | pump_watch)
                     if not universe: raise RuntimeError("No shared Bitunix contracts")
                     await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)
-                    tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus)))
+                    tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus,os.environ["DATABASE_URL"])))
                     tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus,os.environ["DATABASE_URL"])))
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
                     if os.getenv("BITUNIX_REFERENCE_ENABLED","false").lower()=="true":
