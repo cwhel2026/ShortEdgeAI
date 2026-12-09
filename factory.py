@@ -30,8 +30,6 @@ def validate_execution(config):
         raise ValueError("Invalid pricing mode")
     if config.get("pump_target","fixed") not in ("fixed","half_retrace"):
         raise ValueError("Invalid pump target mode")
-    if config.get("pump_target","fixed") not in ("fixed","half_retrace"):
-        raise ValueError("Invalid pump target mode")
     return config
 
 def validate(spec):
