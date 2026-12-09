@@ -151,7 +151,9 @@ def generate(path,day=None,config=None):
                         if any(r["feature"] not in prompt["available_features"] for rules in list(c["spec"]["entries"].values())+[stage for stages in c["spec"].get("sequence",{}).values() for stage in stages] for r in rules):
                             raise ValueError("Unavailable feature")
                         parent=c.get("parent_id")
-                        if parent is not None and (not isinstance(parent,str) or parent not in failed+successful):
+                        if parent is not None and not isinstance(parent,str):
+                            raise ValueError("parent_id must be a string or null")
+                        if parent is not None and parent not in failed+successful:
                             raise ValueError("Mutation parent lacks sufficient forward evidence")
                         if parent and not f.db.execute("SELECT 1 FROM strategy_registry WHERE id=?",(parent,)).fetchone():
                             raise ValueError("Unknown parent")
