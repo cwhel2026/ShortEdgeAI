@@ -48,9 +48,10 @@ def _reversal(bars):
     return False, "pump_watch_waiting_for_reversal"
 
 
-def scan_candidates(path, now=None, persist=True):
-    """Scan stored 1h bars; 24h/3d/7d gains are measured from window lows to latest price."""
+def scan_candidates(path, now=None, persist=True, eligible_symbols=None):
+    """Scan only the current Bitunix top-gainer symbols when provided."""
     now = time.time() if now is None else float(now)
+    eligible = {str(s).split(":", 1)[-1].replace("_", "") for s in (eligible_symbols or [])}
     db = connect(path)
     try:
         ensure_schema(db)
@@ -71,6 +72,9 @@ def scan_candidates(path, now=None, persist=True):
             pass
         result = []
         for symbol, history in by_symbol.items():
+            raw_symbol=str(symbol).split(":", 1)[-1].replace("_", "")
+            if eligible and raw_symbol not in eligible:
+                continue
             history = sorted(history, key=lambda row: float(row["ts"]))
             latest = float(history[-1]["close"])
             latest = fresh_prices.get(symbol, latest)
