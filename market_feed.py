@@ -410,7 +410,13 @@ async def ranking_loop(venue,universe,bus,path):
                 # daily gainers, never the full legacy candle archive.
                 bitunix_contracts=await bitunix_universe()
                 pump_rows=await asyncio.to_thread(scan_candidates,path,eligible_symbols=bitunix_contracts)
-                ranks.update(market_payload(pump_rows))
+                pump_data=market_payload(pump_rows)
+                ranks.update(pump_data)
+                active_pumps=[row for row in pump_rows if row.get("phase") in ("top_confirmed","slowing")]
+                logging.info("PUMP RANKING | candidates=%d active=%d symbols=%s phases=%s",
+                             len(pump_rows),len(active_pumps),
+                             ",".join(sorted({str(row.get("symbol","")).split(":",1)[-1] for row in active_pumps})[:20]),
+                             ",".join(sorted({str(row.get("phase")) for row in active_pumps})))
                 await bus.set("shortedge:market_ranks",json.dumps(ranks),ex=90)
         except Exception:
             await bus.delete("shortedge:market_ranks")
