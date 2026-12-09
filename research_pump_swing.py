@@ -16,6 +16,10 @@ def ensure_schema(db):
       retracement_pct REAL NOT NULL, reversal_confirmed INTEGER NOT NULL,
       reversal_reason TEXT NOT NULL, bars INTEGER NOT NULL, updated_ts REAL NOT NULL,
       PRIMARY KEY(symbol,window_seconds))""")
+    db.execute("ALTER TABLE pump_swing_candidates ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT 'pumping'")
+    db.execute("ALTER TABLE pump_swing_candidates ADD COLUMN IF NOT EXISTS limit_entry REAL NOT NULL DEFAULT 0")
+    db.execute("ALTER TABLE pump_swing_candidates ADD COLUMN IF NOT EXISTS limit_stop REAL NOT NULL DEFAULT 0")
+    db.execute("ALTER TABLE pump_swing_candidates ADD COLUMN IF NOT EXISTS target2_price REAL NOT NULL DEFAULT 0")
     # Index is provisioned once; avoid repeated DDL in the hot scan loop.
     db.commit()
 
@@ -87,10 +91,20 @@ def scan_candidates(path, now=None, persist=True):
                     continue
                 run = max(peak - low, 0)
                 retracement = (peak - latest) / run * 100 if run else 0
+                half_retrace_price=low + run * .5
+                target2_price=low + run * .25
+                recent=bars[-3:]
+                returns=[(float(row["close"])/float(row["open"])-1) for row in recent if float(row["open"])>0]
+                upper_wick=(float(recent[-1]["high"])-max(float(recent[-1]["open"]),float(recent[-1]["close"]))) / max(float(recent[-1]["high"])-float(recent[-1]["low"]),1e-12) if recent else 0
+                slowing=(not reversal and len(returns)>=2 and returns[-1] < returns[-2] and upper_wick>=.35)
+                phase="top_confirmed" if reversal else "slowing" if slowing else "pumping"
+                limit_entry=peak*1.005
+                limit_stop=peak*1.035
                 result.append({
                     "symbol": symbol, "window_seconds": window, "window": {86400:"24h",259200:"3d",604800:"7d"}[window],
                     "low": low, "peak": peak, "last": latest, "gain_pct": gain,
-                    "retracement_pct": retracement, "half_retrace_price": low + run * .5,
+                    "retracement_pct": retracement, "half_retrace_price": half_retrace_price,
+                    "target2_price": target2_price, "phase": phase, "limit_entry": limit_entry, "limit_stop": limit_stop,
                     "reversal_confirmed": reversal, "reversal_reason": reason,
                     "bars": len(bars), "updated_ts": now,
                 })
@@ -99,10 +113,10 @@ def scan_candidates(path, now=None, persist=True):
             with db:
                 db.execute("DELETE FROM pump_swing_candidates")
                 for item in result:
-                    db.execute("INSERT INTO pump_swing_candidates VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    db.execute("INSERT INTO pump_swing_candidates(symbol,window_seconds,low,peak,last,gain_pct,retracement_pct,reversal_confirmed,reversal_reason,bars,updated_ts,phase,limit_entry,limit_stop,target2_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (item["symbol"], item["window_seconds"], item["low"], item["peak"], item["last"],
                          item["gain_pct"], item["retracement_pct"], int(item["reversal_confirmed"]),
-                         item["reversal_reason"], item["bars"], item["updated_ts"]))
+                         item["reversal_reason"], item["bars"], item["updated_ts"], item["phase"], item["limit_entry"], item["limit_stop"], item["target2_price"]))
         return result
     finally:
         db.close()
@@ -121,7 +135,7 @@ def market_payload(rows):
     return {
         "pump_swings": sorted(confirmed),
         "pump_swing_levels": {
-            symbol: {key: row[key] for key in ("low", "peak", "last", "half_retrace_price", "gain_pct", "window_seconds", "retracement_pct")}
+            symbol: {key: row[key] for key in ("low", "peak", "last", "half_retrace_price", "target2_price", "limit_entry", "limit_stop", "phase", "gain_pct", "window_seconds", "retracement_pct")}
             for symbol, row in confirmed.items()
         },
         "pump_swing_candidates": rows,
