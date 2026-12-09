@@ -410,7 +410,10 @@ class DynamicWorker:
         def market_allowed(spec):
             mode=spec.get("execution",{}).get("market","all")
             if mode=="all": return True
-            if mode=="pump_swings": return symbol in (market_ranks or {}).get("pump_swings", [])
+            if mode=="pump_swings":
+                ranks=market_ranks or {}
+                return (symbol in ranks.get("pump_swings", [])
+                        or symbol in ranks.get("pump_swing_levels", {}))
             for key in ("gainers","losers","volume"):
                 if mode.startswith(key): return symbol in (market_ranks or {}).get(key,[])[:int(mode[len(key):])]
             return False
