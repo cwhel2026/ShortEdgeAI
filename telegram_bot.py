@@ -28,11 +28,12 @@ def format_result(cmd,d):
             state="✅ ENTRY CONDITION MET" if confirmed else "⏳ WATCHING — NO ENTRY YET"
             reason=str(x.get("reversal_reason","")).replace("_"," ")
             stop=peak*1.03 if peak>0 else 0
+            entry_text="after "+reason if confirmed else "wait for bearish rejection / structure break"
             lines.append(
-                f"{x["symbol"]} · {x.get("window", "window")} · +{gain:.1f}% pump\n"
+                f"{x['symbol']} · {x.get('window', 'window')} · +{gain:.1f}% pump\n"
                 f"Low {low:.8g} → peak {peak:.8g} → now {last:.8g}\n"
                 f"Retracement: {retrace:.1f}% · TP1 half-retrace: {half:.8g}\n"
-                f"Entry: {"after " + reason if confirmed else "wait for bearish rejection / structure break"}\n"
+                f"Entry: {entry_text}\n"
                 f"Stop reference: above peak ~{stop:.8g}\n{state}"
             )
         return "\n\n".join(lines)
