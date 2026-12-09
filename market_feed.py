@@ -342,6 +342,29 @@ async def bitunix_universe():
         if not symbols: raise RuntimeError("No confirmed open Bitunix contracts")
         return symbols
 
+async def top_bitunix_universe(limit=25):
+    """Return the top Bitunix USDT perpetual gainers by 24h percentage change."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        response=await client.get("https://fapi.bitunix.com/api/v1/futures/market/tickers")
+        response.raise_for_status()
+        payload=response.json()
+        rows=payload.get("data") if isinstance(payload,dict) else None
+        if not isinstance(rows,list): raise RuntimeError("Bitunix ticker ranking failed")
+        eligible=await top_bitunix_universe()
+        ranked=[]
+        for row in rows:
+            symbol=str(row.get("symbol","")).replace("_","")
+            if symbol not in eligible: continue
+            try:
+                pct=float(row.get("priceChangePercent",row.get("riseFallRate",0)))
+                if abs(pct)<10: pct*=100
+            except (TypeError,ValueError): continue
+            ranked.append((pct,symbol))
+        ranked.sort(reverse=True)
+        result=[symbol for _,symbol in ranked[:limit]]
+        if not result: raise RuntimeError("No ranked Bitunix gainers")
+        return set(result)
+
 def intersect_universe(venue,universe,eligible):
     return sorted(s for s in universe if s.replace("_","") in eligible)
 
@@ -403,7 +426,7 @@ async def production():
                 tasks=[]
                 try:
                     await probe(venue)
-                    universe=intersect_universe(venue,await discover(venue),await bitunix_universe())
+                    universe=intersect_universe(venue,await discover(venue),await top_bitunix_universe())
                     if not universe: raise RuntimeError("No shared Bitunix contracts")
                     await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)
