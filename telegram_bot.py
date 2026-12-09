@@ -229,7 +229,7 @@ def poll():
                 age=max(0,int(time.time()-p["exit_ts"]))
                 venue,_,market=p["symbol"].partition(":")
                 if not market: market,venue=venue,"BITUNIX"
-                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 STRATEGY\\nName: {p.get("strategy_name","Unnamed strategy")}\\nLeverage: {(p.get("leverage") or (p.get("execution") or {}).get("leverage") or 10)}x\\n{p["hypothesis"][:150]}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
+                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 STRATEGY\\nName: {p.get('strategy_name','Unnamed strategy')}\\nLeverage: {(p.get('leverage') or (p.get('execution') or {}).get('leverage') or 10)}x\\n{p['hypothesis'][:150]}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+":closed/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade closure notification delivered | id=%s",p["id"])
