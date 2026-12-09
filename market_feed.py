@@ -402,7 +402,7 @@ async def ranking_loop(venue,universe,bus,path):
 async def universe_refresh(venue,universe,bus):
     while True:
         await asyncio.sleep(300)
-        eligible=await bitunix_universe()
+        eligible=await top_bitunix_universe()
         current=intersect_universe(venue,await discover(venue),eligible)
         if current!=universe:
             await bus.delete("shortedge:eligible_symbols")
