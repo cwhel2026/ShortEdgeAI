@@ -33,7 +33,7 @@ def format_result(cmd,d):
                 clean[key]=x
         rows=sorted(clean.values(), key=lambda x:(not bool(x.get("reversal_confirmed")), str(x.get("phase",""))!="slowing", -float(x.get("gain_pct",0)))) 
         if not rows: return "🚨 PUMP SWING WATCH\n\nNo Bitunix-only candidates are currently available."
-        lines=["🚨 BITUNIX PUMP SWING WATCH","Any Bitunix coin · 100%+ pump over 24h / 3d / 7d","Only confirmed reversal setups may enter",""]
+        lines=["🚨 BITUNIX PUMP SWING WATCH","Any Bitunix coin · 100%+ pump over 24h / 3d / 7d","Confirmed reversals may enter immediately · slowing setups may arm limits",""]
         window_names={86400:"24h",259200:"3d",604800:"7d"}
         for x in rows[:15]:
             gain=float(x.get("gain_pct",0)); peak=float(x.get("peak",0)); last=float(x.get("last",0)); low=float(x.get("low",0))
