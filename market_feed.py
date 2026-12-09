@@ -418,6 +418,10 @@ async def production():
     from redis.asyncio import Redis
     bus=Redis.from_url(os.environ["REDIS_URL"])
     await bus.set("shortedge:active_venue","NONE")
+    from candles import Candles
+    cleanup=Candles(os.environ["DATABASE_URL"])
+    try: logging.info("CANDLE RETENTION | removed=%s",cleanup.prune_old(time.time()))
+    finally: cleanup.close()
     exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"]))
     backup_tasks=[]
     try:
