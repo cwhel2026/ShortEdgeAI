@@ -460,10 +460,16 @@ async def production():
                     tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus,os.environ["DATABASE_URL"])))
                     tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus,os.environ["DATABASE_URL"])))
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
+                    # Pump-watch candidates must receive native Bitunix ticks even
+                    # while Binance remains the primary candle provider.
+                    reference_symbols=sorted(pump_watch)
                     if os.getenv("BITUNIX_REFERENCE_ENABLED","false").lower()=="true":
-                        for i in range(0,len(universe),100):
-                            tasks.append(asyncio.create_task(bitunix_reference_group([s.replace("_","") for s in universe[i:i+100]],bus)))
-                            await asyncio.sleep(.5)
+                        reference_symbols=sorted(set(reference_symbols)|{s.replace("_","") for s in universe})
+                    for i in range(0,len(reference_symbols),100):
+                        tasks.append(asyncio.create_task(bitunix_reference_group(reference_symbols[i:i+100],bus)))
+                        await asyncio.sleep(.5)
+                    if reference_symbols:
+                        logging.info("BITUNIX PUMP REFERENCE | markets=%d",len(reference_symbols))
                     for i in range(0,len(universe),50):
                         tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus)))
                         await asyncio.sleep(2)
