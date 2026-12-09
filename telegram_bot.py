@@ -4,24 +4,24 @@ import time
 import logging
 import httpx
 
-COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate"}
+COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
 MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour quantitative research command centre.\n\n🧪 Paper research only · Live trading disabled\n\nChoose a section below."
-BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"],["🔄 Reverse strategy"],["🔗 Connect account"]]
-LABELS={"🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
+BUTTONS=[["📊 System status","🏆 Leaderboard"],["💼 Paper accounts","🌐 Markets"],["🗄 Data centre","🧠 AI laboratory"],["✨ Generate strategies","🏠 Main menu"],["🔄 Reverse strategy","🏆 Reverse leaderboard"],["🔗 Connect account"]]
+LABELS={"🏆 Reverse leaderboard":"/reverseleaderboard","🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
 LIVE_LABELS={"🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select live strategy":"/select","⚙️ Live strategy & risk":"/mysettings","👻 Shadow signals":"/mytrades","📈 Exchange status":"/exchangestatus","📊 Readiness review":"/readiness","✅ Enable live trading":"/activatelive","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive","🧾 Live fills (exchange)":"/livefills"}
 LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select live strategy","⚙️ Live strategy & risk"],["👻 Shadow signals","📈 Exchange status"],["🧾 Live fills (exchange)","📊 Readiness review"],["✅ Enable live trading","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
-HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
+HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/reverseleaderboard":"🏆 REVERSE LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
 
 def format_result(cmd,d):
     if cmd=="/status": return f"Collector: {d['status']}\nEvents: {d['events_processed']}\nLive trading: disabled"
     if cmd=="/generate": return f"Queued up to {d['max_candidates']} candidates. Check /batches."
     if cmd=="/data": return f"Candle series: {len(d['candles'])}\nCandles: {sum(x['bars'] for x in d['candles'])}\nTrade markets: {len(d['trades'])}"
     if cmd=="/markets": return f"Bitunix markets: {d['count']}"
-    if cmd=="/leaderboard":
+    if cmd in ("/leaderboard","/reverseleaderboard"):
         lines=[]
         for i,x in enumerate(d["strategies"][:10],1):
             m=x["metrics"]
@@ -29,8 +29,11 @@ def format_result(cmd,d):
             balance=f"${account['balance']:.2f}" if account else "Pending"
             growth=x.get("account_return_pct")
             change=f"{growth:+.2f}%" if growth is not None else "Pending"
-            lines.append(f"#{x.get('rank',i)} | {x['name']}\nBalance: {balance} ({change})\nClosed: {m['closed']} · Open: {m['open']}"+(" · Paused" if x.get("paused") else ""))
-        return "\n\n".join(lines) or "No strategies yet."
+            status = "Retired" if x.get("retirement") else "Paused" if x.get("paused") else ""
+            if cmd=="/reverseleaderboard" and not status:
+                status=(x.get("scanner_reason") or "awaiting worker confirmation").replace("_"," ").capitalize()
+            lines.append(f"#{x.get('rank',i)} | {x['name']}\nBalance: {balance} ({change})\nClosed: {m['closed']} · Open: {m['open']}"+(f" · {status}" if status else ""))
+        return "\n\n".join(lines) or ("No reversed strategies yet." if cmd=="/reverseleaderboard" else "No strategies yet.")
     if cmd=="/accounts":
         return "\n".join(f"{x['id'][:10]} | Balance: {x['balance']:.2f} | Equity: {x['equity_before_funding']} | Open: {x['open_positions']}" for x in d["accounts"][:20]) or "No paper accounts yet."
     return "\n".join(f"{x['day']}: {x['status']}" for x in d["runs"][-15:]) or "No generation runs yet."
