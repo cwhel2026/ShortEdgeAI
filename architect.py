@@ -116,8 +116,17 @@ def generate(path,day=None,config=None):
                     try:
                         if not isinstance(c,dict) or not isinstance(c.get("spec"),dict) or not isinstance(c.get("hypothesis"),str):
                             raise ValueError("Candidate must contain spec object and hypothesis string")
+                        if config.get("track")=="pump_swing":
+                            target_model=c.pop("target_model","half_retrace")
+                            if target_model not in ("half_retrace","fixed"):
+                                raise ValueError("Pump swing target model must be half_retrace or fixed")
+                            spec_execution=dict(config["execution"])
+                            spec_execution["pump_target"]=target_model
+                            c["spec"]["execution"]=spec_execution
+                            if c["spec"].get("direction")!="short":
+                                raise ValueError("Pump swing candidate must be short-only")
                         from factory import validate
-                        if set(config)-{"count"}:
+                        if set(config)-{"count","track"}:
                             spec=c["spec"]
                             if config.get("direction","ai")!="ai" and spec.get("direction")!=config["direction"]:
                                 raise ValueError("Direction mismatch")
