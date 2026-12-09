@@ -44,7 +44,7 @@ def format_result(cmd,d):
             limit_stop=float(x.get("limit_stop",0)) or peak*1.035
             phase=str(x.get("phase","pumping")).replace("_"," ").upper()
             confirmed=bool(x.get("reversal_confirmed"))
-            state="✅ ENTRY CONDITION MET" if confirmed else "🎯 LIMIT ZONE ARMED" if phase=="SLOWING" else "⏳ WATCHING — NO ENTRY YET"
+            state="✅ ENTRY CONDITION MET" if confirmed else "🎯 LIMIT ZONE ARMED" if phase=="SLOWING" else "⛔ RETRACED — NO ENTRY" if phase=="MISSED TOP" else "⏳ WATCHING — NO ENTRY YET"
             reason=str(x.get("reversal_reason","")).replace("_"," ")
             entry_text="after "+reason if confirmed else "wait for bearish rejection / structure break"
             window=window_names.get(int(x.get("window_seconds",0) or 0),str(x.get("window") or "watch"))
