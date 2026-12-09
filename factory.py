@@ -30,6 +30,8 @@ def validate_execution(config):
         raise ValueError("Invalid pricing mode")
     if config.get("pump_target","fixed") not in ("fixed","half_retrace"):
         raise ValueError("Invalid pump target mode")
+    if config.get("pump_target","fixed") not in ("fixed","half_retrace"):
+        raise ValueError("Invalid pump target mode")
     return config
 
 def validate(spec):
@@ -39,6 +41,8 @@ def validate(spec):
         raise ValueError("Unexpected strategy fields")
     if "reverse_of" in spec and (not isinstance(spec["reverse_of"],str) or len(spec["reverse_of"])!=64 or any(x not in "0123456789abcdef" for x in spec["reverse_of"])): raise ValueError("Invalid reverse parent")
     direction=spec["direction"]
+    if spec.get("execution",{}).get("market")=="pump_swings" and (direction!="short" or spec.get("execution",{}).get("leverage")!=5):
+        raise ValueError("Pump swing strategies must be short-only at 5x leverage")
     if direction not in ("long","short","both"):
         raise ValueError("Invalid direction")
     expected={"long","short"} if direction=="both" else {direction}
