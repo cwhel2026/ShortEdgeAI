@@ -391,7 +391,10 @@ async def ranking_loop(venue,universe,bus,path):
                 payload=response.json()
                 ranks=rank_markets(payload if venue=="BINANCE" else payload["data"],venue,universe)
                 from research_pump_swing import scan_candidates, market_payload
-                pump_rows=await asyncio.to_thread(scan_candidates,path)
+                # Pump candidates must be drawn from Bitunix's current top-25
+                # daily gainers, never the full legacy candle archive.
+                bitunix_top=await top_bitunix_universe(25)
+                pump_rows=await asyncio.to_thread(scan_candidates,path,eligible_symbols=bitunix_top)
                 ranks.update(market_payload(pump_rows))
                 await bus.set("shortedge:market_ranks",json.dumps(ranks),ex=90)
         except Exception:
