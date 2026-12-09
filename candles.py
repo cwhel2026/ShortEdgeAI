@@ -55,6 +55,17 @@ class Candles:
         ).fetchall()
         return list(reversed(rows))
 
+    def prune_old(self, now):
+        """Bound candle storage while preserving pump-swing lookbacks."""
+        import time
+        now=time.time() if now is None else float(now)
+        retention={60:3*86400,300:7*86400,900:14*86400,3600:14*86400,14400:30*86400,86400:180*86400}
+        removed=0
+        with self.db:
+            for frame,seconds in retention.items():
+                removed += self.db.execute("DELETE FROM historical_candles WHERE frame=? AND ts<?",(frame,now-seconds)).rowcount
+        return removed
+
     def coverage(self):
         return [dict(r) for r in self.db.execute("SELECT symbol,frame,min(ts) AS first_ts,max(ts) AS last_ts,count(*) AS bars FROM historical_candles GROUP BY symbol,frame ORDER BY symbol,frame")]
 
