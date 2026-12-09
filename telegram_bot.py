@@ -451,7 +451,7 @@ def poll():
                         keyboard=CONFIRM
                     if cmd in COMMANDS:
                         try:
-    if cmd in ("/generate","/pumpgenerate"): return f"Queued up to {d['max_candidates']} candidates. Check /strategies or AI laboratory."
+                            response=client.request("POST" if cmd=="/pumpgenerate" else "GET", endpoint, json={"count":20} if cmd=="/pumpgenerate" else None)
                             reply=format_result(cmd,response.json()) if response.is_success else f"Research API returned {response.status_code}. Check configuration or generation limits."
                         except Exception: reply="Research API unavailable. Check Railway service logs."
                     if cmd in HEADINGS: reply=HEADINGS[cmd]+"\n━━━━━━━━━━━━━━━━━━━━\n\n"+reply
