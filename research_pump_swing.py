@@ -117,7 +117,7 @@ def scan_candidates(path, now=None, persist=True, eligible_symbols=None):
             with db:
                 db.execute("DELETE FROM pump_swing_candidates")
                 for item in result:
-                    db.execute("INSERT INTO pump_swing_candidates(symbol,window_seconds,low,peak,last,gain_pct,retracement_pct,reversal_confirmed,reversal_reason,bars,updated_ts,phase,limit_entry,limit_stop,target2_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    db.execute("INSERT INTO pump_swing_candidates(symbol,window_seconds,low,peak,last,gain_pct,retracement_pct,reversal_confirmed,reversal_reason,bars,updated_ts,phase,limit_entry,limit_stop,target2_price) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (item["symbol"], item["window_seconds"], item["low"], item["peak"], item["last"],
                          item["gain_pct"], item["retracement_pct"], int(item["reversal_confirmed"]),
                          item["reversal_reason"], item["bars"], item["updated_ts"], item["phase"], item["limit_entry"], item["limit_stop"], item["target2_price"]))
