@@ -410,6 +410,7 @@ class DynamicWorker:
         def market_allowed(spec):
             mode=spec.get("execution",{}).get("market","all")
             if mode=="all": return True
+            if mode=="pump_swings": return symbol in (market_ranks or {}).get("pump_swings", [])
             for key in ("gainers","losers","volume"):
                 if mode.startswith(key): return symbol in (market_ranks or {}).get(key,[])[:int(mode[len(key):])]
             return False
@@ -445,6 +446,12 @@ class DynamicWorker:
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
+                execution=spec.get("execution",{})
+                if execution.get("market")=="pump_swings" and execution.get("pump_target")=="half_retrace":
+                    levels=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol)
+                    midpoint=float(levels.get("half_retrace_price",0)) if levels else 0
+                    target_pct=(fill-midpoint)/fill if midpoint>0 and midpoint<fill else 0
+                    if target_pct<=0: outcome="half_retrace_already_reached"
                 management=spec.get("management",{})
                 if "atr_frame" in management:
                     frame=management["atr_frame"]
