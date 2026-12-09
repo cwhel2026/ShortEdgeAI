@@ -10,8 +10,8 @@ class Recorder:
             symbol TEXT NOT NULL, trade_id TEXT NOT NULL,
             ts REAL NOT NULL, price REAL NOT NULL, size REAL NOT NULL,
             aggressor TEXT NOT NULL, PRIMARY KEY(symbol, trade_id))""")
-        self.db.execute("CREATE INDEX IF NOT EXISTS trade_time ON trades(symbol, ts)")
-        self.db.execute("CREATE INDEX IF NOT EXISTS trade_global_time ON trades(ts,symbol,trade_id)")
+        # Trade indexes were intentionally removed from the full Postgres volume;
+        # do not recreate them on every worker startup.
         self.db.commit()
 
     def append(self, symbol, trade_id, trade):
