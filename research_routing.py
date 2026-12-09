@@ -30,6 +30,8 @@ def market_allowed(spec, symbol, market_ranks):
     mode = spec.get("execution", {}).get("market", "all")
     if mode == "all":
         return True
+    if mode == "pump_swings":
+        return symbol in (market_ranks or {}).get("pump_swings", [])
     for key in ("gainers", "losers", "volume"):
         if mode.startswith(key):
             limit = int(mode[len(key) :])
