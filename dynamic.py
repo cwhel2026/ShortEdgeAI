@@ -614,6 +614,9 @@ class DynamicWorker:
             pump_trigger=(execution.get("market")=="pump_swings"
                 and pump_phase in ("top_confirmed","slowing")
                 and execution.get("pump_target") in ("half_retrace","fixed"))
+            if execution.get("market")=="pump_swings":
+                log.info("PUMP WATCH CHECK | strategy=%s symbol=%s phase=%s target=%s rule_side=%s",
+                         account[:12],symbol,pump_phase,execution.get("pump_target"),side)
             if not side and pump_trigger:
                 side="short"
                 log.info("PUMP WATCH TRIGGER | strategy=%s symbol=%s phase=%s",account[:12],symbol,pump_phase)
