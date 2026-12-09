@@ -149,7 +149,7 @@ def market_payload(rows):
     levels={}
     for symbol,row in confirmed.items():
         raw=str(symbol).split(":",1)[-1].replace("_","")
-        aliases={raw, symbol, "BINANCE:"+raw}
+        aliases={raw, symbol, "BINANCE:"+raw, "BITUNIX:"+raw}
         pump_symbols.update(aliases)
         payload={key: row[key] for key in ("low", "peak", "last", "half_retrace_price", "target2_price", "limit_entry", "limit_stop", "phase", "gain_pct", "window_seconds", "retracement_pct")}
         for alias in aliases:
