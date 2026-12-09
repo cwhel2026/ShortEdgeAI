@@ -101,9 +101,16 @@ def scan_candidates(path, now=None, persist=True, eligible_symbols=None):
                 returns=[(float(row["close"])/float(row["open"])-1) for row in recent if float(row["open"])>0]
                 upper_wick=(float(recent[-1]["high"])-max(float(recent[-1]["open"]),float(recent[-1]["close"]))) / max(float(recent[-1]["high"])-float(recent[-1]["low"]),1e-12) if recent else 0
                 slowing=(not reversal and len(returns)>=2 and returns[-1] < returns[-2] and upper_wick>=.35)
-                phase="top_confirmed" if reversal else "slowing" if slowing else "pumping"
                 limit_entry=peak*1.005
                 limit_stop=peak*1.035
+                if retracement>=50:
+                    phase="missed_top"
+                elif reversal:
+                    phase="top_confirmed"
+                elif slowing:
+                    phase="slowing"
+                else:
+                    phase="pumping"
                 result.append({
                     "symbol": symbol, "window_seconds": window, "window": {86400:"24h",259200:"3d",604800:"7d"}[window],
                     "low": low, "peak": peak, "last": latest, "gain_pct": gain,
