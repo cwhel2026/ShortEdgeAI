@@ -604,6 +604,19 @@ class DynamicWorker:
                     self.db.execute("INSERT INTO dynamic_signal_clock VALUES(?,?,?) ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts",(account,symbol,event))
             self.clocks[key]=event
             side=self.sequential_direction(account,symbol,ts,spec,features) if spec.get("sequence") else compiled_direction(self.compiled[account],features)
+            # Pump-watch candidates have their own hourly reversal trigger.
+            # The generated strategy still controls risk/targets, but a
+            # confirmed top or armed slowing setup must not be blocked by
+            # unrelated indicator rules on the live Bitunix tick.
+            execution=spec.get("execution",{})
+            pump_level=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol) or {}
+            pump_phase=pump_level.get("phase")
+            pump_trigger=(execution.get("market")=="pump_swings"
+                and pump_phase in ("top_confirmed","slowing")
+                and execution.get("pump_target") in ("half_retrace","fixed"))
+            if not side and pump_trigger:
+                side="short"
+                log.info("PUMP WATCH TRIGGER | strategy=%s symbol=%s phase=%s",account[:12],symbol,pump_phase)
             if not side:
                 self.record_reverse_activity(account,symbol,ts,"entry_rules_unmatched")
                 counts["no_match"]+=1
