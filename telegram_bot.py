@@ -19,20 +19,36 @@ HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOA
 def format_result(cmd,d):
     if cmd=="/pumpwatch":
         rows=d.get("candidates",[])
-        if not rows: return "🚨 PUMP SWING WATCH\n\nNo qualifying Bitunix top-gainer candidates yet. The scanner may still be warming candle history."
-        lines=["🚨 BITUNIX PUMP SWING WATCH","Top 25 daily gainers · 100%+ pump filter","Only confirmed reversal setups may enter",""]
+        if not rows: return "🚨 PUMP SWING WATCH\n\nNo qualifying Bitunix candidates yet. The scanner may still be warming candle history."
+        # Keep the watch Bitunix-only and collapse repeated venue/window rows.
+        clean={}
+        for x in rows:
+            symbol=str(x.get("symbol",""))
+            if symbol.upper().startswith(("BINANCE:","MEXC:")):
+                continue
+            key=(symbol, int(x.get("window_seconds",0) or 0))
+            previous=clean.get(key)
+            if previous is None or float(x.get("gain_pct",0))>float(previous.get("gain_pct",0)):
+                clean[key]=x
+        rows=sorted(clean.values(), key=lambda x:(not bool(x.get("reversal_confirmed")), -float(x.get("gain_pct",0)))) 
+        if not rows: return "🚨 PUMP SWING WATCH\n\nNo Bitunix-only candidates are currently available."
+        lines=["🚨 BITUNIX PUMP SWING WATCH","Any Bitunix coin · 100%+ pump over 24h / 3d / 7d","Only confirmed reversal setups may enter",""]
+        window_names={86400:"24h",259200:"3d",604800:"7d"}
         for x in rows[:15]:
             gain=float(x.get("gain_pct",0)); peak=float(x.get("peak",0)); last=float(x.get("last",0)); low=float(x.get("low",0))
-            half=float(x.get("half_retrace_price",0)); target2=float(x.get("target2_price",0)); retrace=float(x.get("retracement_pct",0))
-            limit_entry=float(x.get("limit_entry",0)); limit_stop=float(x.get("limit_stop",0))
+            half=float(x.get("half_retrace_price",0)) or (low+(peak-low)*.5)
+            target2=float(x.get("target2_price",0)) or (low+(peak-low)*.25)
+            retrace=float(x.get("retracement_pct",0))
+            limit_entry=float(x.get("limit_entry",0)) or peak*1.005
+            limit_stop=float(x.get("limit_stop",0)) or peak*1.035
             phase=str(x.get("phase","pumping")).replace("_"," ").upper()
             confirmed=bool(x.get("reversal_confirmed"))
             state="✅ ENTRY CONDITION MET" if confirmed else "🎯 LIMIT ZONE ARMED" if phase=="SLOWING" else "⏳ WATCHING — NO ENTRY YET"
             reason=str(x.get("reversal_reason","")).replace("_"," ")
-            stop=peak*1.03 if peak>0 else 0
             entry_text="after "+reason if confirmed else "wait for bearish rejection / structure break"
+            window=window_names.get(int(x.get("window_seconds",0) or 0),str(x.get("window") or "watch"))
             lines.append(
-                f"{x['symbol']} · {x.get('window', 'window')} · +{gain:.1f}% pump\n"
+                f"{x['symbol']} · {window} · +{gain:.1f}% pump\n"
                 f"Low {low:.8g} → peak {peak:.8g} → now {last:.8g}\n"
                 f"Phase: {phase}\n"
                 f"Retracement: {retrace:.1f}% · TP1: {half:.8g} · TP2: {target2:.8g}\n"
