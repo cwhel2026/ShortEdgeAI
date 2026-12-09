@@ -188,8 +188,12 @@ def research_universe(eligible,open_symbols,active_venue):
     if active_venue!="BITUNIX":
         extra=set()
         for sym in list(symbols):
+            raw=sym.split(":",1)[-1].replace("_","")
             if ":" not in sym:
-                extra.add(f"{active_venue}:{sym}")
+                extra.add(f"{active_venue}:{raw}")
+            # Native Bitunix reference ticks are required for pump-watch
+            # candidates even while Binance remains the primary feed.
+            extra.add(f"BITUNIX:{raw}")
         symbols |= extra
     return symbols
 
@@ -197,7 +201,9 @@ def research_tick_active(symbol,active_venue,eligible,research_symbols):
     if symbol not in research_symbols:
         return False
     venue=symbol.split(":",1)[0] if ":" in symbol else "BITUNIX"
-    return venue==active_venue and (active_venue=="BITUNIX" or symbol in eligible)
+    if venue=="BITUNIX":
+        return True
+    return venue==active_venue and symbol in eligible
 
 def main():
     logging.basicConfig(level=logging.INFO)
