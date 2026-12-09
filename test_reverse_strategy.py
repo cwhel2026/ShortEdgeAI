@@ -245,3 +245,22 @@ def test_reverse_inherits_parent_slot_ahead_of_later_strategy(tmp_path, monkeypa
     worker.refresh_catalog()
     assert set(worker.catalog) == set(worker.routing_index.specs) == {child}
     worker.db.close()
+
+
+def test_reverse_leaderboard_ranks_only_reversals_and_shows_scanner(tmp_path, monkeypatch):
+    from telegram_bot import format_result
+
+    client, worker, parent, _ = setup_strategy(tmp_path, monkeypatch)
+    child = client.post(f"/research/strategies/{parent}/reverse").raise_for_status().json()["id"]
+    worker.refresh_catalog()
+    all_rows = client.get("/research/leaderboard").raise_for_status().json()["strategies"]
+    assert {row["id"] for row in all_rows} == {parent, child}
+    reverse = client.get("/research/leaderboard?reverse_only=true").raise_for_status().json()
+    row, = reverse["strategies"]
+    assert (row["id"], row["reverse_of"], row["rank"], row["scanner_reason"]) == (
+        child, parent, 1, "scanning",
+    )
+    message = format_result("/reverseleaderboard", reverse)
+    assert "#1 | Reverse" in message
+    assert "Closed: 0 · Open: 0 · Scanning" in message
+    worker.db.close()
