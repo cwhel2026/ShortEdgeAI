@@ -33,9 +33,19 @@ async def symbols():
         payload = res.json()
         if str(payload.get("code")) != "0":
             raise RuntimeError("Ticker discovery failed")
-        result = sorted({x["symbol"] for x in payload["data"] if x["symbol"].endswith("USDT")})
+        rows=[x for x in payload["data"] if x.get("symbol","").endswith("USDT")]
+        def gain(row):
+            for key in ("priceChangePercent","changePercent","priceChangeRatio"):
+                try:
+                    if key in row: return float(row[key])
+                except (TypeError,ValueError): pass
+            try: return (float(row["lastPrice"])-float(row["open"]))/float(row["open"])*100
+            except (KeyError,TypeError,ValueError,ZeroDivisionError): return float("-inf")
+        ranked=sorted({x["symbol"]:x for x in rows}.values(),key=gain,reverse=True)
+        result=[x["symbol"] for x in ranked[:25]]
         if not result:
-            raise RuntimeError("Empty universe")
+            raise RuntimeError("Empty top-gainer universe")
+        log.info("Top-gainer universe | selected=%d | top=%s",len(result),",".join(result[:5]))
         return result
 
 async def collect(group, recorder, worker, dynamic, features, bus=None, reference_only=False):
@@ -126,6 +136,11 @@ async def legacy_main():
         bus=Redis.from_url(os.environ["REDIS_URL"])
         await bus.ping()
         log.info("Redis transport enabled; execution worker required")
+    if bus:
+        from candles import Candles
+        cleanup=Candles(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
+        try: log.info("CANDLE RETENTION | removed=%s",cleanup.prune_old(time.time()))
+        finally: cleanup.close()
     recorder = None if bus else Recorder(os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB", "trades.sqlite"))
     worker = None if bus else Worker(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
     dynamic=None if bus else DynamicWorker(os.environ.get('DATABASE_URL') or os.environ.get('PAPER_DB','paper.sqlite'))
