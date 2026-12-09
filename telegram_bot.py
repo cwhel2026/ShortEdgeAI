@@ -19,11 +19,22 @@ HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOA
 def format_result(cmd,d):
     if cmd=="/pumpwatch":
         rows=d.get("candidates",[])
-        if not rows: return "🚨 PUMP SWING WATCH\n\nNo qualifying 100%+ pump candidates yet. Scanner may still be warming candle history."
-        lines=["🚨 PUMP SWING WATCH","100%+ from rolling 24h / 3d / 7d low",""]
+        if not rows: return "🚨 PUMP SWING WATCH\n\nNo qualifying Bitunix top-gainer candidates yet. The scanner may still be warming candle history."
+        lines=["🚨 BITUNIX PUMP SWING WATCH","Top 25 daily gainers · 100%+ pump filter","Only confirmed reversal setups may enter",""]
         for x in rows[:15]:
-            flag="✅ reversal confirmed" if x.get("reversal_confirmed") else "⏳ waiting for reversal"
-            lines.append(f"{x['symbol']} · {x.get('window', 'window')} · +{float(x['gain_pct']):.1f}%\nPeak {float(x['peak']):.8g} → now {float(x['last']):.8g} · retrace {float(x['retracement_pct']):.1f}%\n{flag} · {x.get('reversal_reason', '')}")
+            gain=float(x.get("gain_pct",0)); peak=float(x.get("peak",0)); last=float(x.get("last",0)); low=float(x.get("low",0))
+            half=float(x.get("half_retrace_price",0)); retrace=float(x.get("retracement_pct",0))
+            confirmed=bool(x.get("reversal_confirmed"))
+            state="✅ ENTRY CONDITION MET" if confirmed else "⏳ WATCHING — NO ENTRY YET"
+            reason=str(x.get("reversal_reason","")).replace("_"," ")
+            stop=peak*1.03 if peak>0 else 0
+            lines.append(
+                f"{x["symbol"]} · {x.get("window", "window")} · +{gain:.1f}% pump\n"
+                f"Low {low:.8g} → peak {peak:.8g} → now {last:.8g}\n"
+                f"Retracement: {retrace:.1f}% · TP1 half-retrace: {half:.8g}\n"
+                f"Entry: {"after " + reason if confirmed else "wait for bearish rejection / structure break"}\n"
+                f"Stop reference: above peak ~{stop:.8g}\n{state}"
+            )
         return "\n\n".join(lines)
     if cmd in ("/shorts","/shortleaderboard"):
         rows=[x for x in d.get("strategies",[]) if str(x.get("direction","")).lower()=="short" and (x.get("execution") or {}).get("market")=="pump_swings" and (x.get("execution") or {}).get("leverage")==5]
