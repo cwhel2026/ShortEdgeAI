@@ -573,6 +573,18 @@ class DynamicWorker:
             and not missing_by_account[account]]
         blocked=entry_blocks(self.db,eligible_candidates,self.catalog,symbol,ts)
         for account in sorted(candidates):
+            # Feature readiness is symbol-specific.  A strategy may be ready
+            # on BTC while (for example) RSI/volume is still warming on one
+            # newly listed altcoin.  Do not run the expensive admission and
+            # rule-evaluation path for that symbol, and do not mark the whole
+            # account as awaiting indicators (that would unnecessarily affect
+            # every other market routed to the same strategy).
+            missing = missing_by_account[account]
+            if missing:
+                self.record_reverse_activity(
+                    account, symbol, ts, "missing_indicators", ", ".join(sorted(missing))
+                )
+                continue
             counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
             counts["evaluated"]+=1
             created=self.reverse_created.get(account)
@@ -602,16 +614,6 @@ class DynamicWorker:
             if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)) and not pump_track_for(account):
                 self.record_reverse_activity(account,symbol,ts,"stale_bars")
                 counts["stale"]+=1
-                continue
-            missing=missing_by_account[account]
-            if missing:
-                counts["missing"]+=1
-                details=counts.setdefault("missing_features",{})
-                for name in missing: details[name]=details.get(name,0)+1
-                label=sorted(missing)[0]
-                self.record_reverse_activity(account,symbol,ts,"missing_indicators",", ".join(sorted(missing)))
-                if state!="awaiting_indicators":
-                    self.capacity.mark_awaiting_indicators(account,label)
                 continue
             if state=="awaiting_indicators":
                 self.capacity.set_state(account,"active_forward_test","indicators_ready")
