@@ -518,6 +518,20 @@ class DynamicWorker:
         changed=[frame for frame,value in bars.items() if value is not None and value!=previous.get(frame)]
         self.last_bars[symbol]=bars
         candidates=self.routing_index.route(symbol,changed,market_ranks or {})
+        # Pump-watch candidates are event-driven by the dedicated reversal
+        # feed. They must not wait for an unrelated strategy indicator bar to
+        # change before the paper executor can create the short signal.
+        pump_level=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol) or {}
+        if pump_level.get("phase") in ("top_confirmed", "slowing"):
+            for account, (spec, _) in self.catalog.items():
+                execution=spec.get("execution", {})
+                text=(str(spec.get("name", ""))+" "+str(spec.get("hypothesis", ""))).lower()
+                pump_strategy=(execution.get("market")=="pump_swings" or
+                    (spec.get("direction")=="short" and
+                     (float(execution.get("leverage",0) or 0)==5 or
+                      any(word in text for word in ("pump", "sniper", "retracement", "reversal")))))
+                if pump_strategy and market_allowed(spec):
+                    candidates.add(account)
         for account in self.reverse_created.keys() & self.routing_index.candidate_ids(changed):
             if account not in candidates:
                 self.record_reverse_activity(account,symbol,ts,"market_filter")
@@ -617,7 +631,12 @@ class DynamicWorker:
                 continue
             if state=="awaiting_indicators":
                 self.capacity.set_state(account,"active_forward_test","indicators_ready")
+            # Pump-watch signals are keyed to the live reversal event when
+            # indicator bars are cold; using -1 here would make the signal
+            # clock reject the candidate before the dedicated trigger runs.
             event=max(times)
+            if pump_track_for(account) and pump_level.get("phase") in ("top_confirmed", "slowing"):
+                event=ts
             key=(account,symbol)
             if not self.buffered or key not in self.clocks:
                 clock=self.db.execute("SELECT bar_ts FROM dynamic_signal_clock WHERE account_id=? AND symbol=?",key).fetchone()
