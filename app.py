@@ -473,7 +473,7 @@ def reverse_strategy(strategy_id:str):
             existing=db.execute("""
                 SELECT s.id,a.balance FROM strategy_registry s
                 JOIN research_accounts a ON a.id=s.id
-                WHERE s.parent_id=? AND json_extract(s.definition,'$.reverse_of')=?
+                WHERE s.parent_id=?
                 ORDER BY s.created_ts,s.id LIMIT 1
             """,(strategy_id,strategy_id)).fetchone()
             if existing:
