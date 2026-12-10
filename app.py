@@ -475,7 +475,7 @@ def reverse_strategy(strategy_id:str):
                 JOIN research_accounts a ON a.id=s.id
                 WHERE s.parent_id=?
                 ORDER BY s.created_ts,s.id LIMIT 1
-            """,(strategy_id,strategy_id)).fetchone()
+            """,(strategy_id,)).fetchone()
             if existing:
                 log.info("REVERSE IDEMPOTENT | parent=%s child=%s created=0",strategy_id[:12],existing["id"][:12])
                 return {**read_status(db,existing["id"],strategy_id),"created":False,"balance":existing["balance"]}
