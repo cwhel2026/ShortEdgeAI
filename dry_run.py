@@ -19,12 +19,14 @@ def preview(settings,contract,entry,stop,target,side,available,fee="0.0006",slip
         raise ValueError("Unsupported leverage")
     precision=contract["basePrecision"]
     if type(precision) is not int or not 0<=precision<=18: raise ValueError("Invalid precision")
-    budget=min(capital,available)
+    mode=str(settings.get("sizing_mode", "risk_based"))
+    # Percentage sizing is based on the live available balance.  Legacy and
+    # fixed sizing retain the configured capital ceiling for compatibility.
+    budget=available if mode=="account_pct" else min(capital,available)
     unit_loss=abs(entry-stop)+(entry+stop)*(fee+slippage)
     # Risk remains a hard safety ceiling.  The optional sizing mode controls
     # the requested notional underneath that ceiling: either a fixed USDT
     # amount or a percentage of the available account budget.
-    mode=str(settings.get("sizing_mode", "risk_based"))
     value=settings.get("sizing_value")
     if mode=="fixed_usdt":
         if value is None or number(value)<=0: raise ValueError("Invalid fixed size")
