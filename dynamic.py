@@ -407,13 +407,28 @@ class DynamicWorker:
             self.reverse_activity[account]=(ts,symbol,outcome,missing)
 
     def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False):
+        def pump_level_for(value):
+            """Resolve venue/raw/underscore symbol variants from the ranking payload."""
+            ranks=market_ranks or {}
+            levels=ranks.get("pump_swing_levels",{})
+            direct=levels.get(value)
+            if direct:
+                return direct
+            wanted=str(value).split(":",1)[-1].replace("_","").upper()
+            for key, level in levels.items():
+                if str(key).split(":",1)[-1].replace("_","").upper()==wanted:
+                    return level
+            return {}
         def market_allowed(spec):
             mode=spec.get("execution",{}).get("market","all")
             if mode=="all": return True
             if mode=="pump_swings":
                 ranks=market_ranks or {}
-                return (symbol in ranks.get("pump_swings", [])
-                        or symbol in ranks.get("pump_swing_levels", {}))
+                if symbol in ranks.get("pump_swings", []) or symbol in ranks.get("pump_swing_levels", {}):
+                    return True
+                wanted=str(symbol).split(":",1)[-1].replace("_","").upper()
+                return any(str(item).split(":",1)[-1].replace("_","").upper()==wanted
+                           for item in ranks.get("pump_swings", []))
             for key in ("gainers","losers","volume"):
                 if mode.startswith(key): return symbol in (market_ranks or {}).get(key,[])[:int(mode[len(key):])]
             return False
@@ -450,7 +465,7 @@ class DynamicWorker:
                 fill=price*(1+sign*.0005)
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
                 execution=spec.get("execution",{})
-                pump_levels=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol) or {}
+                pump_levels=pump_level_for(symbol)
                 # Pump shorts default to a persistent paper limit entry above
                 # the current price. The pending signal remains armed until
                 # price reaches the zone or the setup expires.
@@ -521,7 +536,7 @@ class DynamicWorker:
         # Pump-watch candidates are event-driven by the dedicated reversal
         # feed. They must not wait for an unrelated strategy indicator bar to
         # change before the paper executor can create the short signal.
-        pump_level=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol) or {}
+        pump_level=pump_level_for(symbol)
         if pump_level.get("phase") in ("top_confirmed", "slowing"):
             for account, (spec, _) in self.catalog.items():
                 execution=spec.get("execution", {})
@@ -554,7 +569,6 @@ class DynamicWorker:
         # Missing indicator dependencies are symbol-specific. Keep the
         # strategy in the index for other ready symbols, but never send this
         # symbol to the costly per-market admission SQL until it has data.
-        pump_levels_by_symbol=(market_ranks or {}).get("pump_swing_levels",{})
         def pump_track_for(account):
             spec=self.catalog.get(account,(None,None))[0] or {}
             execution=spec.get("execution",{})
@@ -567,7 +581,7 @@ class DynamicWorker:
         def pump_override(account):
             spec=self.catalog.get(account,(None,None))[0] or {}
             execution=spec.get("execution",{})
-            level=pump_levels_by_symbol.get(symbol) or {}
+            level=pump_level_for(symbol)
             return (pump_track_for(account) and level.get("phase") in ("top_confirmed","slowing")
                     and execution.get("pump_target","half_retrace") in ("half_retrace","fixed"))
         missing_by_account={
@@ -654,7 +668,7 @@ class DynamicWorker:
             # confirmed top or armed slowing setup must not be blocked by
             # unrelated indicator rules on the live Bitunix tick.
             execution=spec.get("execution",{})
-            pump_level=(market_ranks or {}).get("pump_swing_levels",{}).get(symbol) or {}
+            pump_level=pump_level_for(symbol)
             pump_phase=pump_level.get("phase")
             pump_track=(execution.get("market")=="pump_swings" or
                          (spec.get("direction")=="short" and
