@@ -139,7 +139,7 @@ def pending_entry_signals(db, owner, strategy_id, now, *, lookback=ENTRY_LOOKBAC
     return db.execute(
         """SELECT r.id,r.symbol,r.side,r.entry,r.stop,r.target,r.entry_ts,p.settings
         FROM research_positions r
-        JOIN live_preferences p ON p.telegram_id=? AND p.strategy_id=?
+        JOIN live_strategy_preferences p ON p.telegram_id=? AND p.strategy_id=?
         WHERE r.account_id=?
         AND r.exit_ts IS NULL
         AND r.entry_ts>=? AND r.entry_ts<=?
@@ -552,20 +552,23 @@ def process_owner(db, owner, profile, execution, now):
         outcomes.append(
             execution.recover_intent(owner, cid, state, "entry", signal_id, exchange_id, now)
         )
-    strategy_id = profile["strategy_id"]
-    if not strategy_id:
-        return {"owner": owner, "outcomes": outcomes}
-    for signal_row in pending_entry_signals(db, owner, strategy_id, now):
-        if any(o.get("block_entries") for o in outcomes):
-            break
-        try:
-            outcomes.append(execution.execute_entry(owner, profile, signal_row, state, now))
-        except ValueError as exc:
-            log.info("Entry skipped for %s: %s", owner, exc)
-            outcomes.append({"owner": owner, "signal": signal_row["id"], "skipped": str(exc)})
-        except Exception:
-            log.exception("Entry failed for %s", owner)
-            outcomes.append({"owner": owner, "signal": signal_row["id"], "error": "execution_failed"})
+    bindings = profile.get("strategy_bindings") or []
+    if not bindings and profile.get("strategy_id"):
+        bindings = [{"strategy_id": profile["strategy_id"], "risk_settings": profile.get("risk_settings") or {}}]
+    for binding in bindings:
+        strategy_id = binding["strategy_id"]
+        strategy_profile = dict(profile, strategy_id=strategy_id, risk_settings=binding.get("risk_settings") or profile.get("risk_settings") or {})
+        for signal_row in pending_entry_signals(db, owner, strategy_id, now):
+            if any(o.get("block_entries") for o in outcomes):
+                break
+            try:
+                outcomes.append(execution.execute_entry(owner, strategy_profile, signal_row, state, now))
+            except ValueError as exc:
+                log.info("Entry skipped for %s/%s: %s", owner, strategy_id, exc)
+                outcomes.append({"owner": owner, "signal": signal_row["id"], "skipped": str(exc)})
+            except Exception:
+                log.exception("Entry failed for %s/%s", owner, strategy_id)
+                outcomes.append({"owner": owner, "signal": signal_row["id"], "error": "execution_failed"})
     return {"owner": owner, "outcomes": outcomes}
 
 
