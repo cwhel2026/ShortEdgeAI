@@ -6,16 +6,27 @@ from live_activation import activation_status, live_trading_enabled, platform_gl
 
 def execution_profile(db, owner):
     """Single view for operators, Telegram, and the future live execution worker."""
-    row = db.execute(
-        "SELECT strategy_id, settings FROM live_preferences WHERE telegram_id=?",
-        (str(owner),),
-    ).fetchone()
+    try:
+        rows = db.execute(
+            "SELECT strategy_id, settings FROM live_strategy_preferences WHERE telegram_id=? ORDER BY created_ts, strategy_id",
+            (str(owner),),
+        ).fetchall()
+    except Exception:
+        rows = []
+    if not rows:
+        row = db.execute(
+            "SELECT strategy_id, settings FROM live_preferences WHERE telegram_id=?",
+            (str(owner),),
+        ).fetchone()
+        rows = [row] if row else []
     paused = bool(db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?", (str(owner),)).fetchone())
     creds = bool(db.execute("SELECT 1 FROM live_credentials WHERE telegram_id=?", (str(owner),)).fetchone())
-    settings = json.loads(row["settings"]) if row else None
+    bindings = [{"strategy_id": row["strategy_id"], "risk_settings": json.loads(row["settings"])} for row in rows]
+    row = rows[-1] if rows else None
+    settings = bindings[-1]["risk_settings"] if bindings else None
     strategy_id = row["strategy_id"] if row else None
     act = activation_status(db, owner)
-    configured = strategy_id is not None and settings is not None
+    configured = bool(bindings)
     worker_should_execute = bool(
         act["execution_enabled"]
         and not paused
@@ -26,6 +37,8 @@ def execution_profile(db, owner):
     return {
         "owner": str(owner),
         "strategy_id": strategy_id,
+        "strategy_ids": [x["strategy_id"] for x in bindings],
+        "strategy_bindings": bindings,
         "live_execution_intent": strategy_id,
         "risk_settings": settings,
         "paused": paused,
@@ -57,7 +70,7 @@ def list_worker_candidates(db):
 def format_profile_summary(profile):
     lines = [
         "Live execution profile",
-        f"Strategy (live intent): {profile['strategy_id'][:12] if profile['strategy_id'] else 'not set'}",
+        f"Strategies (live intent): {len(profile.get('strategy_bindings') or [])}",
         f"Configured: {profile['configured']} | Paused: {profile['paused']}",
         f"Shadow tracking: {profile['shadow_tracking_active']} (hypothetical signals)",
         f"Live trading enabled: {profile['live_trading_enabled']} (exchange-confirmed path)",
@@ -72,6 +85,9 @@ def format_profile_summary(profile):
         lines.insert(4, f"Position sizing: {float(value):g}% of available account (risk cap still applies)")
     else:
         lines.insert(4, "Position sizing: risk-based (legacy default)")
+    bindings=profile.get("strategy_bindings") or []
+    if bindings:
+        lines.insert(2, "Selected IDs: " + ", ".join(x["strategy_id"][:12] for x in bindings))
     if profile.get("live_activation_at"):
         lines.append(f"Activated at: {profile['live_activation_at']}")
     return "\n".join(lines)
