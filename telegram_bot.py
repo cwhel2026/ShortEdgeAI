@@ -272,6 +272,14 @@ def poll():
             payload=response.json()
             alerts=payload["alerts"]
             logging.info("Trade notification check | candidates=%d",len(alerts))
+            def strategy_track(p):
+                execution=p.get("execution") or {}
+                if p.get("strategy_track")=="PUMP SWING / SNIPER" or execution.get("market")=="pump_swings":
+                    leverage=execution.get("leverage") or p.get("leverage") or 5
+                    target=execution.get("pump_target") or p.get("pump_target")
+                    target_text=f" · {target.replace('_',' ')}" if isinstance(target,str) else ""
+                    return f"🚨 PUMP SWING / SNIPER · {leverage}x{target_text}"
+                return f"📘 STANDARD STRATEGY · {(execution.get('leverage') or p.get('leverage') or 10)}x"
             def account_summary(p):
                 if p.get("account_balance") is None: return "Account statistics unavailable"
                 return (f"🏆 Leaderboard: #{p['leaderboard_rank']} of {p['leaderboard_total']} (account return)\n"
@@ -285,7 +293,7 @@ def poll():
                 venue,_,market=p["symbol"].partition(":")
                 if not market: market,venue=venue,"BITUNIX"
                 direction=p["side"].upper()
-                notify(f"{'🟢' if direction=='LONG' else '🔴'} PAPER TRADE | {direction}\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue}\n{'Delayed alert' if age>120 else 'New entry'} · {age//60}m {age%60}s ago\n\n📍 Entry     {p['entry']:.8g}\n🛑 Stop      {p['stop']:.8g}\n🎯 Target    {p['target']:.8g}\n{trade_risk_summary(p)}\n\n🧠 STRATEGY\n{p['hypothesis'][:180]}\nClosed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Pending evidence'}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
+                notify(f"{'🟢' if direction=='LONG' else '🔴'} PAPER TRADE | {direction}\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue}\n{'Delayed alert' if age>120 else 'New entry'} · {age//60}m {age%60}s ago\n\n{strategy_track(p)}\n📍 Entry     {p['entry']:.8g}\n🛑 Stop      {p['stop']:.8g}\n🎯 Target    {p['target']:.8g}\n{trade_risk_summary(p)}\n\n🧠 STRATEGY RULE\n{p['hypothesis'][:180]}\nClosed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Pending evidence'}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+"/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade notification delivered | id=%s",p["id"])
@@ -293,7 +301,7 @@ def poll():
                 age=max(0,int(time.time()-p["exit_ts"]))
                 venue,_,market=p["symbol"].partition(":")
                 if not market: market,venue=venue,"BITUNIX"
-                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 STRATEGY\\nName: {p.get('strategy_name','Unnamed strategy')}\\nLeverage: {(p.get('leverage') or (p.get('execution') or {}).get('leverage') or 10)}x\\n{p['hypothesis'][:150]}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
+                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n━━━━━━━━━━━━━━━━━━━━\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n{strategy_track(p)}\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 STRATEGY RULE\\nName: {p.get('strategy_name','Unnamed strategy')}\\n{p['hypothesis'][:150]}\n\n{account_summary(p)}\n━━━━━━━━━━━━━━━━━━━━\nPaper simulation · Funding not modelled")
                 ack=client.post(base+"/research/trade-alerts/"+p["id"]+":closed/ack",headers=auth)
                 ack.raise_for_status()
                 logging.info("Trade closure notification delivered | id=%s",p["id"])
