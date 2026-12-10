@@ -39,6 +39,10 @@ def pump_watch_active(symbol, market_ranks, catalog):
     levels = (market_ranks or {}).get("pump_swing_levels", {})
     aliases = (market_ranks or {}).get("pump_swings", [])
     level = levels.get(symbol)
+    if level is None:
+        wanted = str(symbol).split(":", 1)[-1].replace("_", "").upper()
+        level = next((v for k, v in levels.items()
+                      if str(k).split(":", 1)[-1].replace("_", "").upper() == wanted), None)
     if level is None and symbol not in aliases:
         return False
     phase = (level or {}).get("phase")
