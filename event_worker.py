@@ -398,7 +398,7 @@ def main():
                         1 for spec, _ in dynamic.catalog.values()
                         if spec.get("execution", {}).get("market") == "pump_swings"
                     )
-                    log.info("PUMP BRIDGE | active_candidates=%d pump_strategies=%d", 
+                    log.info("PUMP BRIDGE | active_candidates=%d pump_strategies=%d",
                              len(market_ranks.get("pump_swing_levels", {})), pump_accounts)
                 reference_cache={}
                 def reference_lookup(raw):
