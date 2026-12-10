@@ -703,6 +703,12 @@ def trade_alerts():
                         alert.update(account_balance=account["balance"],account_return_pct=100*(account["balance"]/account["initial_balance"]-1),leaderboard_rank=rank,leaderboard_total=len(ranked),strategy_name=strategy["name"])
                     alert["reverse_of"]=strategy.get("reverse_of")
                     config=strategy.get("execution") or {}
+                    # Keep the execution track visible to Telegram.  The AI-generated
+                    # hypothesis/name is deliberately generic, so without this field a
+                    # pump-watch entry is indistinguishable from a normal short.
+                    alert["execution"] = config
+                    alert["strategy_track"] = "PUMP SWING / SNIPER" if config.get("market") == "pump_swings" else "STANDARD"
+                    alert["pump_target"] = config.get("pump_target")
                     day=int(time.time()//86400)*86400
                     counts=ledger.db.execute("SELECT count(CASE WHEN entry_ts>=? AND entry_ts<? THEN 1 END) AS daily, count(CASE WHEN exit_ts IS NULL THEN 1 END) AS opened FROM research_positions WHERE account_id=?",(day,day+86400,alert["account_id"])).fetchone()
                     alert.update(daily_trades=counts["daily"],open_positions=counts["opened"],daily_limit=config.get("daily_max",6),position_limit=config.get("max_positions",max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3")))))
