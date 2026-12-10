@@ -71,7 +71,8 @@ class UniversalLedger:
                 if snap is None:
                     self._log_rejection(account,"missing_account_snapshot")
                     return False
-                if snap["daily_trades"]>=config.get("daily_max",6):
+                daily_limit=config.get("daily_max",6)
+                if daily_limit and snap["daily_trades"]>=daily_limit:
                     self._log_rejection(account,"daily_limit")
                     return False
                 daily_loss_cap=config.get("daily_loss_pct")
