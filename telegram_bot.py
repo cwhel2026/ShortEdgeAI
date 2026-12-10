@@ -4,12 +4,12 @@ import time
 import logging
 import httpx
 
-COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/strategies":"/research/leaderboard","/shorts":"/research/leaderboard","/shortleaderboard":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate","/snipergenerate":"/research/pump-swing/generate"}
+COMMANDS={"/status":"/system/worker","/leaderboard":"/research/leaderboard","/strategies":"/research/leaderboard","/shorts":"/research/leaderboard","/shortleaderboard":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/top5live":"/research/leaderboard/recreate-top5","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate","/snipergenerate":"/research/pump-swing/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
 MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour quantitative research command centre.\n\n🧪 Paper research only · Live trading disabled\n\nChoose a section below."
-BUTTONS=[["📊 System status","🏆 Leaderboard"],["📚 Named strategies","📉 Short strategies"],["🚨 Pump swing watch","🎯 Generate 5 sniper strategies"],["💼 Paper accounts"],["🌐 Markets","🗄 Data centre"],["🧠 AI laboratory","✨ Generate strategies"],["🏠 Main menu"],["♻️ Reset today’s generic shorts","🏆 Short leaderboard"],["🔄 Reverse strategy","🏆 Reverse leaderboard"],["🔗 Connect account"]]
-LABELS={"🏆 Reverse leaderboard":"/reverseleaderboard","🏆 Short leaderboard":"/shortleaderboard","♻️ Reset today’s generic shorts":"/resetshorts","📚 Named strategies":"/strategies","📉 Short strategies":"/shorts","🚨 Pump swing watch":"/pumpwatch","🧠 Generate pump shorts":"/pumpgenerate","🎯 Generate 5 sniper strategies":"/snipergenerate","🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
+BUTTONS=[["📊 System status","🏆 Leaderboard"],["📚 Named strategies","📉 Short strategies"],["🏆 Recreate top 5 24/7","🎯 Generate 5 sniper strategies"],["🚨 Pump swing watch","💼 Paper accounts"],["🌐 Markets","🗄 Data centre"],["🧠 AI laboratory","✨ Generate strategies"],["🏠 Main menu"],["♻️ Reset today’s generic shorts","🏆 Short leaderboard"],["🔄 Reverse strategy","🏆 Reverse leaderboard"],["🔗 Connect account"]]
+LABELS={"🏆 Recreate top 5 24/7":"/top5live","🏆 Reverse leaderboard":"/reverseleaderboard","🏆 Short leaderboard":"/shortleaderboard","♻️ Reset today’s generic shorts":"/resetshorts","📚 Named strategies":"/strategies","📉 Short strategies":"/shorts","🚨 Pump swing watch":"/pumpwatch","🧠 Generate pump shorts":"/pumpgenerate","🎯 Generate 5 sniper strategies":"/snipergenerate","🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
 LIVE_LABELS={"🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select live strategy":"/select","⚙️ Live strategy & risk":"/mysettings","👻 Shadow signals":"/mytrades","📈 Exchange status":"/exchangestatus","📊 Readiness review":"/readiness","✅ Enable live trading":"/activatelive","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive","🧾 Live fills (exchange)":"/livefills"}
 LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select live strategy","⚙️ Live strategy & risk"],["👻 Shadow signals","📈 Exchange status"],["🧾 Live fills (exchange)","📊 Readiness review"],["✅ Enable live trading","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
@@ -76,6 +76,9 @@ def format_result(cmd,d):
         return "\n\n".join(lines) if len(lines)>2 else "No named strategies yet."
     if cmd=="/status": return f"Collector: {d['status']}\nEvents: {d['events_processed']}\nLive trading: disabled"
     if cmd in ("/generate","/pumpgenerate","/snipergenerate"): return f"Queued up to {d['max_candidates']} dedicated pump-swing strategies. Check /shorts or /shortleaderboard."
+    if cmd=="/top5live":
+        rows=d.get("created",[])
+        return "🏆 TOP 5 24/7 CLONES\n\n"+"\n".join(("✅ " if x.get("created") else "↩️ ")+x["id"][:12]+" · max open 3 · daily trades unlimited" for x in rows) if rows else "No eligible top-five strategies found."
     if cmd=="/data": return f"Candle series: {len(d['candles'])}\nCandles: {sum(x['bars'] for x in d['candles'])}\nTrade markets: {len(d['trades'])}"
     if cmd=="/markets": return f"Bitunix markets: {d['count']}"
     if cmd in ("/leaderboard","/reverseleaderboard"):
@@ -511,7 +514,7 @@ def poll():
                     if cmd in COMMANDS:
                         try:
                             endpoint=base+COMMANDS[cmd]
-                            response=client.request("POST" if cmd in ("/pumpgenerate","/snipergenerate","/resetshorts") else "GET", endpoint, headers=auth, json={"count":5 if cmd=="/snipergenerate" else 20} if cmd in ("/pumpgenerate","/snipergenerate") else None)
+                            response=client.request("POST" if cmd in ("/pumpgenerate","/snipergenerate","/resetshorts","/top5live") else "GET", endpoint, headers=auth, json={"count":5 if cmd=="/snipergenerate" else 20} if cmd in ("/pumpgenerate","/snipergenerate") else None)
                             reply=format_result(cmd,response.json()) if response.is_success else f"Research API returned {response.status_code}. Check configuration or generation limits."
                         except Exception as exc:
                             logging.warning("Telegram research request failed | command=%s | type=%s",cmd,type(exc).__name__)
