@@ -220,6 +220,18 @@ class DynamicWorker:
             WHERE r.id IS NULL
             ORDER BY coalesce(s.created_ts,0),d.id
             """).fetchall()
+        # Dedicated pump-watch strategies must remain visible to the scanner;
+        # otherwise a full catalogue can silently choose older generic
+        # strategies and leave pump candidates with no executable consumer.
+        def catalogue_priority(row):
+            try:
+                is_pump=json.loads(row["definition"]).get("execution",{}).get("market")=="pump_swings"
+            except (TypeError,ValueError):
+                is_pump=False
+            return (0 if is_pump else 1, coalesce_created(row), row["id"])
+        def coalesce_created(row):
+            return float(row["registered_at"] or 0)
+        rows.sort(key=catalogue_priority)
         from research_routing import spec_frames
         from research_scanner_schedule import prioritize_reversals
         definitions={}
