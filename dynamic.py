@@ -461,7 +461,10 @@ class DynamicWorker:
         # Fetch current definitions in bounded batches, not once per signal.
         # Do not rely on the five-second catalogue cache for fill eligibility.
         definitions={}
-        accounts=sorted({p["account_id"] for p in pending_due}) if allow_entries else []
+        # Pump-watch pending signals must be resolved even when the following
+        # queued tick is marked stale; otherwise the trigger is lost before a
+        # paper fill can be recorded.
+        accounts=sorted({p["account_id"] for p in pending_due})
         for offset in range(0,len(accounts),200):
             chunk=accounts[offset:offset+200]
             placeholders=",".join("?" for _ in chunk)
