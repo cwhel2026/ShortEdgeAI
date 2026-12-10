@@ -130,7 +130,10 @@ def generate(path,day=None,config=None):
                             spec=c["spec"]
                             if config.get("direction","ai")!="ai" and spec.get("direction")!=config["direction"]:
                                 raise ValueError("Direction mismatch")
-                            spec["execution"]=config.get("execution",{})
+                            # Preserve pump-track metadata (especially the target
+                            # model) when applying the generation configuration.
+                            # The old assignment silently discarded pump_target.
+                            spec["execution"]=dict(spec.get("execution") or {}, **(config.get("execution") or {}))
                             if config.get("stop_pct") or config.get("target_pct"):
                                 for key in ("stop_pct","target_pct"):
                                     if config.get(key): spec[key]=config[key]
