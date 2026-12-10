@@ -393,6 +393,13 @@ def main():
                 eligible=set(json.loads(eligible_raw)) if eligible_raw else set()
                 rank_raw=bus.get("shortedge:market_ranks")
                 market_ranks=json.loads(rank_raw) if rank_raw else {}
+                if market_ranks.get("pump_swing_levels"):
+                    pump_accounts=sum(
+                        1 for spec, _ in dynamic.catalog.values()
+                        if spec.get("execution", {}).get("market") == "pump_swings"
+                    )
+                    log.info("PUMP BRIDGE | active_candidates=%d pump_strategies=%d", 
+                             len(market_ranks.get("pump_swing_levels", {})), pump_accounts)
                 reference_cache={}
                 def reference_lookup(raw):
                     if raw not in reference_cache:
