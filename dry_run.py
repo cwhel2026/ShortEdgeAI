@@ -21,10 +21,30 @@ def preview(settings,contract,entry,stop,target,side,available,fee="0.0006",slip
     if type(precision) is not int or not 0<=precision<=18: raise ValueError("Invalid precision")
     budget=min(capital,available)
     unit_loss=abs(entry-stop)+(entry+stop)*(fee+slippage)
-    quantity=min(budget*risk/100/unit_loss,budget/(entry/leverage+entry*(fee+slippage)),number(contract["maxMarketOrderVolume"]))
+    # Risk remains a hard safety ceiling.  The optional sizing mode controls
+    # the requested notional underneath that ceiling: either a fixed USDT
+    # amount or a percentage of the available account budget.
+    mode=str(settings.get("sizing_mode", "risk_based"))
+    value=settings.get("sizing_value")
+    if mode=="fixed_usdt":
+        if value is None or number(value)<=0: raise ValueError("Invalid fixed size")
+        requested=min(budget,number(value))
+    elif mode=="account_pct":
+        if value is None or not 0<number(value)<=100: raise ValueError("Invalid account percentage")
+        requested=budget*number(value)/100
+    elif mode=="risk_based":
+        requested=budget
+    else:
+        raise ValueError("Invalid sizing mode")
+    target_quantity=requested/entry
+    risk_quantity=budget*risk/100/unit_loss
+    margin_quantity=budget/(entry/leverage+entry*(fee+slippage))
+    quantity=min(target_quantity,risk_quantity,margin_quantity,number(contract["maxMarketOrderVolume"]))
     quantity=quantity.quantize(Decimal(1).scaleb(-precision),rounding=ROUND_DOWN)
     if quantity<=0 or quantity<number(contract["minTradeVolume"]): raise ValueError("Below exchange minimum")
-    return {"quantity":str(quantity),"estimated_loss":str(quantity*unit_loss),"margin":str(quantity*entry/leverage),"execution_enabled":False}
+    return {"quantity":str(quantity),"estimated_loss":str(quantity*unit_loss),"margin":str(quantity*entry/leverage),
+            "notional":str(quantity*entry),"requested_notional":str(requested),"sizing_mode":mode,
+            "sizing_value":None if value is None else str(value),"execution_enabled":False}
 
 
 def execution_preview(settings,contract,entry,stop,target,side,available,quote,now,max_deviation="0.002",max_age="3"):
