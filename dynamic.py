@@ -541,17 +541,25 @@ class DynamicWorker:
         # strategy in the index for other ready symbols, but never send this
         # symbol to the costly per-market admission SQL until it has data.
         pump_levels_by_symbol=(market_ranks or {}).get("pump_swing_levels",{})
+        def pump_track_for(account):
+            spec=self.catalog.get(account,(None,None))[0] or {}
+            execution=spec.get("execution",{})
+            return (execution.get("market")=="pump_swings" or
+                        (spec.get("direction")=="short" and
+                         float(execution.get("leverage",0) or 0)==5))
+
         def pump_override(account):
             spec=self.catalog.get(account,(None,None))[0] or {}
             execution=spec.get("execution",{})
-            pump_track=(execution.get("market")=="pump_swings" or
-                        (spec.get("direction")=="short" and
-                         float(execution.get("leverage",0) or 0)==5))
             level=pump_levels_by_symbol.get(symbol) or {}
-            return (pump_track and level.get("phase") in ("top_confirmed","slowing")
+            return (pump_track_for(account) and level.get("phase") in ("top_confirmed","slowing")
                     and execution.get("pump_target","half_retrace") in ("half_retrace","fixed"))
         missing_by_account={
-            account: set() if pump_override(account) else
+            # Pump strategies use the dedicated pump/reversal feed as their
+            # primary signal. Do not hold them behind unrelated indicator
+            # warm-up (RSI/FVG/volume) requirements; phase confirmation below
+            # remains the entry gate.
+            account: set() if pump_track_for(account) else
                 FeatureDependencyGraph.missing_labels(
                     self.routing_index.features.get(account,set()),features)
             for account in candidates
@@ -589,7 +597,7 @@ class DynamicWorker:
             if not market_allowed(spec): continue
             scalp=(spec.get("hold_seconds") or 3153600000)<=300
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
-            if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)) and not pump_override(account):
+            if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)) and not pump_track_for(account):
                 self.record_reverse_activity(account,symbol,ts,"stale_bars")
                 counts["stale"]+=1
                 continue
