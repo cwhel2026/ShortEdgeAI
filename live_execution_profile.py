@@ -63,6 +63,15 @@ def format_profile_summary(profile):
         f"Live trading enabled: {profile['live_trading_enabled']} (exchange-confirmed path)",
         f"Worker should execute: {profile['worker_should_execute']}",
     ]
+    settings=profile.get("risk_settings") or {}
+    mode=settings.get("sizing_mode", "risk_based")
+    value=settings.get("sizing_value")
+    if mode=="fixed_usdt":
+        lines.insert(4, f"Position sizing: fixed ${float(value):g} USDT (risk cap still applies)")
+    elif mode=="account_pct":
+        lines.insert(4, f"Position sizing: {float(value):g}% of available account (risk cap still applies)")
+    else:
+        lines.insert(4, "Position sizing: risk-based (legacy default)")
     if profile.get("live_activation_at"):
         lines.append(f"Activated at: {profile['live_activation_at']}")
     return "\n".join(lines)
