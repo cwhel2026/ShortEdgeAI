@@ -33,6 +33,29 @@ def should_run_dynamic(has_exposure, has_pending, scanners_active, entries_ok,
         and any(required.issubset(ready_frames) for required in scanner_frames)
     ))
 
+
+def pump_watch_active(symbol, market_ranks, catalog):
+    """Allow pump-watch strategies to run without unrelated indicator warm-up."""
+    levels = (market_ranks or {}).get("pump_swing_levels", {})
+    aliases = (market_ranks or {}).get("pump_swings", [])
+    level = levels.get(symbol)
+    if level is None and symbol not in aliases:
+        return False
+    phase = (level or {}).get("phase")
+    if phase not in ("top_confirmed", "slowing"):
+        return False
+    for spec, _ in catalog.values():
+        execution = spec.get("execution", {})
+        text = (str(spec.get("name", "")) + " " + str(spec.get("hypothesis", ""))).lower()
+        if execution.get("market") == "pump_swings" or (
+            spec.get("direction") == "short" and (
+                float(execution.get("leverage", 0) or 0) == 5
+                or any(word in text for word in ("pump", "sniper", "retracement", "reversal"))
+            )
+        ):
+            return True
+    return False
+
 def candle_symbol(symbol):
     """Historical candles are stored by raw contract symbol, not venue key."""
     return symbol.split(":", 1)[-1].replace("_", "")
@@ -431,6 +454,13 @@ def main():
                         has_exposure,has_pending,bool(dynamic.routing_index.specs),
                         entry_work,dynamic.scanner_frames,ready_frames
                     )
+                    # Pump-watch entries are driven by the dedicated reversal
+                    # feed, not by the generated strategy's indicator frames.
+                    # Do not let a cold 1m/5m/15m frame suppress a confirmed
+                    # top and leave Telegram saying "ENTRY CONDITION MET"
+                    # while execution never sees the symbol.
+                    if entry_work and pump_watch_active(symbol, market_ranks, dynamic.catalog):
+                        run_dynamic = True
                     if not run_dynamic and entry_work:
                         dynamic.record_warming(symbol,last_trade.ts,ready_frames,market_ranks)
                     if run_dynamic and entry_work and symbol not in warmed:
