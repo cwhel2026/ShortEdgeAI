@@ -232,6 +232,23 @@ class DynamicWorker:
         def coalesce_created(row):
             return float(row["registered_at"] or 0)
         rows.sort(key=catalogue_priority)
+        # The dedicated button requests five sniper variants. Older repeated
+        # batches may leave more pump definitions in the database; keep only
+        # five in the active entry catalogue while continuing to monitor any
+        # existing positions through the ledger.
+        limited_rows=[]
+        pump_seen=0
+        for row in rows:
+            try:
+                is_pump=json.loads(row["definition"]).get("execution",{}).get("market")=="pump_swings"
+            except (TypeError,ValueError):
+                is_pump=False
+            if is_pump:
+                if pump_seen>=5:
+                    continue
+                pump_seen+=1
+            limited_rows.append(row)
+        rows=limited_rows
         from research_routing import spec_frames
         from research_scanner_schedule import prioritize_reversals
         definitions={}
