@@ -470,8 +470,11 @@ class DynamicWorker:
         for p in pending_due:
             spec=definitions.get(p["account_id"])
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
-            outcome="stale_tick" if not allow_entries else "strategy_unavailable" if not spec else "market_filter" if not market_allowed(spec) else "signal_expired"
-            if allow_entries and spec and market_allowed(spec) and ts-p["ts"]<=max_delay:
+            pump_pending=bool(spec and spec.get("execution",{}).get("market")=="pump_swings"
+                              and ts-p["ts"]<=30)
+            fill_allowed=allow_entries or pump_pending
+            outcome="stale_tick" if not fill_allowed else "strategy_unavailable" if not spec else "market_filter" if not market_allowed(spec) else "signal_expired"
+            if fill_allowed and spec and market_allowed(spec) and ts-p["ts"]<=max_delay:
                 outcome="invalid_risk"
                 sign=1 if p["side"]=="long" else -1
                 fill=price*(1+sign*.0005)
