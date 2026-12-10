@@ -187,6 +187,36 @@ def generate(path,day=None,config=None):
                             with f.db:
                                 f.db.execute("INSERT INTO research_rejections VALUES(?,?,1) ON CONFLICT(fingerprint) DO UPDATE SET attempts=research_rejections.attempts+1,reason=excluded.reason",(fingerprint,reason))
                 if len(accepted)>=count: break
+            # The dedicated pump track must never finish with a scanner but
+            # no executable strategies. If model output is malformed or all
+            # candidates are rejected, seed a small set of validated,
+            # meaningfully different 5x reversal templates. They remain
+            # ordinary forward-paper strategies and are still admitted by
+            # the normal scheduler/capacity controls.
+            if config.get("track")=="pump_swing" and len(accepted)<count:
+                from factory import validate
+                templates=[
+                    ([{"feature":"bear_engulfing","frame":3600,"op":">","value":0}],"Hourly bearish engulfing sniper"),
+                    ([{"feature":"upper_wick_ratio","frame":3600,"op":">=","value":0.55},{"feature":"bear_breakout_pct","frame":3600,"op":">","value":0}],"Upper-wick rejection and break"),
+                    ([{"feature":"choch_bear","frame":3600,"op":">","value":0},{"feature":"volume_ratio","frame":3600,"op":">=","value":1.1}],"Structure change with volume"),
+                    ([{"feature":"bear_fvg_active","frame":3600,"op":">","value":0},{"feature":"premium_zone","frame":3600,"op":">","value":0}],"Premium-zone bearish imbalance"),
+                    ([{"feature":"swing_high_distance","frame":3600,"op":">=","value":0},{"feature":"rsi","frame":3600,"op":">=","value":70}],"Exhaustion and swing-high fade"),
+                ]
+                for rules,hypothesis in templates:
+                    if len(accepted)>=count: break
+                    spec={"direction":"short","entries":{"short":rules},"stop_pct":0.03,"target_pct":0.06,
+                          "execution":dict(config["execution"],pump_target="half_retrace")}
+                    try:
+                        validate(spec)
+                        fingerprint=hashlib.sha256(canonical(spec).encode()).hexdigest()
+                        if f.db.execute("SELECT 1 FROM strategy_registry WHERE id=?",(fingerprint,)).fetchone():
+                            continue
+                        child=f.register(spec,hypothesis,None)
+                        accepted.append(child)
+                    except (ValueError,KeyError,TypeError):
+                        logging.exception("Pump fallback strategy rejected")
+                if accepted:
+                    logging.warning("PUMP FALLBACK | admitted_templates=%d",len(accepted))
             result={"configuration":config,"requested":count,"shortfall":max(0,count-len(accepted)),"accepted_ids":list(dict.fromkeys(accepted)),"rejected":rejected,"rejection_reasons":reasons,"allocation":allocation,"status":"complete" if len(accepted)>=count else "partial"}
             from strategy_validation import summarize_architect_batch
             logging.getLogger(__name__).info("ARCHITECT BATCH | %s",summarize_architect_batch(result))
