@@ -544,9 +544,11 @@ class DynamicWorker:
         def pump_track_for(account):
             spec=self.catalog.get(account,(None,None))[0] or {}
             execution=spec.get("execution",{})
+            text=(str(spec.get("name", ""))+" "+str(spec.get("hypothesis", ""))).lower()
             return (execution.get("market")=="pump_swings" or
                         (spec.get("direction")=="short" and
-                         float(execution.get("leverage",0) or 0)==5))
+                         (float(execution.get("leverage",0) or 0)==5 or
+                          any(word in text for word in ("pump", "sniper", "retracement", "reversal")))))
 
         def pump_override(account):
             spec=self.catalog.get(account,(None,None))[0] or {}
@@ -635,7 +637,8 @@ class DynamicWorker:
             pump_phase=pump_level.get("phase")
             pump_track=(execution.get("market")=="pump_swings" or
                          (spec.get("direction")=="short" and
-                          float(execution.get("leverage",0) or 0)==5))
+                          (float(execution.get("leverage",0) or 0)==5 or
+                           any(word in (str(spec.get("name", ""))+" "+str(spec.get("hypothesis", ""))).lower() for word in ("pump", "sniper", "retracement", "reversal")))))
             pump_trigger=(pump_track
                 and pump_phase in ("top_confirmed","slowing")
                 and (execution.get("pump_target","half_retrace") in ("half_retrace","fixed")))
