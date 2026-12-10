@@ -145,8 +145,37 @@ def risk_dialog(store,owner,raw,now=None):
     elif row and row["expires"]>now and not raw.startswith("/") and raw not in LIVE_LABELS:
         d=json.loads(row["payload"])
         if d["step"]==len(RISK_FIELDS):
-            if raw!="✅ Save strategy settings": return ("Confirm with Save strategy settings or cancel.",{"keyboard":[[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
-            store.configure(owner,d["strategy"],d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"])
+            if d.get("sizing_pending"):
+                mode=d["sizing_mode"]
+                try:
+                    value=float(raw)
+                    maximum=100 if mode=="account_pct" else 100000
+                    if not math.isfinite(value) or not 0<value<=maximum: raise ValueError()
+                except ValueError:
+                    unit="percent (0–100)" if mode=="account_pct" else "USDT (0–100,000)"
+                    return ("Enter a valid fixed size in "+unit+".",{"keyboard":[[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+                d["sizing_value"]=value
+                d.pop("sizing_pending",None)
+                save(d)
+                mode=d.get("sizing_mode","risk_based")
+                sizing=(f"{value:g}% of available account" if mode=="account_pct" else f"${value:g} fixed USDT")
+                return (f"Review live strategy settings\nStrategy ID: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nShadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+            elif raw=="📊 Percentage of account":
+                d["sizing_mode"]="account_pct"
+                d["sizing_pending"]=True
+                save(d)
+                return ("Percentage of available account per trade (0–100). Risk-per-trade remains a hard safety cap.",{"keyboard":[[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+            elif raw=="💵 Fixed USDT size":
+                d["sizing_mode"]="fixed_usdt"
+                d["sizing_pending"]=True
+                save(d)
+                return ("Fixed position notional in USDT (0–100,000). Risk-per-trade remains a hard safety cap.",{"keyboard":[[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+            elif raw!="✅ Save strategy settings":
+                return ("Choose a sizing mode, or save the legacy risk-based setting.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+            if raw=="✅ Save strategy settings" or d.get("sizing_value") is not None:
+                store.configure(owner,d["strategy"],d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"],d.get("sizing_mode","risk_based"),d.get("sizing_value"))
+            else:
+                return ("Choose a sizing mode, or save the legacy risk-based setting.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             clear()
             return ("Strategy bound for live execution intent.\nShadow signals: 👻 Shadow signals.\nLive orders only after 📊 Readiness + ✅ Enable live trading + worker.\nTrading not enabled yet.",LIVE_KEYBOARD)
         key=RISK_FIELDS[d["step"]][0]
@@ -166,7 +195,9 @@ def risk_dialog(store,owner,raw,now=None):
     if d["step"]<len(RISK_FIELDS):
         _,question,choices=RISK_FIELDS[d["step"]]
         return (question+"\nChoose a button or type a number. Setup expires after 10 minutes of inactivity.",{"keyboard":[[{"text":x} for x in choices],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
-    return (f"Review live strategy settings\nStrategy ID: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk: {d['risk']:g}%\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nShadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+    mode=d.get("sizing_mode","risk_based")
+    sizing=("Legacy risk-based" if mode=="risk_based" else f"{float(d.get('sizing_value',0)):g}% of available account" if mode=="account_pct" else f"${float(d.get('sizing_value',0)):g} fixed USDT")
+    return (f"Review live strategy settings\nStrategy ID: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nShadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
 
 def main():
     # Single Telegram replica; start polling immediately.
