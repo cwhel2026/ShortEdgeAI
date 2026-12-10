@@ -45,7 +45,11 @@ def admit_forward(path):
         # candidates but zero executable strategies. Seed the requested 5x
         # paper track only when no pump strategy exists at all.
         pump_count=0
-        for existing in worker.db.execute("SELECT definition FROM dynamic_active").fetchall():
+        for existing in worker.db.execute("""
+            SELECT d.definition FROM dynamic_active d
+            WHERE NOT EXISTS (SELECT 1 FROM research_paused p WHERE p.id=d.id)
+              AND NOT EXISTS (SELECT 1 FROM research_retired r WHERE r.id=d.id)
+        """).fetchall():
             try:
                 if json.loads(existing[0]).get("execution",{}).get("market")=="pump_swings":
                     pump_count+=1
