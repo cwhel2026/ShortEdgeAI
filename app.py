@@ -1,6 +1,9 @@
 """Read-only market data gateway. No trading credentials or execution."""
 import httpx
+import logging
 from fastapi import FastAPI, HTTPException
+
+log = logging.getLogger(__name__)
 
 app = FastAPI(title="Short Edge AI", version="0.1.0")
 BASE = "https://fapi.bitunix.com"
