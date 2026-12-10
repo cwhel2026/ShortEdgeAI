@@ -454,6 +454,56 @@ def universal_leaderboard(reverse_only: bool = False):
         ledger.db.close()
         f.db.close()
 
+@app.post("/research/leaderboard/recreate-top5")
+def recreate_top5_leaderboard():
+    """Create one fresh 24/7 paper clone of each current top-five strategy.
+
+    The source accounts and their history are untouched.  Clones have no
+    daily entry cap (daily_max=0), no one-per-market restriction, and exactly
+    three concurrent open-position slots.
+    """
+    import hashlib, json
+    from factory import canonical
+    from dynamic import DynamicWorker
+    ranked=universal_leaderboard()["strategies"]
+    top=[row for row in ranked
+         if row.get("account") and row["account"].get("initial_balance")==1000
+         and not row.get("retirement") and not row.get("reverse_of")]
+    top=top[:5]
+    path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
+    worker=DynamicWorker(path)
+    db=worker.db
+    created=[]
+    try:
+        with db:
+            for row in top:
+                source_id=row["id"]
+                existing=db.execute(
+                    "SELECT id FROM strategy_registry WHERE parent_id=? AND hypothesis LIKE ? ORDER BY created_ts,id LIMIT 1",
+                    (source_id,"24/7 top-5 clone of "+source_id[:12]+"%"),
+                ).fetchone()
+                if existing:
+                    created.append({"source_id":source_id,"id":existing["id"],"created":False})
+                    continue
+                source=db.execute("SELECT definition,hypothesis FROM strategy_registry WHERE id=?",(source_id,)).fetchone()
+                if not source: continue
+                spec=json.loads(source["definition"])
+                execution=dict(spec.get("execution") or {})
+                execution.update({"daily_max":0,"max_positions":3,"cooldown":0,"one_per_day":False})
+                spec["execution"]=execution
+                body=canonical(spec)
+                child=hashlib.sha256(body.encode()).hexdigest()
+                hypothesis="24/7 top-5 clone of "+source_id[:12]+": "+source["hypothesis"]
+                db.execute("INSERT INTO strategy_registry VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                           (child,source_id,body,hypothesis,time.time()))
+                db.execute("INSERT INTO research_accounts VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                           (child,1000,1000,1000))
+                db.execute("INSERT INTO dynamic_active VALUES(?,?) ON CONFLICT(id) DO NOTHING",(child,body))
+                created.append({"source_id":source_id,"id":child,"created":True})
+        return {"created":created,"count":len(created),"daily_max":0,"max_positions":3,"execution_enabled":False}
+    finally:
+        db.close()
+
 @app.post("/research/strategies/{strategy_id}/reverse")
 def reverse_strategy(strategy_id:str):
     import hashlib,json
