@@ -28,10 +28,26 @@ class LiveAccounts:
         CREATE TABLE IF NOT EXISTS live_tokens(token_hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, owner_id TEXT NOT NULL, expires REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_credentials(telegram_id TEXT PRIMARY KEY, ciphertext TEXT NOT NULL, updated_ts REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS live_preferences(telegram_id TEXT PRIMARY KEY, strategy_id TEXT NOT NULL, settings TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS live_strategy_preferences(
+          telegram_id TEXT NOT NULL,
+          strategy_id TEXT NOT NULL,
+          settings TEXT NOT NULL,
+          created_ts REAL NOT NULL,
+          updated_ts REAL NOT NULL,
+          PRIMARY KEY(telegram_id, strategy_id)
+        );
         CREATE TABLE IF NOT EXISTS live_verifications(telegram_id TEXT PRIMARY KEY, credential_ts REAL NOT NULL, checked_ts REAL NOT NULL, outcome TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS live_paused(telegram_id TEXT PRIMARY KEY);
         """)
         ensure_activation_schema(self.db)
+        # Preserve existing single-strategy bindings while moving to a normalized
+        # per-account, per-strategy table.  The legacy row remains the current
+        # strategy for older callers.
+        self.db.execute("""INSERT INTO live_strategy_preferences(telegram_id,strategy_id,settings,created_ts,updated_ts)
+          SELECT telegram_id,strategy_id,settings,?,? FROM live_preferences
+          WHERE NOT EXISTS (SELECT 1 FROM live_strategy_preferences p
+                            WHERE p.telegram_id=live_preferences.telegram_id
+                              AND p.strategy_id=live_preferences.strategy_id)""", (time.time(), time.time()))
         self.db.commit()
 
     def _execution_enabled(self, owner):
@@ -70,6 +86,7 @@ class LiveAccounts:
         with self.db:
             self.db.execute("DELETE FROM live_credentials WHERE telegram_id=?",(str(owner),))
             self.db.execute("DELETE FROM live_preferences WHERE telegram_id=?",(str(owner),))
+            self.db.execute("DELETE FROM live_strategy_preferences WHERE telegram_id=?",(str(owner),))
             self.db.execute("INSERT INTO live_paused VALUES(?) ON CONFLICT DO NOTHING",(str(owner),))
             self.db.execute("DELETE FROM live_tokens WHERE owner_id=? AND purpose='connect'",(str(owner),))
             clear_user(self.db,owner)
@@ -129,16 +146,30 @@ class LiveAccounts:
             raise ValueError("Strategy is paused or retired")
         settings={"capital":capital,"risk_pct":risk,"leverage":leverage,"max_positions":positions,"daily_loss_pct":loss,
                   "sizing_mode":sizing_mode,"sizing_value":None if sizing_value is None else float(sizing_value),"execution_enabled":False}
+        now=time.time()
         with self.db:
+            self.db.execute("""INSERT INTO live_strategy_preferences VALUES(?,?,?,?,?)
+              ON CONFLICT(telegram_id,strategy_id) DO UPDATE SET settings=excluded.settings,updated_ts=excluded.updated_ts""",
+              (str(owner),strategy,json.dumps(settings),now,now))
+            # Legacy/current pointer retained for backwards compatibility.
             self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(str(owner),strategy,json.dumps(settings)))
         return {"settings":settings,"strategy_id":strategy,"live_execution_intent":strategy,"execution_enabled":self._execution_enabled(owner),"note":"Strategy and risk apply to live Bitunix execution after readiness and explicit activation only."}
 
+    def strategy_preferences(self, owner):
+        import json
+        rows=self.db.execute("SELECT strategy_id,settings,created_ts,updated_ts FROM live_strategy_preferences WHERE telegram_id=? ORDER BY created_ts,strategy_id",(str(owner),)).fetchall()
+        if not rows:
+            row=self.db.execute("SELECT strategy_id,settings FROM live_preferences WHERE telegram_id=?",(str(owner),)).fetchone()
+            rows=[row] if row else []
+        return [{"strategy_id":r["strategy_id"],"settings":json.loads(r["settings"]),"created_ts":r["created_ts"] if "created_ts" in r.keys() else None,"updated_ts":r["updated_ts"] if "updated_ts" in r.keys() else None} for r in rows]
+
     def preferences(self,owner):
         import json
-        row=self.db.execute("SELECT strategy_id,settings FROM live_preferences WHERE telegram_id=?",(str(owner),)).fetchone()
+        bindings=self.strategy_preferences(owner)
+        row=bindings[-1] if bindings else None
         paused=bool(self.db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?",(str(owner),)).fetchone())
         strategy_id=row["strategy_id"] if row else None
-        return {"strategy_id":strategy_id,"live_execution_intent":strategy_id,"settings":json.loads(row["settings"]) if row else None,"paused":paused,"execution_enabled":self._execution_enabled(owner),"execution_profile":execution_profile(self.db,owner)}
+        return {"strategy_id":strategy_id,"strategy_ids":[x["strategy_id"] for x in bindings],"strategies":bindings,"live_execution_intent":strategy_id,"settings":row["settings"] if row else None,"paused":paused,"execution_enabled":self._execution_enabled(owner),"execution_profile":execution_profile(self.db,owner)}
 
     def readiness_collect(self,owner,now=None):
         if not self.member(owner): raise ValueError("Not enrolled")
