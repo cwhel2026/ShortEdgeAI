@@ -52,7 +52,7 @@ def global_entry_blocks(db, catalog, ts):
             reason = None
             if row["disabled"] or initial != 1000 or row["balance"] <= 0:
                 reason = "account_disabled"
-            elif row["daily_count"] >= config.get("daily_max", 6):
+            elif config.get("daily_max", 6) and row["daily_count"] >= config.get("daily_max", 6):
                 reason = "daily_limit"
             elif (config.get("daily_loss_pct") is not None
                     and max(0, -row["realized"]) >= initial * float(config["daily_loss_pct"]) / 100):
