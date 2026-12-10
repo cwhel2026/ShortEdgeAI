@@ -112,16 +112,23 @@ class LiveAccounts:
         if not available.is_finite() or available<0: raise ValueError("Invalid balance")
         return {"available_usdt":str(available),"verified_at":time.time(),"execution_enabled":self._execution_enabled(owner)}
 
-    def configure(self,owner,strategy,capital,risk,leverage,positions,loss):
+    def configure(self,owner,strategy,capital,risk,leverage,positions,loss,sizing_mode="risk_based",sizing_value=None):
         import math,json
         if not self.member(owner): raise ValueError("Not enrolled")
         if type(leverage) is not int or type(positions) is not int: raise ValueError("Leverage and positions must be integers")
         if not all(math.isfinite(x) for x in (capital,risk,loss)) or not (0<capital<=100000 and 0<risk<=5 and 0<loss<=10 and 1<=leverage<=10 and 1<=positions<=5): raise ValueError("Invalid risk settings")
+        if sizing_mode not in ("risk_based", "fixed_usdt", "account_pct"):
+            raise ValueError("Invalid sizing mode")
+        if sizing_mode=="fixed_usdt" and (sizing_value is None or not math.isfinite(float(sizing_value)) or not 0<float(sizing_value)<=100000):
+            raise ValueError("Invalid fixed size")
+        if sizing_mode=="account_pct" and (sizing_value is None or not math.isfinite(float(sizing_value)) or not 0<float(sizing_value)<=100):
+            raise ValueError("Invalid account percentage")
         row=self.db.execute("SELECT initial_balance FROM research_accounts WHERE id=?",(strategy,)).fetchone()
         if not row or row["initial_balance"]!=1000: raise ValueError("Unknown strategy")
         if self.db.execute("SELECT 1 FROM research_retired WHERE id=? UNION SELECT 1 FROM research_paused WHERE id=?",(strategy,strategy)).fetchone():
             raise ValueError("Strategy is paused or retired")
-        settings={"capital":capital,"risk_pct":risk,"leverage":leverage,"max_positions":positions,"daily_loss_pct":loss,"execution_enabled":False}
+        settings={"capital":capital,"risk_pct":risk,"leverage":leverage,"max_positions":positions,"daily_loss_pct":loss,
+                  "sizing_mode":sizing_mode,"sizing_value":None if sizing_value is None else float(sizing_value),"execution_enabled":False}
         with self.db:
             self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(str(owner),strategy,json.dumps(settings)))
         return {"settings":settings,"strategy_id":strategy,"live_execution_intent":strategy,"execution_enabled":self._execution_enabled(owner),"note":"Strategy and risk apply to live Bitunix execution after readiness and explicit activation only."}
