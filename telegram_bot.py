@@ -78,7 +78,7 @@ def format_result(cmd,d):
     if cmd in ("/generate","/pumpgenerate","/snipergenerate"): return f"Queued up to {d['max_candidates']} dedicated pump-swing strategies. Check /shorts or /shortleaderboard."
     if cmd=="/top5live":
         rows=d.get("created",[])
-        return "🏆 TOP 5 24/7 CLONES\n\n"+"\n".join(("✅ " if x.get("created") else "↩️ ")+x["id"][:12]+" · max open 3 · daily trades unlimited" for x in rows) if rows else "No eligible top-five strategies found."
+        return "🏆 TOP 5 24/7 STRATEGIES\n\n"+"\n".join(("✅ " if x.get("created") else "↩️ ")+x.get("name", "24/7 Top-5 strategy")+f"\nID: {x['id'][:12]} · max open 3 · daily trades unlimited" for x in rows) if rows else "No eligible top-five strategies found."
     if cmd=="/data": return f"Candle series: {len(d['candles'])}\nCandles: {sum(x['bars'] for x in d['candles'])}\nTrade markets: {len(d['trades'])}"
     if cmd=="/markets": return f"Bitunix markets: {d['count']}"
     if cmd in ("/leaderboard","/reverseleaderboard"):
