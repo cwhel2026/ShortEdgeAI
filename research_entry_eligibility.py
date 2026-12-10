@@ -40,7 +40,7 @@ def entry_blocks(db, candidates, catalog, symbol, ts):
             cooldown=config.get("cooldown",60 if hold<=300 else 900 if hold<=14400 else 3600)
             reason=None
             if disabled or initial!=1000 or balance<=0: reason="account_disabled"
-            elif daily>=config.get("daily_max",6): reason="daily_limit"
+            elif config.get("daily_max",6) and daily>=config.get("daily_max",6): reason="daily_limit"
             elif config.get("daily_loss_pct") is not None and max(0,-realized)>=initial*float(config["daily_loss_pct"])/100: reason="daily_loss_limit"
             elif opened>=config.get("max_positions",max(1,int(os.environ.get("MAX_OPEN_POSITIONS","3")))): reason="position_limit"
             elif config.get("one_per_day") and market_daily: reason="market_daily_limit"
