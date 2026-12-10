@@ -11,8 +11,8 @@ MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━�
 BUTTONS=[["📊 System status","🏆 Leaderboard"],["📚 Named strategies","📉 Short strategies"],["🏆 Recreate top 5 24/7","🎯 Generate 5 sniper strategies"],["🚨 Pump swing watch","💼 Paper accounts"],["🔴 Live trading","🔗 Connect account"],["🌐 Markets","🗄 Data centre"],["🧠 AI laboratory","✨ Generate strategies"],["🏠 Main menu"],["♻️ Reset today’s generic shorts","🏆 Short leaderboard"],["🔄 Reverse strategy","🏆 Reverse leaderboard"]]
 LABELS={"🏆 Recreate top 5 24/7":"/top5live","🏆 Reverse leaderboard":"/reverseleaderboard","🏆 Short leaderboard":"/shortleaderboard","♻️ Reset today’s generic shorts":"/resetshorts","📚 Named strategies":"/strategies","📉 Short strategies":"/shorts","🚨 Pump swing watch":"/pumpwatch","🧠 Generate pump shorts":"/pumpgenerate","🎯 Generate 5 sniper strategies":"/snipergenerate","🔄 Reverse strategy":"/reverse","📊 System status":"/status","🏆 Leaderboard":"/leaderboard","💼 Paper accounts":"/accounts","🌐 Markets":"/markets","🗄 Data centre":"/data","🧠 AI laboratory":"/batches","✨ Generate strategies":"/confirm","🏠 Main menu":"/start","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
-LIVE_LABELS={"🔴 Live trading":"/mylive","🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select live strategy":"/select","⚙️ Live strategy & risk":"/mysettings","👻 Shadow signals":"/mytrades","📈 Exchange status":"/exchangestatus","📊 Readiness review":"/readiness","✅ Enable live trading":"/activatelive","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive","🧾 Live fills (exchange)":"/livefills"}
-LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select live strategy","⚙️ Live strategy & risk"],["👻 Shadow signals","📈 Exchange status"],["🧾 Live fills (exchange)","📊 Readiness review"],["✅ Enable live trading","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
+LIVE_LABELS={"🔴 Live trading":"/mylive","🔗 Connect account":"/connect","💳 Check balance":"/balance","🎯 Select live strategies":"/select","🎯 Select live strategy":"/select","⚙️ Live strategy & risk":"/mysettings","👻 Shadow signals":"/mytrades","📈 Exchange status":"/exchangestatus","📊 Readiness review":"/readiness","✅ Enable live trading":"/activatelive","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive","🧾 Live fills (exchange)":"/livefills"}
+LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🎯 Select live strategies","⚙️ Live strategy & risk"],["👻 Shadow signals","📈 Exchange status"],["🧾 Live fills (exchange)","📊 Readiness review"],["✅ Enable live trading","👤 Account status"],["⏸ Pause","▶️ Resume"],["🔌 Disconnect","🏠 Main menu"]]],"resize_keyboard":True}
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
 HEADINGS={"/status":"📊 SYSTEM HEALTH","/leaderboard":"🏆 STRATEGY LEADERBOARD","/reverseleaderboard":"🏆 REVERSE LEADERBOARD","/shorts":"📉 SHORT STRATEGIES","/shortleaderboard":"🏆 SHORT LEADERBOARD","/accounts":"💼 PAPER ACCOUNTS","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 AI LABORATORY","/generate":"✨ STRATEGY GENERATION"}
 
@@ -143,7 +143,7 @@ def risk_dialog(store,owner,raw,now=None):
         prefix=raw.split()[2]
         rows=db.execute("SELECT id FROM research_accounts WHERE id LIKE ? AND initial_balance=1000",(prefix+"%",)).fetchall() if len(prefix)>=12 else []
         if len(rows)!=1: return ("Strategy no longer available. Select again.",LIVE_KEYBOARD)
-        d={"strategy":rows[0]["id"],"step":0}
+        d={"strategies":[rows[0]["id"]],"step":0}
         save(d)
     elif row and row["expires"]>now and not raw.startswith("/") and raw not in LIVE_LABELS:
         d=json.loads(row["payload"])
@@ -162,7 +162,7 @@ def risk_dialog(store,owner,raw,now=None):
                 save(d)
                 mode=d.get("sizing_mode","risk_based")
                 sizing=(f"{value:g}% of available account" if mode=="account_pct" else f"${value:g} fixed USDT")
-                return (f"Review live strategy settings\nStrategy ID: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nShadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+                return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nCapital: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             elif raw=="📊 Percentage of account":
                 d["sizing_mode"]="account_pct"
                 d["sizing_pending"]=True
@@ -176,7 +176,8 @@ def risk_dialog(store,owner,raw,now=None):
             elif raw!="✅ Save strategy settings":
                 return ("Choose a sizing mode, or save the legacy risk-based setting.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             if raw=="✅ Save strategy settings" or d.get("sizing_value") is not None:
-                store.configure(owner,d["strategy"],d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"],d.get("sizing_mode","risk_based"),d.get("sizing_value"))
+                for strategy_id in d["strategies"]:
+                    store.configure(owner,strategy_id,d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"],d.get("sizing_mode","risk_based"),d.get("sizing_value"))
             else:
                 return ("Choose a sizing mode, or save the legacy risk-based setting.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             clear()
@@ -200,7 +201,7 @@ def risk_dialog(store,owner,raw,now=None):
         return (question+"\nChoose a button or type a number. Setup expires after 10 minutes of inactivity.",{"keyboard":[[{"text":x} for x in choices],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
     mode=d.get("sizing_mode","risk_based")
     sizing=("Legacy risk-based" if mode=="risk_based" else f"{float(d.get('sizing_value',0)):g}% of available account" if mode=="account_pct" else f"${float(d.get('sizing_value',0)):g} fixed USDT")
-    return (f"Review live strategy settings\nStrategy ID: {d['strategy'][:12]}\nCapital: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nShadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+    return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nCapital: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
 
 def main():
     # Single Telegram replica; start polling immediately.
@@ -240,6 +241,7 @@ def poll():
         api_down=False
         next_check=0
         reverse_pending=None
+        live_selection={}
         def notify(message):
             tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
         def check_notifications():
@@ -375,7 +377,7 @@ def poll():
                         tg("sendMessage",{"chat_id":owner,"text":dialog[0],"reply_markup":dialog[1]})
                         continue
                     raw=LIVE_LABELS.get(raw,raw)
-                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk","/mypause","/myresume","/mysettings","/mytrades","/readiness","/activatelive","/exchangestatus","/livefills") or raw in ("🔴 Live trading","🔗 Connect account","📊 Readiness review","✅ Enable live trading","📈 Exchange status","👻 Shadow signals","🎯 Select live strategy","🧾 Live fills (exchange)"):
+                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/select","/risk","/mypause","/myresume","/mysettings","/mytrades","/readiness","/activatelive","/exchangestatus","/livefills") or raw in ("🔴 Live trading","🔗 Connect account","📊 Readiness review","✅ Enable live trading","📈 Exchange status","👻 Shadow signals","🎯 Select live strategies","🎯 Select live strategy","🧾 Live fills (exchange)") or raw.startswith("Select live: ") or raw=="✅ Continue to risk settings":
                         from live_accounts import LiveAccounts
                         store=LiveAccounts(os.environ["DATABASE_URL"])
                         keyboard=LIVE_KEYBOARD
@@ -400,9 +402,39 @@ def poll():
                             elif raw=="/select" and store.member(owner):
                                 response=client.get(base+"/research/leaderboard",headers=auth)
                                 response.raise_for_status()
+                                with store.db:
+                                    store.db.execute("CREATE TABLE IF NOT EXISTS live_risk_dialogs(telegram_id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)")
+                                    store.db.execute("DELETE FROM live_risk_dialogs WHERE telegram_id=?",(owner,))
                                 rows=[x for x in response.json()["strategies"] if x.get("account") and x["account"]["initial_balance"]==1000 and not x.get("retirement") and not x.get("paused")]
-                                keyboard={"keyboard":[[{"text":"Strategy ID: "+x["id"][:12]}] for x in rows[:15]]+[[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
-                                reply="Select strategy for LIVE execution intent (same ID drives shadow until you activate):\n"+"\n".join(f"{x['id'][:12]} | {x['name']}" for x in rows[:15])+"\nTap a strategy ID to set capital/risk. Activation is separate."
+                                live_selection[owner]=set()
+                                keyboard={"keyboard":[[{"text":"Select live: ⬜ "+x["id"][:12]+" | "+x["name"][:28]}] for x in rows[:15]]+[[{"text":"✅ Continue to risk settings"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
+                                reply="Select as many strategies as you want for live execution. Tap a strategy to toggle it, then continue. One risk/size profile will be applied to every selected strategy.\n\n"+"\n".join(f"{x['id'][:12]} | {x['name']}" for x in rows[:15])
+                            elif raw.startswith("Select live: ") and store.member(owner):
+                                prefix=raw.split("|",1)[0].replace("Select live:","").replace("⬜"," ").replace("✅"," ").strip()
+                                rows=store.db.execute("SELECT id FROM research_accounts WHERE id LIKE ? AND initial_balance=1000",(prefix+"%",)).fetchall()
+                                if len(rows)!=1: reply="Strategy no longer available. Open Select live strategies again."
+                                else:
+                                    selected=live_selection.setdefault(owner,set())
+                                    sid=rows[0]["id"]
+                                    if sid in selected: selected.remove(sid)
+                                    else: selected.add(sid)
+                                    response=client.get(base+"/research/leaderboard",headers=auth); response.raise_for_status()
+                                    available=[x for x in response.json()["strategies"] if x.get("account") and x["account"].get("initial_balance")==1000 and not x.get("retirement") and not x.get("paused")]
+                                    keyboard={"keyboard":[[{"text":"Select live: "+("✅ " if x["id"] in selected else "⬜ ")+x["id"][:12]+" | "+x["name"][:28]}] for x in available[:15]]+[[{"text":"✅ Continue to risk settings"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
+                                    reply=f"Selected {len(selected)} strategy(s). Tap more to add/remove, then continue."
+                            elif raw=="✅ Continue to risk settings" and store.member(owner):
+                                selected=list(live_selection.get(owner) or [])
+                                if not selected:
+                                    reply="Select at least one strategy first."; keyboard=LIVE_KEYBOARD
+                                else:
+                                    # Seed the existing risk wizard with the multi-select set.
+                                    import json
+                                    with store.db:
+                                        store.db.execute("CREATE TABLE IF NOT EXISTS live_risk_dialogs(telegram_id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)")
+                                        store.db.execute("INSERT INTO live_risk_dialogs VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(owner,json.dumps({"strategies":selected,"step":0}),time.time()+600))
+                                    reply="Live settings for selected strategies.\n"+"\n".join(f"{x[:12]}" for x in selected)+"\n\n"+RISK_FIELDS[0][1]
+                                    keyboard={"keyboard":[[{"text":x} for x in RISK_FIELDS[0][2]],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True}
+                                    live_selection.pop(owner,None)
                             elif raw.startswith("/risk ") and store.member(owner):
                                 _,prefix,capital,risk,lev,pos,loss=raw.split()
                                 if len(prefix)<12: raise ValueError("Use strategy ID")
@@ -430,10 +462,10 @@ def poll():
                                 prof=p.get("execution_profile") or {}
                                 modes=prof.get("display_modes") or {}
                                 header="⚙️ LIVE STRATEGY & RISK\n━━━━━━━━━━━━━━━━━━━━\n"
-                                if not p["settings"]:
-                                    reply=header+"No strategy bound yet.\nTap 🎯 Select live strategy for interactive capital/risk setup.\n👻 Shadow runs automatically after you save settings.\n🧾 Live Bitunix orders need readiness + activation + worker."
+                                if not p.get("strategies"):
+                                    reply=header+"No strategy bound yet.\nTap 🎯 Select live strategies to choose one or more for interactive capital/risk setup.\n👻 Shadow runs automatically after you save settings.\n🧾 Live Bitunix orders need readiness + activation + worker."
                                 else:
-                                    reply=header+store.profile_summary(owner)+"\n\nRisk settings:\n"+"\n".join(f"{k}: {v}" for k,v in p["settings"].items())+"\n\n"+modes.get("shadow","Shadow: hypothetical.")+"\n"+modes.get("live","Live: exchange-confirmed.")+"\n\nChange strategy/risk: 🎯 Select live strategy."
+                                    reply=header+store.profile_summary(owner)+"\n\nRisk settings (applies to all selected):\n"+"\n".join(f"{k}: {v}" for k,v in (p["settings"] or {}).items())+"\n\n"+modes.get("shadow","Shadow: hypothetical.")+"\n"+modes.get("live","Live: exchange-confirmed.")+"\n\nChange strategy/risk: 🎯 Select live strategies."
                             elif raw in ("/readiness","📊 Readiness review") and store.member(owner):
                                 try: reply=store.readiness_text(owner)
                                 except Exception: reply="Readiness unavailable. Ensure credentials are saved and the exchange poller is running."
@@ -461,7 +493,8 @@ def poll():
                                     reply="Activation blocked: "+str(exc)
                             elif raw=="/mylive":
                                 status=store.status(owner)
-                                reply=("Credentials saved: "+str(status["credentials_saved"])+"\nExchange verified recently: "+str(status["exchange_verified"])+"\nLast check: "+status["verification_outcome"]+"\nGlobal enabled: "+str(status["global_enabled"])+"\nAccount live flag: "+str(status["user_execution_enabled"])+"\nTrading enabled: "+str(status["execution_enabled"])+"\nConnect/configure never auto-enable trading.")
+                                pref=store.preferences(owner)
+                                reply=("Credentials saved: "+str(status["credentials_saved"])+"\nSelected live strategies: "+str(len(pref.get("strategies") or []))+"\nExchange verified recently: "+str(status["exchange_verified"])+"\nLast check: "+status["verification_outcome"]+"\nGlobal enabled: "+str(status["global_enabled"])+"\nAccount live flag: "+str(status["user_execution_enabled"])+"\nTrading enabled: "+str(status["execution_enabled"])+"\nConnect/configure never auto-enable trading.")
                             else: reply="Private account menu: /connect /balance /select /readiness /activatelive /mysettings /mytrades /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
                         except Exception: reply="Account request unavailable or expired."
                         finally: store.close()
