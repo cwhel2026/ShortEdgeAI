@@ -440,6 +440,13 @@ def universal_leaderboard(reverse_only: bool = False):
             name=" + ".join(names[:3])+" · "+spec["direction"].title()
             if spec.get("reverse_of"): name="Reverse · "+name
             results.append({"reverse_of":spec.get("reverse_of"),"scanner_reason":scanner_reasons.get(s["id"]),"paused":s["id"] in paused,"retirement":retired.get(s["id"]),"id":s["id"],"name":name,"direction":spec["direction"],"hypothesis":s["hypothesis"],"parent_id":s["parent_id"],"account":dict(account) if account else None,"metrics":m,"execution":spec.get("execution",{}),"evidence":evidence,"style":"scalp" if (spec.get("hold_seconds") or 3153600000)<=300 else "intraday" if (spec.get("hold_seconds") or 3153600000)<=14400 else "swing"})
+        # Give the persistent top-five clones a stable, human-readable name
+        # instead of exposing only their generated hash in the leaderboard.
+        names_by_id={row["id"]:row["name"] for row in results}
+        for row in results:
+            if row["hypothesis"].startswith("24/7 top-5 clone of "):
+                parent_name=names_by_id.get(row["parent_id"], row["parent_id"][:12])
+                row["name"]="24/7 Top-5 · "+parent_name
         results.sort(key=lambda x:(not x["retirement"],x["metrics"]["closed"]>=50 and (x["metrics"]["expectancy_usd"] or 0)>0,x["metrics"]["expectancy_usd"] if x["metrics"]["expectancy_usd"] is not None else float("-inf")),reverse=True)
         for i,row in enumerate(results,1): row["research_rank"]=i
         def growth(row):
@@ -483,7 +490,7 @@ def recreate_top5_leaderboard():
                     (source_id,"24/7 top-5 clone of "+source_id[:12]+"%"),
                 ).fetchone()
                 if existing:
-                    created.append({"source_id":source_id,"id":existing["id"],"created":False})
+                    created.append({"source_id":source_id,"id":existing["id"],"name":"24/7 Top-5 · "+row["name"],"created":False})
                     continue
                 source=db.execute("SELECT definition,hypothesis FROM strategy_registry WHERE id=?",(source_id,)).fetchone()
                 if not source: continue
@@ -499,7 +506,7 @@ def recreate_top5_leaderboard():
                 db.execute("INSERT INTO research_accounts VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",
                            (child,1000,1000,1000))
                 db.execute("INSERT INTO dynamic_active VALUES(?,?) ON CONFLICT(id) DO NOTHING",(child,body))
-                created.append({"source_id":source_id,"id":child,"created":True})
+                created.append({"source_id":source_id,"id":child,"name":"24/7 Top-5 · "+row["name"],"created":True})
         return {"created":created,"count":len(created),"daily_max":0,"max_positions":3,"execution_enabled":False}
     finally:
         db.close()
