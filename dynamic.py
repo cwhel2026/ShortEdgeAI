@@ -501,6 +501,12 @@ class DynamicWorker:
                 stop_pct,target_pct=spec["stop_pct"],spec["target_pct"]
                 execution=spec.get("execution",{})
                 pump_levels=pump_level_for(symbol)
+                pump_swing = execution.get("market")=="pump_swings" and p["side"]=="short"
+                if pump_swing:
+                    # A pump-watch short is a swing setup, not a generic 3%/6%
+                    # intraday trade. Existing pump accounts may pre-date the
+                    # pump_target field, so default them safely here as well.
+                    execution.setdefault("pump_target", "half_retrace")
                 # Pump shorts default to a persistent paper limit entry above
                 # the current price. The pending signal remains armed until
                 # price reaches the zone or the setup expires.
@@ -517,11 +523,17 @@ class DynamicWorker:
                     outcome="limit_expired"
                 if pump_limit and limit_entry>0 and price >= limit_entry:
                     fill=limit_entry*(1-0.0005)
-                if execution.get("market")=="pump_swings" and execution.get("pump_target")=="half_retrace":
+                if pump_swing and execution.get("pump_target")=="half_retrace":
                     levels=pump_levels
                     midpoint=float(levels.get("half_retrace_price",0)) if levels else 0
                     target_pct=(fill-midpoint)/fill if midpoint>0 and midpoint<fill else 0
                     if target_pct<=0: outcome="half_retrace_already_reached"
+                    peak=float(levels.get("peak",0) or 0) if levels else 0
+                    stop_level=float(levels.get("limit_stop",0) or 0) if levels else 0
+                    if peak>0:
+                        stop_level=max(stop_level,peak*1.035)
+                    if stop_level>fill:
+                        stop_pct=(stop_level-fill)/fill
                 management=spec.get("management",{})
                 if "atr_frame" in management:
                     frame=management["atr_frame"]
