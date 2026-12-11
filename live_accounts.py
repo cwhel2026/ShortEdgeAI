@@ -178,9 +178,16 @@ class LiveAccounts:
 
     def readiness_latest(self,owner):
         if not self.member(owner): raise ValueError("Not enrolled")
-        saved=load_report(self.db,owner)
-        if saved: return saved["report"]
-        return self.readiness_collect(owner)
+        # Readiness is live operational evidence, not a static dashboard
+        # result. Recollect on every review so a newly healthy exchange poller
+        # or worker journal is reflected immediately. Keep the last report as
+        # a diagnostic fallback if the database is temporarily unavailable.
+        try:
+            return self.readiness_collect(owner)
+        except Exception:
+            saved=load_report(self.db,owner)
+            if saved: return saved["report"]
+            raise
 
     def readiness_text(self,owner):
         report=self.readiness_latest(owner)
