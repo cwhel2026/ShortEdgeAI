@@ -228,7 +228,9 @@ def poll():
             d=response.json()
             if not d.get("ok"): raise RuntimeError("Telegram rejected request")
             return d["result"]
-        # Polling deployments must not repeatedly delete another instance’s webhook.
+        # This bot is polling-only. Clear a stale webhook left by an older
+        # deployment before checking updates; do not discard queued updates.
+        tg("deleteWebhook",{"drop_pending_updates":False})
         info=tg("getWebhookInfo",{})
         if info.get("url"):
             raise RuntimeError("Webhook configured; remove it before starting polling")
@@ -520,7 +522,9 @@ def poll():
                                 pref=store.preferences(owner)
                                 reply=("Credentials saved: "+str(status["credentials_saved"])+"\nSelected live strategies: "+str(len(pref.get("strategies") or []))+"\nExchange verified recently: "+str(status["exchange_verified"])+"\nLast check: "+status["verification_outcome"]+"\nGlobal enabled: "+str(status["global_enabled"])+"\nAccount live flag: "+str(status["user_execution_enabled"])+"\nTrading enabled: "+str(status["execution_enabled"])+"\nConnect/configure never auto-enable trading.")
                             else: reply="Private account menu: /connect /balance /select /readiness /activatelive /mysettings /mytrades /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
-                        except Exception: reply="Account request unavailable or expired."
+                        except Exception as exc:
+                            logging.exception("Telegram account request failed | action=%s",raw)
+                            reply="Account action failed: "+str(exc)[:220]
                         finally: store.close()
                         tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True},"reply_markup":keyboard})
                         continue
