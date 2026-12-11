@@ -644,6 +644,10 @@ def run_disabled_idle(db_path, *, interval, stop_after=None):
         try:
             db = connect(db_path)
             try:
+                # Initialise the live journal schema even while execution is
+                # deliberately disabled. Readiness must be able to verify the
+                # persistent order-intent store before the worker is armed.
+                ensure_schema(db)
                 touch_health(db, LIVE_EXECUTION_WORKER_ID, mode="disabled", increment=0)
                 log.info("live execution worker disabled — idle heartbeat")
             finally:
