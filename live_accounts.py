@@ -10,6 +10,7 @@ from live_activation import (
     clear_user,
     ensure_schema as ensure_activation_schema,
     live_trading_enabled,
+    platform_global_enabled,
     revoke_user,
     set_platform_global,
     verify_phrase,
