@@ -115,6 +115,20 @@ def format_readiness_telegram(report, profile):
     ]
     if report.get("missing"):
         lines.append("Missing checks: " + ", ".join(report["missing"]))
+        actions = {
+            "private_auth": "Run 💳 Check balance to verify the saved Bitunix key.",
+            "account_snapshot": "Run 📈 Exchange status and ensure the read-only exchange poller is fresh.",
+            "position_reconciliation": "The exchange poller must report reconciled positions.",
+            "order_reconciliation": "The exchange poller must report no unknown/pending order state.",
+            "protective_order_verification": "Protection verification must be green before live orders can be armed.",
+            "emergency_management": "Emergency cancel/flatten management is not signed off in Railway yet.",
+            "execution_integration_test": "The live execution integration test is not signed off in Railway yet.",
+            "persistent_journal": "The persistent order journal is not ready.",
+            "operator_activation": "Live activation is already on; revoke it before another readiness pass.",
+        }
+        for key in report["missing"]:
+            if key in actions:
+                lines.append("Next: " + actions[key])
     else:
         lines.append("All checks green — you may run step 2: Enable live trading.")
     if not profile["configured"]:
