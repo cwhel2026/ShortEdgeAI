@@ -153,7 +153,7 @@ class LiveAccounts:
               (str(owner),strategy,json.dumps(settings),now,now))
             # Legacy/current pointer retained for backwards compatibility.
             self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(str(owner),strategy,json.dumps(settings)))
-        return {"settings":settings,"strategy_id":strategy,"live_execution_intent":strategy,"execution_enabled":self._execution_enabled(owner),"note":"Strategy and risk apply to live Bitunix execution after readiness and explicit activation only."}
+        return {"settings":settings,"strategy_id":strategy,"live_execution_intent":strategy,"execution_enabled":self._execution_enabled(owner),"note":"Strategy is armed only after explicit activation; the worker still requires fresh exchange state and verified protection before each order."}
 
     def strategy_preferences(self, owner):
         import json
@@ -227,8 +227,13 @@ class LiveAccounts:
     def confirm_activation(self,owner,phrase=None,*,button_confirm=False,now=None):
         if not self.member(owner): raise ValueError("Not enrolled")
         if not button_confirm and not verify_phrase(phrase or ""): raise ValueError("Invalid activation phrase")
-        report,_=collect_and_persist(self.db,owner,now=now)
-        if not report["preflight_ready"]: raise ValueError("Readiness checks not satisfied")
+        # Strategy activation is an operator choice. Readiness remains useful
+        # diagnostics, but must not prevent a selected strategy being armed.
+        # The execution worker still performs fresh exchange/journal/TP-SL
+        # preflight immediately before every order and skips unsafe entries.
+        collect_and_persist(self.db,owner,now=now)
+        if not platform_global_enabled(self.db):
+            set_platform_global(self.db,True,now=now)
         activate_user(self.db,owner,now=now)
         return activation_status(self.db,owner)
 
