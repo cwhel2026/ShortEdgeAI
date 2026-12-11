@@ -414,9 +414,21 @@ def poll():
                                     store.db.execute("CREATE TABLE IF NOT EXISTS live_risk_dialogs(telegram_id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)")
                                     store.db.execute("DELETE FROM live_risk_dialogs WHERE telegram_id=?",(owner,))
                                 rows=[x for x in response.json()["strategies"] if x.get("account") and x["account"]["initial_balance"]==1000 and not x.get("retirement") and not x.get("paused")]
+                                # The picker is an execution decision, so mirror the
+                                # leaderboard order instead of the database order.
+                                # Rank is primary; return and evidence break ties.
+                                rows.sort(key=lambda x:(
+                                    int(x.get("rank") or 999999),
+                                    -(float(x.get("account_return_pct") or 0)),
+                                    -(int((x.get("metrics") or {}).get("closed") or 0)),
+                                ))
                                 live_selection[owner]=set()
-                                keyboard={"keyboard":[[{"text":"Select live: ⬜ "+x["id"][:12]+" | "+x["name"][:28]}] for x in rows[:15]]+[[{"text":"✅ Continue to risk settings"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
-                                reply="Select as many strategies as you want for live execution. Tap a strategy to toggle it, then continue. One risk/size profile will be applied to every selected strategy.\n\n"+"\n".join(f"{x['id'][:12]} | {x['name']}" for x in rows[:15])
+                                def live_row(x):
+                                    m=x.get("metrics") or {}; a=x.get("account") or {}; rank=x.get("rank") or "—"
+                                    ret=float(x.get("account_return_pct") or 0)
+                                    return f"#{rank} · {ret:+.2f}% · {m.get('closed',0)} closed · ${float(a.get('balance',1000)):.2f}"
+                                keyboard={"keyboard":[[{"text":"Select live: ⬜ "+x["id"][:12]+" | "+live_row(x)+" · "+x["name"][:20]}] for x in rows[:15]]+[[{"text":"✅ Continue to risk settings"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
+                                reply="Select as many strategies as you want for live execution. Top leaderboard strategies are shown first. Tap a strategy to toggle it, then continue. One risk/size profile will be applied to every selected strategy.\n\n"+"\n".join(f"{x['id'][:12]} | {live_row(x)} | {x['name']}" for x in rows[:15])
                             elif raw.startswith("Select live: ") and store.member(owner):
                                 prefix=raw.split("|",1)[0].replace("Select live:","").replace("⬜"," ").replace("✅"," ").strip()
                                 rows=store.db.execute("SELECT id FROM research_accounts WHERE id LIKE ? AND initial_balance=1000",(prefix+"%",)).fetchall()
@@ -428,7 +440,11 @@ def poll():
                                     else: selected.add(sid)
                                     response=client.get(base+"/research/leaderboard",headers=auth); response.raise_for_status()
                                     available=[x for x in response.json()["strategies"] if x.get("account") and x["account"].get("initial_balance")==1000 and not x.get("retirement") and not x.get("paused")]
-                                    keyboard={"keyboard":[[{"text":"Select live: "+("✅ " if x["id"] in selected else "⬜ ")+x["id"][:12]+" | "+x["name"][:28]}] for x in available[:15]]+[[{"text":"✅ Continue to risk settings"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
+                                    available.sort(key=lambda x:(int(x.get("rank") or 999999),-(float(x.get("account_return_pct") or 0)),-(int((x.get("metrics") or {}).get("closed") or 0))))
+                                    def live_row(x):
+                                        m=x.get("metrics") or {}; a=x.get("account") or {}; rank=x.get("rank") or "—"
+                                        return f"#{rank} · {float(x.get('account_return_pct') or 0):+.2f}% · {m.get('closed',0)}c · ${float(a.get('balance',1000)):.2f}"
+                                    keyboard={"keyboard":[[{"text":"Select live: "+("✅ " if x["id"] in selected else "⬜ ")+x["id"][:12]+" | "+live_row(x)+" · "+x["name"][:20]}] for x in available[:15]]+[[{"text":"✅ Continue to risk settings"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
                                     reply=f"Selected {len(selected)} strategy(s). Tap more to add/remove, then continue."
                             elif raw=="✅ Continue to risk settings" and store.member(owner):
                                 selected=list(live_selection.get(owner) or [])
