@@ -538,7 +538,7 @@ def fetch_candidates_http(base_url, token, *, client=None):
 
 def process_owner(db, owner, profile, execution, now):
     if not profile.get("worker_should_execute"):
-        return {"owner": owner, "skipped": True}
+        return {"owner": owner, "skipped": True, "reason": "worker_not_armed"}
     try:
         state = _preflight_state(db, owner, now)
     except ValueError as exc:
@@ -555,10 +555,13 @@ def process_owner(db, owner, profile, execution, now):
     bindings = profile.get("strategy_bindings") or []
     if not bindings and profile.get("strategy_id"):
         bindings = [{"strategy_id": profile["strategy_id"], "risk_settings": profile.get("risk_settings") or {}}]
+    audit = []
     for binding in bindings:
         strategy_id = binding["strategy_id"]
         strategy_profile = dict(profile, strategy_id=strategy_id, risk_settings=binding.get("risk_settings") or profile.get("risk_settings") or {})
-        for signal_row in pending_entry_signals(db, owner, strategy_id, now):
+        signals = pending_entry_signals(db, owner, strategy_id, now)
+        audit.append({"strategy": strategy_id[:12], "pending_signals": len(signals)})
+        for signal_row in signals:
             if any(o.get("block_entries") for o in outcomes):
                 break
             try:
@@ -569,7 +572,7 @@ def process_owner(db, owner, profile, execution, now):
             except Exception:
                 log.exception("Entry failed for %s/%s", owner, strategy_id)
                 outcomes.append({"owner": owner, "signal": signal_row["id"], "error": "execution_failed"})
-    return {"owner": owner, "outcomes": outcomes}
+    return {"owner": owner, "bindings": [x["strategy"] for x in audit], "signal_audit": audit, "outcomes": outcomes}
 
 
 def run_cycle(db, *, transport=None, contracts=None, quote_provider=None, now=None, candidates=None):
@@ -582,6 +585,7 @@ def run_cycle(db, *, transport=None, contracts=None, quote_provider=None, now=No
         if not db.execute("SELECT pg_try_advisory_lock(?) AS acquired", (ADVISORY_LOCK,)).fetchone()["acquired"]:
             return {"processed": 0, "skipped": "lock"}
     processed = 0
+    owner_results = []
     journal = OrderJournal(db_path_for_journal(db))
     try:
         for profile in owners:
@@ -600,11 +604,11 @@ def run_cycle(db, *, transport=None, contracts=None, quote_provider=None, now=No
                 quote_provider=quote_provider,
                 notify=notifier,
             )
-            process_owner(db, owner, profile, execution, now)
+            owner_results.append(process_owner(db, owner, profile, execution, now))
             processed += 1
     finally:
         journal.close()
-    return {"processed": processed, "candidates": len(owners)}
+    return {"processed": processed, "candidates": len(owners), "owners": owner_results}
 
 
 def db_path_for_journal(db):
