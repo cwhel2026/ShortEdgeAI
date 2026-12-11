@@ -130,6 +130,42 @@ class LiveAccounts:
         if not available.is_finite() or available<0: raise ValueError("Invalid balance")
         return {"available_usdt":str(available),"verified_at":time.time(),"execution_enabled":self._execution_enabled(owner)}
 
+    def connection_test(self, owner):
+        """Run a non-mutating live-route test against Bitunix.
+
+        This deliberately performs no order placement. It verifies the saved
+        credentials through the authenticated account endpoint and reports the
+        same worker gates that must be green before an order can be submitted.
+        """
+        if not self.member(owner):
+            raise ValueError("Not enrolled")
+        result = self.balance(owner)
+        from live_exchange_poller import load_snapshot
+        snap = load_snapshot(self.db, owner)
+        profile = execution_profile(self.db, owner)
+        age = None
+        reconciled = False
+        protected = False
+        pending_unknown = None
+        if snap:
+            age = max(0.0, time.time() - float(snap.get("polled_at") or time.time()))
+            state = snap.get("state") or {}
+            reconciled = bool(state.get("reconciled"))
+            protected = bool(state.get("protection_verified"))
+            pending_unknown = state.get("pending_unknown")
+        return {
+            "available_usdt": result["available_usdt"],
+            "credentials_verified": True,
+            "snapshot_present": bool(snap),
+            "snapshot_age_seconds": age,
+            "reconciled": reconciled,
+            "protection_verified": protected,
+            "pending_unknown": pending_unknown,
+            "worker_should_execute": bool(profile.get("worker_should_execute")),
+            "execution_enabled": bool(profile.get("live_trading_enabled")),
+            "orders_submitted": False,
+        }
+
     def configure(self,owner,strategy,capital,risk,leverage,positions,loss,sizing_mode="risk_based",sizing_value=None):
         import math,json
         if not self.member(owner): raise ValueError("Not enrolled")
