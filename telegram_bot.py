@@ -506,7 +506,7 @@ def poll():
                                 try:
                                     result=store.confirm_activation(owner,button_confirm=True)
                                     prof=store.preferences(owner)["execution_profile"]
-                                    reply="✅ Live activation recorded for this account.\nStrategy in ⚙️ Live strategy & risk will drive Bitunix orders once the worker runs.\nworker_should_execute: "+str(prof["worker_should_execute"])+"\nTrading enabled flag: "+str(result["execution_enabled"])
+                                    reply="✅ Live strategies armed for this account.\nThe worker will evaluate the selected strategies continuously and will only submit when the fresh exchange, journal and TP/SL safety guards pass.\nworker_should_execute: "+str(prof["worker_should_execute"])+"\nTrading enabled flag: "+str(result["execution_enabled"])
                                 except ValueError as exc:
                                     reply="Activation blocked: "+str(exc)+"\nRun Readiness review first. Configure does not enable trading."
                             elif raw.startswith("/activatelive ") and store.member(owner):
