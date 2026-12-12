@@ -56,6 +56,7 @@ def fill(worker,p,meta,spec,symbol,ts,price,fresh):
     """Only an actual, fresh, post-signal native tick may fill this intent."""
     from factory import canonical
     if meta["status"]!="pending": return "already_resolved"
+    if worker.db.execute("SELECT 1 FROM research_positions WHERE id=?",(p["id"],)).fetchone(): return "filled"
     if symbol!=meta["execution_symbol"] or not symbol.startswith("BITUNIX:"): return "wrong_venue"
     if ts<=meta["signal_ts"]: return "awaiting_native_tick"
     if ts>meta["expires_ts"]: return "expired_no_native_tick"
