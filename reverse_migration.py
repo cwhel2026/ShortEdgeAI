@@ -52,7 +52,7 @@ def migrate(db,now=None):
                 paused=bool(db.execute("SELECT 1 FROM research_paused WHERE id=?",(old,)).fetchone())
                 active=bool(db.execute("SELECT 1 FROM dynamic_active WHERE id=?",(old,)).fetchone())
                 db.execute("INSERT INTO research_paused VALUES(?) ON CONFLICT DO NOTHING",(old,))
-                db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO NOTHING",(old,now,ARCHIVE_REASON))
+                db.execute("INSERT INTO research_retired VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET reason=excluded.reason",(old,now,ARCHIVE_REASON))
                 db.execute("DELETE FROM dynamic_pending WHERE account_id=?",(old,))
                 db.execute("DELETE FROM dynamic_active WHERE id=?",(old,))
                 report["archived"]+=1
@@ -64,7 +64,7 @@ def migrate(db,now=None):
                     if _exists(db,table) and db.execute("SELECT 1 FROM "+table+" WHERE strategy_id=? LIMIT 1",(old,)).fetchone():
                         bound=True
                 if bound: report["live_bindings_require_review"]+=1
-                detail.update({"was_paused":paused,"was_retired":bool(retired),"was_active":active,"live_binding_review":bound})
+                detail.update({"was_paused":paused,"was_retired":bool(retired),"previous_retirement_reason":retired["reason"] if retired else None,"was_active":active,"live_binding_review":bound})
                 if status=="legacy_mismatch" and account["initial_balance"]==1000:
                     corrected=reverse_spec(parent_spec,parent)
                     body=canonical(corrected)
