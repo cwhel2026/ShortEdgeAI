@@ -436,7 +436,7 @@ class DynamicWorker:
         if previous is None or ts>=previous[0]:
             self.reverse_activity[account]=(ts,symbol,outcome,missing)
 
-    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False):
+    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False,recovery_only=False):
         def pump_level_for(value):
             """Resolve venue/raw/underscore symbol variants from the ranking payload."""
             ranks=market_ranks or {}
@@ -475,6 +475,7 @@ class DynamicWorker:
         if not catalog_refreshed:
             self.refresh_catalog()
         self.monitor_positions(symbol,ts,price,bar_high,bar_low)
+        if recovery_only: return
         pending_due=[p for p in self.pending(symbol) if ts>p["ts"]]
         # Fetch current definitions in bounded batches, not once per signal.
         # Do not rely on the five-second catalogue cache for fill eligibility.
