@@ -66,7 +66,7 @@ def global_entry_blocks(db, catalog, ts):
 
 
 
-def prioritize_reversals(db, rows, definitions, reverse_rows, reverse_blocks, limit, pin, ts):
+def prioritize_reversals(db, rows, definitions, reverse_rows, reverse_blocks, limit, pin, ts, priority_ids=()):
     """Transfer a paused parent's slot and lend entry-blocked slots to reversals."""
     reversals = sorted(
         (row for row in reverse_rows
@@ -84,8 +84,14 @@ def prioritize_reversals(db, rows, definitions, reverse_rows, reverse_blocks, li
          and row["id"] not in reverse_ids),
         key=lambda row: (-(row["balance"] / row["initial_balance"]), row["id"]),
     )[:pin] if pin else []
+    # Explicitly requested 24/7 experiments are not ordinary new candidates.
+    # Reserve their entry slots within the existing hard cap; respect pauses.
+    priority_ids=set(priority_ids)
+    reserved=[row for row in eligible if row["id"] in priority_ids and row["paused_id"] is None]
+    reserved_ids={row["id"] for row in reserved}
+    pinned=[row for row in pinned if row["id"] not in reserved_ids]
     pinned_ids = {row["id"] for row in pinned}
-    ordered = pinned + [row for row in eligible if row["id"] not in pinned_ids]
+    ordered = reserved + pinned + [row for row in eligible if row["id"] not in pinned_ids|reserved_ids]
     selected = {}
     priority = {}
     for row in ordered:
