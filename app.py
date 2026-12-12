@@ -573,7 +573,9 @@ def reverse_strategy(strategy_id:str):
                 ORDER BY s.created_ts,s.id
             """,(strategy_id,)).fetchall()
             # A clone or evolved child is not necessarily a reversal.
-            existing=next((row for row in children if json.loads(row["definition"]).get("reverse_of")==strategy_id),None)
+            reversals=[row for row in children if json.loads(row["definition"]).get("reverse_of")==strategy_id]
+            existing=next((row for row in reversals if reverse_contract_status(json.loads(source["definition"]),json.loads(row["definition"]),strategy_id)["status"]=="exact_inverse"),None)
+            if existing is None and reversals: existing=reversals[0]
             if existing:
                 contract=reverse_contract_status(json.loads(source["definition"]),json.loads(existing["definition"]),strategy_id)
                 if contract["status"]!="exact_inverse":
