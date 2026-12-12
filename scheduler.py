@@ -41,34 +41,7 @@ def admit_forward(path):
         worker.db.execute("CREATE TABLE IF NOT EXISTS research_retired(id TEXT PRIMARY KEY, retired_ts REAL NOT NULL, reason TEXT NOT NULL)")
         worker.db.execute("CREATE TABLE IF NOT EXISTS forward_admissions(id TEXT PRIMARY KEY, admitted_ts REAL NOT NULL)")
         worker.db.commit()
-        # A failed AI batch must not leave the dedicated pump scanner with
-        # candidates but zero executable strategies. Seed the requested 5x
-        # paper track only when no pump strategy exists at all.
-        pump_count=0
-        for existing in worker.db.execute("""
-            SELECT d.definition FROM dynamic_active d
-            WHERE NOT EXISTS (SELECT 1 FROM research_paused p WHERE p.id=d.id)
-              AND NOT EXISTS (SELECT 1 FROM research_retired r WHERE r.id=d.id)
-        """).fetchall():
-            try:
-                if json.loads(existing[0]).get("execution",{}).get("market")=="pump_swings":
-                    pump_count+=1
-            except (TypeError,ValueError):
-                continue
-        if pump_count==0:
-            templates=[
-                ([{"feature":"bear_engulfing","frame":3600,"op":">","value":0}],"Hourly bearish engulfing sniper"),
-                ([{"feature":"upper_wick_ratio","frame":3600,"op":">=","value":0.55},{"feature":"bear_breakout_pct","frame":3600,"op":">","value":0}],"Upper-wick rejection and break"),
-                ([{"feature":"choch_bear","frame":3600,"op":">","value":0},{"feature":"volume_ratio","frame":3600,"op":">=","value":1.1}],"Structure change with volume"),
-                ([{"feature":"bear_fvg_active","frame":3600,"op":">","value":0},{"feature":"premium_zone","frame":3600,"op":">","value":0}],"Premium-zone bearish imbalance"),
-                ([{"feature":"swing_high_distance","frame":3600,"op":">=","value":0},{"feature":"rsi","frame":3600,"op":">=","value":70}],"Exhaustion and swing-high fade"),
-            ]
-            for rules,hypothesis in templates:
-                spec={"direction":"short","entries":{"short":rules},"stop_pct":0.03,"target_pct":0.06,
-                      "execution":{"market":"pump_swings","leverage":5,"risk_pct":0.01,"daily_max":3,"max_positions":3,"cooldown":3600,"one_per_day":True,"pump_target":"half_retrace"}}
-                validate(spec)
-                sid=f.register(spec,hypothesis,None)
-                logging.warning("PUMP SELF-HEAL | registered strategy=%s",sid[:12])
+        # Admission must not create strategies. Only owner-requested generation may register new definitions.
         rows=f.db.execute("SELECT * FROM strategy_registry s WHERE NOT EXISTS (SELECT 1 FROM forward_admissions a WHERE a.id=s.id) AND NOT EXISTS (SELECT 1 FROM research_retired r WHERE r.id=s.id) ORDER BY created_ts,id").fetchall()
         from research_capacity import ResearchCapacityManager
         capacity=ResearchCapacityManager(worker.db)
@@ -134,42 +107,14 @@ def main():
     from logging_setup import configure
     configure()
     path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
-    if not os.environ.get("OPENAI_API_KEY") or not os.environ.get("STRATEGY_MODEL"):
-        raise RuntimeError("AI configuration required")
     while True:
-        auto_create = os.environ.get("STRATEGY_AUTO_CREATION_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
-        if not auto_create:
-            logging.info("Automatic strategy creation disabled; preserving current catalogue")
-        try:
-            if auto_create:
-                logging.info("Corrected inverse accounts: %s",repair_reversals(path))
-        except Exception:
-            logging.exception("Inverse account repair failed")
+        # Do not generate, replace or mutate strategies autonomously, even
+        # when a legacy deployment still has automatic creation enabled.
         try:
             from feedback import snapshot
-            snapshot(path)
-            if not auto_create:
-                result={"status":"disabled","run_status":"disabled","accepted_ids":[]}
-            else:
-                result=generate(path)
-            if result.get("status")=="already_attempted":
-                logging.info("Daily generation already completed | status=%s",result.get("run_status"))
-            else:
-                logging.info("Daily generation | status=%s accepted=%d rejected=%d shortfall=%d",result.get("status","complete"),len(result.get("accepted_ids",[])),result.get("rejected",0),result.get("shortfall",0))
-            import json,datetime
-            day=datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-            detail=json.loads(result.get("detail") or "{}") if result.get("status")=="already_attempted" else result
-            if auto_create and (result.get("run_status") in ("complete","failed","partial") or "accepted_ids" in result):
-                accepted=set(detail.get("accepted_ids",[]))
-                for suffix in (":recovery",":schema-recovery",":topup-1",":topup-2",":topup-3",":topup-4"):
-                    if len(accepted)>=20: break
-                    recovery=generate(path,day+suffix,{"count":20-len(accepted)})
-                    prior=json.loads(recovery.get("detail") or "{}") if recovery.get("status")=="already_attempted" else recovery
-                    accepted.update(prior.get("accepted_ids",[]))
-                    if recovery.get("run_status")=="started": break
-                    logging.info("Daily recovery | accepted_total=%d",len(accepted))
+            logging.info("Forward evidence: %s",snapshot(path))
         except Exception:
-            logging.exception("Daily generation failed")
+            logging.exception("Forward evidence failed")
         try:
             logging.info("Retired overexposed accounts: %s",retire_overexposed(path))
             logging.info("Forward admissions: %s",admit_forward(path))

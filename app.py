@@ -483,7 +483,7 @@ def universal_leaderboard(reverse_only: bool = False):
         def growth(row):
             account=row["account"]
             return account["balance"]/account["initial_balance"]-1 if account and account["initial_balance"]>0 else float("-inf")
-        results.sort(key=lambda row:(not bool(row["account"] and row["account"]["initial_balance"]==1000),-growth(row),row["id"]))
+        results.sort(key=lambda row:(not bool(row["account"] and row["account"]["initial_balance"]==1000),row["metrics"]["closed"]<50,-growth(row),row["id"]))
         for i,row in enumerate(results,1):
             row["rank"]=i
             row["account_return_pct"]=100*growth(row) if row["account"] and row["account"]["initial_balance"]>0 else None
@@ -506,7 +506,11 @@ def recreate_top5_leaderboard():
     ranked=universal_leaderboard()["strategies"]
     top=[row for row in ranked
          if row.get("account") and row["account"].get("initial_balance")==1000
-         and not row.get("retirement") and not row.get("reverse_of")]
+         and not row.get("retirement") and not row.get("reverse_of")
+         and not row.get("paused")
+         and row["metrics"]["closed"]>=50
+         and (row["metrics"]["expectancy_usd"] or 0)>0
+         and (row["metrics"]["profit_factor"] or 0)>=1.3]
     top=top[:5]
     path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
     worker=DynamicWorker(path)
