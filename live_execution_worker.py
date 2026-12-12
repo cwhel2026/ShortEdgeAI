@@ -19,7 +19,10 @@ log = logging.getLogger(__name__)
 
 ADVISORY_LOCK = 824612064
 DEFAULT_INTERVAL = 5.0
-ENTRY_LOOKBACK = 120.0
+# Keep a generous handoff window. Journal reservation and the signal-id
+# uniqueness constraint make this idempotent while preventing missed entries
+# during worker/API/database scheduling gaps.
+ENTRY_LOOKBACK = 600.0
 TRIGGER_SOURCE = "bitunix_rest"
 
 
