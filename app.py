@@ -1,6 +1,7 @@
 """Read-only market data gateway. No trading credentials or execution."""
 import httpx
 import logging
+import json
 from fastapi import FastAPI, HTTPException
 
 log = logging.getLogger(__name__)
@@ -285,6 +286,36 @@ def generate_strategies(background: BackgroundTasks, config: dict | None = None)
             admit_forward(path)
     background.add_task(generate_and_admit)
     return {"batch":batch,"status":"queued","max_candidates":config.get("count",20)}
+
+@app.post("/assistant/chat")
+def assistant_chat(request: dict):
+    if set(request)!={"owner","message"}: raise HTTPException(422,"Owner and message required")
+    from assistant_service import chat
+    try:
+        return chat(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"),str(request["owner"]),request["message"])
+    except (ValueError,KeyError) as exc:
+        raise HTTPException(422,str(exc))
+    except (httpx.HTTPError,json.JSONDecodeError) as exc:
+        log.warning("Assistant request failed | type=%s",type(exc).__name__)
+        raise HTTPException(503,"AI assistant is temporarily unavailable")
+
+@app.post("/assistant/drafts/{draft_id}/confirm",status_code=202)
+def assistant_confirm(draft_id:str,request:dict,background:BackgroundTasks):
+    if set(request)!={"owner"}: raise HTTPException(422,"Owner required")
+    from assistant_service import pending_draft,finish_draft
+    path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
+    try: config=pending_draft(path,str(request["owner"]),draft_id)
+    except ValueError as exc: raise HTTPException(409,str(exc))
+    result=generate_strategies(background,config)
+    finish_draft(path,str(request["owner"]),draft_id,result["batch"])
+    return result
+
+@app.post("/assistant/history/clear")
+def assistant_clear(request:dict):
+    if set(request)!={"owner"}: raise HTTPException(422,"Owner required")
+    from assistant_service import clear_history
+    clear_history(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"),str(request["owner"]))
+    return {"cleared":True}
 
 @app.post("/research/pump-swing/reset-today")
 def reset_today_pump_shorts():

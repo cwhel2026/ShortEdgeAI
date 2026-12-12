@@ -8,6 +8,7 @@ def test_all_workspace_buttons_have_a_route():
         for row in keyboard['keyboard']:
             for button in row:
                 assert button['text'] in LABELS or button['text'] in LIVE_LABELS or button['text'] in SECTION_MENUS
+    assert KEYBOARD["keyboard"][0][0]["text"]=="🤖 Edge AI assistant"
 
 def test_reverse_actions_are_visible_and_route_correctly():
     labels = {label for row in BUTTONS for label in row}
