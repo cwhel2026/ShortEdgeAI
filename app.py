@@ -550,7 +550,7 @@ def recreate_top5_leaderboard():
 @app.post("/research/strategies/{strategy_id}/reverse")
 def reverse_strategy(strategy_id:str):
     import hashlib,json
-    from factory import canonical,reverse_spec
+    from factory import canonical,reverse_spec,reverse_contract_status
     from dynamic import DynamicWorker
     from research_reverse import read_status
     path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
@@ -575,12 +575,18 @@ def reverse_strategy(strategy_id:str):
             # A clone or evolved child is not necessarily a reversal.
             existing=next((row for row in children if json.loads(row["definition"]).get("reverse_of")==strategy_id),None)
             if existing:
+                contract=reverse_contract_status(json.loads(source["definition"]),json.loads(existing["definition"]),strategy_id)
+                if contract["status"]!="exact_inverse":
+                    raise HTTPException(409,detail={"message":"Existing reversal does not match the exact inverse contract. Existing trades and strategy are unchanged; explicit replacement is required.","id":existing["id"],"contract":contract})
                 # An explicit repeat of Reverse restores the promised parent
                 # entry pause, but never modifies already open positions.
                 db.execute("INSERT INTO research_paused VALUES(?) ON CONFLICT DO NOTHING",(strategy_id,))
                 log.info("REVERSE IDEMPOTENT | parent=%s child=%s created=0",strategy_id[:12],existing["id"][:12])
                 return {**read_status(db,existing["id"],strategy_id),"created":False,"balance":existing["balance"]}
-            spec=reverse_spec(json.loads(source["definition"]),strategy_id)
+            try:
+                spec=reverse_spec(json.loads(source["definition"]),strategy_id)
+            except ValueError as exc:
+                raise HTTPException(422,str(exc))
             body=canonical(spec)
             child=hashlib.sha256(body.encode()).hexdigest()
             db.execute("INSERT INTO strategy_registry VALUES(?,?,?,?,?) ON CONFLICT(id) DO NOTHING",(child,strategy_id,body,"Reverse of "+strategy_id[:12]+": "+source["hypothesis"],time.time()))
@@ -649,6 +655,9 @@ def universal_strategy(strategy_id:str,limit:int=100,offset:int=0):
         result["definition"]=json.loads(result["definition"])
         parent=result["definition"].get("reverse_of")
         if parent:
+            from factory import reverse_contract_status
+            parent_definition=f.db.execute("SELECT definition FROM strategy_registry WHERE id=?",(parent,)).fetchone()
+            result["reverse_contract"]=reverse_contract_status(json.loads(parent_definition["definition"]),result["definition"],parent) if parent_definition else {"status":"parent_missing"}
             original=ledger.db.execute("SELECT initial_balance,balance FROM research_accounts WHERE id=?",(parent,)).fetchone()
             result["reverse_comparison"]={"original_id":parent,"original_account":dict(original) if original else None}
         from feedback import metrics
