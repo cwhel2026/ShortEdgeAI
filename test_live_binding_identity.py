@@ -68,3 +68,10 @@ def test_missing_strategy_in_batch_does_not_save_first_binding(store):
     with pytest.raises(ValueError,match="Unknown strategy"):
         store.configure_many("alice",[A,"unknown"],100,1,3,2,5)
     assert store.strategy_preferences("alice")==[]
+
+
+def test_add_confirmation_cannot_overwrite_an_existing_binding(store):
+    store.configure("alice",A,100,1,3,2,5)
+    with pytest.raises(ValueError,match="already assigned"):
+        store.configure_many("alice",[A],100,1,5,2,5,new_only=True)
+    assert store.preferences("alice")["settings"]["leverage"]==3
