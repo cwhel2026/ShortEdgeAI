@@ -420,7 +420,7 @@ def main():
                     return reference_cache[raw]
                 open_symbols={r[0] for r in worker.db.execute("SELECT DISTINCT symbol FROM research_positions WHERE exit_ts IS NULL")}
                 pending_symbols={r[0] for r in dynamic.db.execute("SELECT DISTINCT symbol FROM dynamic_pending")}
-                research_symbols=research_universe(eligible,open_symbols,active_venue)
+                research_symbols=research_universe(eligible,open_symbols|pending_symbols,active_venue)
                 catalog_refreshed=True
                 grouped={}
                 order=[]
@@ -462,6 +462,9 @@ def main():
                     last_trade=events[0][2]
                     has_exposure=symbol in open_symbols
                     has_pending=symbol in pending_symbols
+                    # A signal from another shard can insert a native pending row.
+                    if has_pending and symbol.startswith("BITUNIX:"):
+                        dynamic.pending_cache.pop(symbol,None)
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
                     now=time.time()
                     entry_work=entries_ok and any(eid not in recovered_ids and entry_is_fresh(tick.ts,now) for eid,_,tick in events)
@@ -549,6 +552,8 @@ def main():
                 timings["redis"]+=time.monotonic()-started
             if time.monotonic()>=snapshot_at:
                 snapshot_at=time.monotonic()+10
+                from native_execution import expire
+                expire(dynamic.db,time.time())
                 if dirty_symbols:
                     by_symbol={}
                     for (sym,frame),bars in features.history.items():
