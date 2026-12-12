@@ -204,7 +204,7 @@ def risk_dialog(store,owner,raw,now=None):
         matches=[x for x in store.strategy_preferences(owner) if len(prefix)>=12 and x["strategy_id"].startswith(prefix)]
         if len(matches)!=1: return ("Assignment no longer available. Open My live strategies.",LIVE_KEYBOARD)
         binding=matches[0]; cfg=binding["settings"]
-        d={"strategies":[binding["strategy_id"]],"step":0,"editing":True,
+        d={"version":2,"strategies":[binding["strategy_id"]],"step":0,"editing":True,
            "capital":cfg["capital"],"risk":cfg["risk_pct"],"leverage":cfg["leverage"],
            "positions":cfg["max_positions"],"loss":cfg["daily_loss_pct"],
            "sizing_mode":cfg.get("sizing_mode","risk_based"),"sizing_value":cfg.get("sizing_value")}
@@ -213,10 +213,13 @@ def risk_dialog(store,owner,raw,now=None):
         prefix=raw.split()[2]
         rows=db.execute("SELECT id FROM research_accounts WHERE id LIKE ? AND initial_balance=1000",(prefix+"%",)).fetchall() if len(prefix)>=12 else []
         if len(rows)!=1: return ("Strategy no longer available. Select again.",LIVE_KEYBOARD)
-        d={"strategies":[rows[0]["id"]],"step":0,"capital":1000,"risk":5,"loss":5}
+        d={"version":2,"strategies":[rows[0]["id"]],"step":0,"capital":1000,"risk":5,"loss":5}
         save(d)
     elif row and row["expires"]>now and not raw.startswith("/") and raw not in LIVE_LABELS:
         d=json.loads(row["payload"])
+        if d.get("version")!=2:
+            clear()
+            return ("Setup was opened before a menu update. Start again; saved settings unchanged.",LIVE_KEYBOARD)
         if d["step"]==len(RISK_FIELDS):
             if d.get("sizing_pending"):
                 mode=d["sizing_mode"]
@@ -599,7 +602,7 @@ def poll():
                                     import json
                                     with store.db:
                                         store.db.execute("CREATE TABLE IF NOT EXISTS live_risk_dialogs(telegram_id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)")
-                                        store.db.execute("INSERT INTO live_risk_dialogs VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(owner,json.dumps({"strategies":selected,"step":0,"capital":1000,"risk":5,"loss":5}),time.time()+600))
+                                        store.db.execute("INSERT INTO live_risk_dialogs VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(owner,json.dumps({"version":2,"strategies":selected,"step":0,"capital":1000,"risk":5,"loss":5}),time.time()+600))
                                     reply="Live settings for selected strategies.\n"+"\n".join(f"{x[:12]}" for x in selected)+"\n\n"+RISK_FIELDS[0][1]
                                     keyboard={"keyboard":[[{"text":x} for x in RISK_FIELDS[0][2]],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True}
                                     live_selection.pop(owner,None)
