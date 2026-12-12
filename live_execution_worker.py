@@ -145,6 +145,7 @@ def pending_entry_signals(db, owner, strategy_id, now, *, lookback=ENTRY_LOOKBAC
         JOIN live_strategy_preferences p ON p.telegram_id=? AND p.strategy_id=?
         WHERE r.account_id=?
         AND r.exit_ts IS NULL
+        AND NOT EXISTS(SELECT 1 FROM research_retired retired WHERE retired.id=r.account_id AND retired.reason='superseded_exact_inverse_v1')
         AND r.entry_ts>=? AND r.entry_ts<=?
         AND NOT EXISTS(SELECT 1 FROM order_intents o WHERE o.owner=? AND o.signal=r.id AND o.leg='entry')
         ORDER BY r.entry_ts,r.id LIMIT 20""",
