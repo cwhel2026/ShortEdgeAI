@@ -359,9 +359,13 @@ def poll():
                     answer=result["answer"]
                     markup=menu_keyboard([["🧹 New conversation","🏠 Main menu"]])
             except Exception as exc:
-                logging.warning("AI assistant failed | type=%s",type(exc).__name__)
-                answer="I couldn't reach the research assistant just now. Your menus and trading workers are still running; try this message again."
-                markup=ASSISTANT_KEYBOARD
+                status=exc.response.status_code if isinstance(exc,httpx.HTTPStatusError) else None
+                logging.warning("AI assistant failed | type=%s status=%s",type(exc).__name__,status)
+                assistant_drafts.pop(owner,None)
+                answer=("Edge received your request but could not complete it. Try a narrower question." if status==422 else
+                        "Edge authentication failed. The project assistant needs a configuration check." if status in (401,403) else
+                        "Edge could not complete the request. System and trading health have not been verified.")
+                markup=menu_keyboard([["🧹 New conversation","🏠 Main menu"]])
             try:
                 with httpx.Client(timeout=20) as telegram_client:
                     telegram_client.post(url+"sendMessage",json={"chat_id":owner,"text":answer[:3900],"reply_markup":markup}).raise_for_status()
