@@ -389,6 +389,7 @@ def main():
                     log.warning("PRICE STREAM GAP | missing_payloads=%d",len(tombstones))
                 rows=[(event_id,data) for event_id,data in rows if data]
                 if not rows: continue
+                recovered_ids={event_id for event_id,data in rows if data.get("recovered")=="1"}
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
                 started=time.monotonic()
                 if record_ticks:
@@ -463,7 +464,7 @@ def main():
                     has_pending=symbol in pending_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
                     now=time.time()
-                    entry_work=entries_ok and any(entry_is_fresh(tick.ts,now) for _,_,tick in events)
+                    entry_work=entries_ok and any(eid not in recovered_ids and entry_is_fresh(tick.ts,now) for eid,_,tick in events)
                     # Do not spend evaluation time on newly listed or gappy
                     # symbols until at least one contiguous indicator frame is
                     # available. Open positions remain monitored independently.
@@ -501,7 +502,7 @@ def main():
                         warm_recovered+=refresh_symbol_candles(features,candle_store,symbol,last_trade.ts,retry_at,now_mono)
                         timings["candle"]+=time.monotonic()-candle_started
                     for event_id,trade_id,trade in events:
-                        fresh=entry_is_fresh(trade.ts,time.time())
+                        fresh=event_id not in recovered_ids and entry_is_fresh(trade.ts,time.time())
                         if not fresh:
                             stale_entries+=1
                         if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
