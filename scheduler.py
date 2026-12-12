@@ -16,7 +16,9 @@ def retire_overexposed(path):
             poor_ids={r[0] for r in poor}
             ids.update(poor_ids)
             excessive=w.db.execute("SELECT account_id FROM research_positions GROUP BY account_id HAVING count(*)>=20 AND max(entry_ts)-min(entry_ts)<86400").fetchall()
-            excessive_ids={r[0] for r in excessive}
+            from cohort_scan import cohort_rows
+            unlimited_ids={r["id"] for r in cohort_rows(w.db)}
+            excessive_ids={r[0] for r in excessive}-unlimited_ids
             ids.update(excessive_ids)
             legacy_ids={r[0] for r in w.db.execute("SELECT id FROM research_accounts WHERE initial_balance<>1000")}
             ids.update(legacy_ids)
