@@ -249,7 +249,7 @@ def risk_dialog(store,owner,raw,now=None):
             elif raw!="✅ Save strategy settings":
                 return ("Choose a sizing mode, or save the legacy risk-based setting.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             if raw=="✅ Save strategy settings":
-                store.configure_many(owner,d["strategies"],d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"],d.get("sizing_mode","risk_based"),d.get("sizing_value"),existing_only=bool(d.get("editing")))
+                store.configure_many(owner,d["strategies"],d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"],d.get("sizing_mode","risk_based"),d.get("sizing_value"),existing_only=bool(d.get("editing")),new_only=not d.get("editing"))
             else:
                 return ("Choose a sizing mode, or save the legacy risk-based setting.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             clear()
