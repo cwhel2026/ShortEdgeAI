@@ -99,6 +99,9 @@ class DynamicWorker:
         self.reverse_scanner={}
         self.reverse_report_at=0
         self.reverse_activity={}
+        self.cohort_activity={}
+        self.cohort_status={}
+        self.cohort_report_at=0
         self.reverse_signals={}
         self.scanner_frames=()
         self.reverse_created={}
@@ -123,6 +126,8 @@ class DynamicWorker:
         """)
         self.db.execute("CREATE INDEX IF NOT EXISTS dynamic_pending_symbol ON dynamic_pending(symbol)")
         self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
+        from cohort_scan import ensure_schema as ensure_cohort_schema
+        ensure_cohort_schema(self.db)
         from research_position_excursions import ensure_schema
         ensure_schema(self.db)
         self.db.commit()
@@ -422,7 +427,7 @@ class DynamicWorker:
     def record_warming(self,symbol,ts,ready_frames,market_ranks):
         from research_routing import market_allowed
         ready=set(ready_frames)
-        for account in self.reverse_scanner.keys() & self.routing_index.specs.keys():
+        for account in (self.reverse_scanner.keys() | self.cohort_status.keys()) & self.routing_index.specs.keys():
             spec,frames=self.catalog[account]
             if not market_allowed(spec,symbol,market_ranks):
                 self.record_reverse_activity(account,symbol,ts,"market_filter")
@@ -433,6 +438,10 @@ class DynamicWorker:
                     ", ".join(f"{frame}s" for frame in sorted(missing)))
 
     def record_reverse_activity(self,account,symbol,ts,outcome,missing=None):
+        if account in self.cohort_status:
+            previous=self.cohort_activity.get(account)
+            if previous is None or ts>=previous[0]:
+                self.cohort_activity[account]=(ts,symbol,outcome,missing)
         created=self.reverse_created.get(account)
         if created is None or ts<created:
             return
