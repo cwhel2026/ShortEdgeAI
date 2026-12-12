@@ -3,8 +3,9 @@ import pytest
 import scheduler
 
 
-def test_disabled_strategy_creation_skips_initial_and_recovery_generation(monkeypatch):
-    monkeypatch.setenv("STRATEGY_AUTO_CREATION_ENABLED", "false")
+@pytest.mark.parametrize("legacy_flag", ["false", "true"])
+def test_scheduler_never_creates_or_replaces_strategies(monkeypatch, legacy_flag):
+    monkeypatch.setenv("STRATEGY_AUTO_CREATION_ENABLED", legacy_flag)
     monkeypatch.setenv("OPENAI_API_KEY", "unused")
     monkeypatch.setenv("STRATEGY_MODEL", "unused")
     calls = []
