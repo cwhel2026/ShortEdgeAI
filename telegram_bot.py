@@ -118,16 +118,24 @@ def command(text):
     if text.startswith("/"): return text.split()[0].split("@")[0]
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
 
-RISK_FIELDS=[("leverage", "Leverage (whole number 1–20)", ["1", "3", "5", "10", "15", "20"]),
-             ("positions", "Maximum open live positions (1–5)", ["1", "2", "3"])]
+RISK_FIELDS=[("capital", "Trading capital limit (USDT)", ["100","250","500","1000"]),
+             ("risk", "Maximum risk per trade (%)", ["0.5","1","2","5"]),
+             ("leverage", "Leverage (whole number 1–10; exchange limits also apply)", ["1","3","5","10"]),
+             ("positions", "Maximum open live positions (1–5)", ["1","2","3","5"]),
+             ("loss", "Daily loss limit (%)", ["1","2","5","10"])]
 
-def live_picker_rows(rows, assigned=()):
+def live_picker_rows(rows, assigned=(), identities=None):
     """Show each eligible unassigned strategy ID once, in leaderboard order."""
     seen=set(assigned)
+    identities=identities or {}
+    seen_keys={identities[sid] for sid in seen if sid in identities}
     result=[]
     for row in sorted(rows,key=lambda x:(int(x.get("rank") or 999999),-float(x.get("account_return_pct") or 0),x["id"])):
         if row["id"] in seen or (row.get("account") or {}).get("initial_balance")!=1000 or row.get("retirement") or row.get("paused"):
             continue
+        key=identities.get(row["id"])
+        if key is not None and key in seen_keys: continue
+        if key is not None: seen_keys.add(key)
         seen.add(row["id"])
         result.append(row)
     return result
@@ -191,7 +199,17 @@ def risk_dialog(store,owner,raw,now=None):
         clear()
         return ("Setup cancelled. Saved settings unchanged.",LIVE_KEYBOARD) if raw in ("/cancel","❌ Cancel setup") else None
     if not store.member(owner): return None
-    if raw.startswith("Strategy ID: "):
+    if raw.startswith("Edit live: "):
+        prefix=raw.split("|",1)[0][len("Edit live: "):].strip()
+        matches=[x for x in store.strategy_preferences(owner) if len(prefix)>=12 and x["strategy_id"].startswith(prefix)]
+        if len(matches)!=1: return ("Assignment no longer available. Open My live strategies.",LIVE_KEYBOARD)
+        binding=matches[0]; cfg=binding["settings"]
+        d={"strategies":[binding["strategy_id"]],"step":0,"editing":True,
+           "capital":cfg["capital"],"risk":cfg["risk_pct"],"leverage":cfg["leverage"],
+           "positions":cfg["max_positions"],"loss":cfg["daily_loss_pct"],
+           "sizing_mode":cfg.get("sizing_mode","risk_based"),"sizing_value":cfg.get("sizing_value")}
+        save(d)
+    elif raw.startswith("Strategy ID: "):
         prefix=raw.split()[2]
         rows=db.execute("SELECT id FROM research_accounts WHERE id LIKE ? AND initial_balance=1000",(prefix+"%",)).fetchall() if len(prefix)>=12 else []
         if len(rows)!=1: return ("Strategy no longer available. Select again.",LIVE_KEYBOARD)
@@ -214,7 +232,7 @@ def risk_dialog(store,owner,raw,now=None):
                 save(d)
                 mode=d.get("sizing_mode","risk_based")
                 sizing=(f"{value:g}% of available account" if mode=="account_pct" else f"${value:g} fixed USDT")
-                return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+                return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nPosition sizing: {sizing}\nCapital limit: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nDaily loss limit: {d['loss']:g}%\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             elif raw=="📊 Percentage of account":
                 d["sizing_mode"]="account_pct"
                 d["sizing_pending"]=True
@@ -227,17 +245,16 @@ def risk_dialog(store,owner,raw,now=None):
                 return ("Fixed position notional in USDT (0–100,000). Risk-per-trade remains a hard safety cap.",{"keyboard":[[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             elif raw!="✅ Save strategy settings":
                 return ("Choose a sizing mode, or save the legacy risk-based setting.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
-            if raw=="✅ Save strategy settings" or d.get("sizing_value") is not None:
-                for strategy_id in d["strategies"]:
-                    store.configure(owner,strategy_id,d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"],d.get("sizing_mode","risk_based"),d.get("sizing_value"))
+            if raw=="✅ Save strategy settings":
+                store.configure_many(owner,d["strategies"],d["capital"],d["risk"],int(d["leverage"]),int(d["positions"]),d["loss"],d.get("sizing_mode","risk_based"),d.get("sizing_value"),existing_only=bool(d.get("editing")))
             else:
                 return ("Choose a sizing mode, or save the legacy risk-based setting.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             clear()
-            return ("Strategy bound for live execution intent.\nShadow signals: 👻 Shadow signals.\nLive orders only after 📊 Readiness + ✅ Enable live trading + worker.\nTrading not enabled yet.",LIVE_KEYBOARD)
+            return ("Strategy settings saved. Existing activation was not changed. Paper research continues independently.",LIVE_KEYBOARD)
         key=RISK_FIELDS[d["step"]][0]
         try:
-            value=float(raw)
-            maximum={"capital":100000,"risk":5,"leverage":20,"positions":5,"loss":10}[key]
+            value=float(d[key]) if raw=="Keep current" and d.get("editing") else float(raw)
+            maximum={"capital":100000,"risk":5,"leverage":10,"positions":5,"loss":10}[key]
             if not math.isfinite(value) or not 0<value<=maximum or key in ("leverage","positions") and not value.is_integer(): raise ValueError()
         except ValueError:
             return ("Enter a valid number. "+RISK_FIELDS[d["step"]][1],{"keyboard":[[{"text":x} for x in RISK_FIELDS[d["step"]][2]],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
@@ -249,11 +266,14 @@ def risk_dialog(store,owner,raw,now=None):
         if raw=="✅ Save strategy settings": return ("Setup expired. Select your strategy again.",LIVE_KEYBOARD)
         return None
     if d["step"]<len(RISK_FIELDS):
-        _,question,choices=RISK_FIELDS[d["step"]]
+        key,question,choices=RISK_FIELDS[d["step"]]
+        if d.get("editing"):
+            question+=f"\nCurrent: {d[key]:g}"
+            choices=choices+["Keep current"]
         return (question+"\nChoose a button or type a number. Setup expires after 10 minutes of inactivity.",{"keyboard":[[{"text":x} for x in choices],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
     mode=d.get("sizing_mode","risk_based")
     sizing=("Legacy risk-based" if mode=="risk_based" else f"{float(d.get('sizing_value',0)):g}% of available account" if mode=="account_pct" else f"${float(d.get('sizing_value',0)):g} fixed USDT")
-    return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+    return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nPosition sizing: {sizing}\nCapital limit: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nDaily loss limit: {d['loss']:g}%\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
 
 def main():
     # Single Telegram replica; start polling immediately.
@@ -533,11 +553,17 @@ def poll():
                                 response.raise_for_status()
                                 names={x["id"]:x["name"] for x in response.json()["strategies"]}
                                 bindings=store.strategy_preferences(owner)
+                                from live_binding_identity import equivalent_groups
+                                groups=equivalent_groups(store.db,[b["strategy_id"] for b in bindings])
                                 lines=[]
+                                edit_buttons=[]
                                 for binding in bindings:
                                     sid=binding["strategy_id"]; settings=binding["settings"]
                                     lines.append(f"{names.get(sid,sid[:12])}\n{sid[:12]} · {settings.get('leverage','?')}x · max positions {settings.get('max_positions','?')} · {settings.get('sizing_mode','risk_based')}")
+                                    edit_buttons.append([{"text":f"Edit live: {sid[:12]} | {names.get(sid,'Strategy')[:28]}"}])
                                 reply="📋 MY LIVE STRATEGIES\n\n"+("\n\n".join(lines) or "No assigned strategies.")+"\n\nEach binding is shown once. Paper research remains separate."
+                                if groups: reply+="\n\n⚠️ Equivalent existing definitions: "+"; ".join(", ".join(s[:12] for s in group) for group in groups)+". Existing bindings have not been changed."
+                                keyboard={"keyboard":edit_buttons+[[{"text":"🎯 Strategies"},{"text":"👤 Account status"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
                             elif raw=="/select" and store.member(owner):
                                 response=client.get(base+"/research/leaderboard",headers=auth)
                                 response.raise_for_status()
@@ -545,7 +571,9 @@ def poll():
                                     store.db.execute("CREATE TABLE IF NOT EXISTS live_risk_dialogs(telegram_id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)")
                                     store.db.execute("DELETE FROM live_risk_dialogs WHERE telegram_id=?",(owner,))
                                 assigned={x["strategy_id"] for x in store.strategy_preferences(owner)}
-                                rows=live_picker_rows(response.json()["strategies"],assigned)
+                                from live_binding_identity import identities
+                                candidates=response.json()["strategies"]
+                                rows=live_picker_rows(candidates,assigned,identities(store.db,assigned|{x["id"] for x in candidates}))
                                 # The picker is an execution decision, so mirror the
                                 # leaderboard order instead of the database order.
                                 # Rank is primary; return and evidence break ties.
