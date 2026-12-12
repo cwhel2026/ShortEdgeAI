@@ -169,7 +169,7 @@ class LiveAccounts:
     def configure(self,owner,strategy,capital,risk,leverage,positions,loss,sizing_mode="risk_based",sizing_value=None):
         return self.configure_many(owner,[strategy],capital,risk,leverage,positions,loss,sizing_mode,sizing_value)[0]
 
-    def configure_many(self,owner,strategies,capital,risk,leverage,positions,loss,sizing_mode="risk_based",sizing_value=None,*,existing_only=False):
+    def configure_many(self,owner,strategies,capital,risk,leverage,positions,loss,sizing_mode="risk_based",sizing_value=None,*,existing_only=False,new_only=False):
         """Validate the entire selection before writing; serialize writes per owner."""
         import math,json
         if not self.member(owner): raise ValueError("Not enrolled")
@@ -196,6 +196,8 @@ class LiveAccounts:
             existing={row["strategy_id"] for row in self.strategy_preferences(owner)}
             if existing_only and not set(strategies)<=existing:
                 raise ValueError("Existing assignment no longer available")
+            if new_only and set(strategies)&existing:
+                raise ValueError("Strategy already assigned; use the individual editor")
             keys=identities(self.db,existing|set(strategies))
             seen={keys[sid] for sid in existing if sid in keys}
             for strategy in strategies:
