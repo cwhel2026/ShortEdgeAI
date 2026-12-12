@@ -331,7 +331,7 @@ def poll():
             except Exception:
                 api_failures+=1
                 if api_failures>=3 and not api_down:
-                    notify("⚠️ Research API unreachable. Collector health is unknown. Check website deployment logs.")
+                    notify("⚠️ Research API unreachable. Execution metrics and collector freshness are unknown. Check website deployment logs.")
                     api_down=True
                 return
             if api_down:
@@ -340,9 +340,9 @@ def poll():
             api_failures=0
             failures=0 if fresh else failures+1
             if fresh and collector is False:
-                notify("🟢 Collector recovered. Market data processing is reporting again.")
+                notify("🟢 Execution metrics reporting recovered. Collector freshness is a separate check.")
             elif failures>=3 and collector is not False:
-                notify("⚠️ Collector unavailable or stale for three consecutive checks. Check Railway logs.")
+                notify("⚠️ Execution metrics stale for three consecutive checks. This does not establish a collector outage.")
                 collector=False
             if fresh: collector=True
             response=client.get(base+"/research/trade-alerts",headers=auth)
