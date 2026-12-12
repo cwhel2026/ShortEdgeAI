@@ -17,6 +17,23 @@ LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["👤 Account 
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
 HEADINGS={"/today":"📌 TODAY","/status":"🛠 SYSTEM HEALTH","/leaderboard":"📈 STRATEGIES","/reverseleaderboard":"🔄 REVERSE STRATEGIES","/shorts":"📉 SHORT STRATEGIES","/shortleaderboard":"📉 SHORT LEADERBOARD","/accounts":"🧪 PAPER TRADES","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 STRATEGY LAB","/generate":"✨ STRATEGY GENERATION"}
 
+def menu_keyboard(rows):
+    return {"keyboard":[[{"text":label} for label in row] for row in rows],"resize_keyboard":True}
+
+
+# Keep each screen small enough to leave room for the conversation on a phone.
+MENU="⚡ TRADEHUB\n\nYour trading desk\n\n📈 Research · discover and compare strategies\n👀 Pump watch · track potential reversals\n🔴 Live trading · manage your Bitunix account\n\nChoose a workspace below."
+KEYBOARD=menu_keyboard([["📌 Today","👀 Pump watch"],["📚 Research desk","🔴 Live trading"],["🧠 Strategy lab","🛠 System"]])
+LIVE_KEYBOARD=menu_keyboard([["📋 My live strategies","🎯 Strategies"],["💳 Check balance","🧾 Live fills (exchange)"],["⚙️ Live controls","🏠 Main menu"]])
+SECTION_MENUS={
+    "📚 Research desk":("📚 RESEARCH DESK\n\nCompare paper performance, review swing shorts or reverse a strategy.\nReturns shown here are paper results.",menu_keyboard([["📈 Strategies","🧪 Paper trades"],["📉 Swing strategies","🏆 Swing leaderboard"],["🔄 Reverse strategy","🔄 Reverse leaderboard"],["🏆 Recreate top 5 24/7","🏠 Main menu"]])),
+    "⚙️ Live controls":("⚙️ LIVE CONTROLS\n\nReview account status and settings before changing execution.\nPause stops new entries; existing positions remain managed.",menu_keyboard([["👤 Account status","⚙️ Risk & leverage"],["✅ Enable live trading","📈 Exchange status"],["⏸ Pause","▶️ Resume"],["🔧 Connection & diagnostics","🔴 Live trading"]])),
+    "🔧 Connection & diagnostics":("🔧 CONNECTION & DIAGNOSTICS\n\nCheck your Bitunix connection or inspect execution readiness.",menu_keyboard([["🧪 Test live connection","📊 Readiness review"],["🔗 Connect account","🔌 Disconnect"],["👻 Shadow signals","🔴 Live trading"]])),
+    "🧠 Strategy lab":("🧠 STRATEGY LAB\n\nCreate research strategies and follow their forward results.\nGeneration uses your configured AI service.",menu_keyboard([["🎯 Generate 5 sniper strategies"],["✨ Generate strategies","📜 Generation history"],["📉 Swing strategies","🏠 Main menu"]])),
+}
+LABELS.update({"📉 Swing strategies":"/shorts","🏆 Swing leaderboard":"/shortleaderboard","✨ Generate strategies":"/confirm","📜 Generation history":"/batches"})
+
+
 def format_result(cmd,d):
     if cmd=="/today":
         rows=[x for x in d.get("strategies",[]) if x.get("account") and not x.get("retirement")]
@@ -118,10 +135,8 @@ def command(text):
     if text.startswith("/"): return text.split()[0].split("@")[0]
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
 
-RISK_FIELDS=[("risk", "Maximum risk per trade (%)", ["0.5","1","2","5"]),
-             ("leverage", "Leverage (whole number 1–10; exchange limits also apply)", ["1","3","5","10"]),
-             ("positions", "Maximum open live positions (1–5)", ["1","2","3","5"]),
-             ("loss", "Daily loss limit (%)", ["1","2","5","10"])]
+RISK_FIELDS=[("leverage", "STEP 1 OF 3 · LEVERAGE\nChoose your leverage (1–20x).", ["1","3","5","10","15","20"]),
+             ("positions", "STEP 2 OF 3 · OPEN POSITIONS\nHow many positions can this strategy hold?", ["1","2","3","5"])]
 
 def live_picker_rows(rows, assigned=(), identities=None):
     """Show each eligible unassigned strategy ID once, in leaderboard order."""
@@ -194,7 +209,7 @@ def risk_dialog(store,owner,raw,now=None):
     def save(d):
         with db: db.execute("INSERT INTO live_risk_dialogs VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(owner,json.dumps(d),now+600))
     row=db.execute("SELECT payload,expires FROM live_risk_dialogs WHERE telegram_id=?",(owner,)).fetchone()
-    if raw in ("/cancel","❌ Cancel setup","🏠 Main menu","/start","/disconnect") or raw in LABELS or raw in LIVE_LABELS:
+    if raw in ("/cancel","❌ Cancel setup","🏠 Main menu","/start","/disconnect") or raw in LABELS or raw in LIVE_LABELS or raw in SECTION_MENUS:
         clear()
         return ("Setup cancelled. Saved settings unchanged.",LIVE_KEYBOARD) if raw in ("/cancel","❌ Cancel setup") else None
     if not store.member(owner): return None
@@ -259,7 +274,7 @@ def risk_dialog(store,owner,raw,now=None):
         key=RISK_FIELDS[d["step"]][0]
         try:
             value=float(d[key]) if raw=="Keep current" and d.get("editing") else float(raw)
-            maximum={"capital":100000,"risk":5,"leverage":10,"positions":5,"loss":10}[key]
+            maximum={"capital":100000,"risk":5,"leverage":20,"positions":5,"loss":10}[key]
             if not math.isfinite(value) or not 0<value<=maximum or key in ("leverage","positions") and not value.is_integer(): raise ValueError()
         except ValueError:
             return ("Enter a valid number. "+RISK_FIELDS[d["step"]][1],{"keyboard":[[{"text":x} for x in RISK_FIELDS[d["step"]][2]],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
@@ -518,6 +533,10 @@ def poll():
                     finally: dialog_store.close()
                     if dialog:
                         tg("sendMessage",{"chat_id":owner,"text":dialog[0],"reply_markup":dialog[1]})
+                        continue
+                    if raw in SECTION_MENUS:
+                        reply,keyboard=SECTION_MENUS[raw]
+                        tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":keyboard})
                         continue
                     raw=LIVE_LABELS.get(raw,raw)
                     if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/testlive","/select","/risk","/mypause","/myresume","/mysettings","/mytrades","/readiness","/activatelive","/exchangestatus","/livefills","/mybindings") or raw in ("🔴 Live trading","🔗 Connect account","💳 Check balance","🧪 Test live connection","📊 Readiness review","✅ Enable live trading","📈 Exchange status","👻 Shadow signals","🎯 Strategies","🎯 Strategy","🧾 Live fills (exchange)") or raw.startswith("Select live: ") or raw=="✅ Continue to risk settings":

@@ -24,18 +24,21 @@ def store(tmp_path,monkeypatch):
     s.close()
 
 def test_risk_dialog_confirmation_restart_isolation(store):
-    assert 'capital' in risk_dialog(store,'alice','Strategy ID: '+'a'*12)[0]
+    assert 'LEVERAGE' in risk_dialog(store,'alice','Strategy ID: '+'a'*12)[0]
     assert risk_dialog(store,'bob','100') is None
     assert 'valid number' in risk_dialog(store,'alice','nan')[0]
-    for raw in ['100','1','3','2','5']: result=risk_dialog(store,'alice',raw)
+    for raw in ['20','2','💵 Fixed USDT size','100']: result=risk_dialog(store,'alice',raw)
     assert 'Review' in result[0]
     assert store.preferences('alice')['settings'] is None
     other=LiveAccounts(store.db.execute('PRAGMA database_list').fetchone()['file'])
+    other.balance=lambda owner: {'available_usdt':'750'}
     try:
         msg=risk_dialog(other,'alice','✅ Save strategy settings')[0]
         assert 'strategy' in msg.lower()
     finally: other.close()
     assert store.preferences('alice')['settings']['max_positions']==2
+    assert store.preferences('alice')['settings']['capital']==750
+    assert store.preferences('alice')['settings']['leverage']==20
     assert not store.preferences('alice')['settings']['execution_enabled']
 
 def test_risk_dialog_expiry_and_cancel(store):
