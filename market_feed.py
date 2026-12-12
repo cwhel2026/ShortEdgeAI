@@ -342,6 +342,17 @@ async def bitunix_universe():
         if not symbols: raise RuntimeError("No confirmed open Bitunix contracts")
         return symbols
 
+def bitunix_change_pct(row):
+    """Calculate percentage points from documented Bitunix ticker fields."""
+    opened=float(row["open"])
+    last=float(row["lastPrice"])
+    if not all(math.isfinite(x) and x>0 for x in (opened,last)):
+        raise ValueError("Invalid ticker prices")
+    change=(last/opened-1)*100
+    if not math.isfinite(change):
+        raise ValueError("Invalid ticker change")
+    return change
+
 async def top_bitunix_universe(limit=25):
     """Return the top Bitunix USDT perpetual gainers by 24h percentage change."""
     async with httpx.AsyncClient(timeout=15) as client:
@@ -349,18 +360,17 @@ async def top_bitunix_universe(limit=25):
         response.raise_for_status()
         payload=response.json()
         rows=payload.get("data") if isinstance(payload,dict) else None
-        if not isinstance(rows,list): raise RuntimeError("Bitunix ticker ranking failed")
+        if str(payload.get("code"))!="0" or not isinstance(rows,list): raise RuntimeError("Bitunix ticker ranking failed")
         eligible=await bitunix_universe()
         ranked=[]
         for row in rows:
             symbol=str(row.get("symbol","")).replace("_","")
             if symbol not in eligible: continue
             try:
-                pct=float(row.get("priceChangePercent",row.get("riseFallRate",0)))
-                if abs(pct)<10: pct*=100
-            except (TypeError,ValueError): continue
+                pct=bitunix_change_pct(row)
+            except (KeyError,TypeError,ValueError,OverflowError): continue
             ranked.append((pct,symbol))
-        ranked.sort(reverse=True)
+        ranked.sort(key=lambda x:(-x[0],x[1]))
         result=[symbol for _,symbol in ranked[:limit]]
         if not result: raise RuntimeError("No ranked Bitunix gainers")
         return set(result)
