@@ -162,3 +162,16 @@ def reverse_spec(spec,parent_id):
         management["atr_stop_multiple"],management["atr_target_multiple"]=management["atr_target_multiple"],management["atr_stop_multiple"]
     result["reverse_of"]=parent_id
     return validate(result)
+
+
+def reverse_contract_status(parent,child,parent_id):
+    """Compare stored immutable definitions; never modify or activate accounts."""
+    try:
+        expected=reverse_spec(parent,parent_id)
+        fields=sorted(k for k in set(expected)|set(child) if expected.get(k)!=child.get(k))
+        return {"status":"exact_inverse" if not fields else "legacy_mismatch",
+                "different_fields":fields,"expected_stop_pct":expected["stop_pct"],
+                "expected_target_pct":expected["target_pct"],
+                "actual_stop_pct":child.get("stop_pct"),"actual_target_pct":child.get("target_pct")}
+    except (ValueError,KeyError,TypeError) as exc:
+        return {"status":"unsupported_exact_inverse","reason":str(exc)}
