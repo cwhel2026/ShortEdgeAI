@@ -365,7 +365,11 @@ def main():
         while not stopping:
             # Fresh events are read first.  Pending history is deliberately
             # bounded so a replay storm cannot monopolise the worker.
-            incoming=bus.xreadgroup(live_group,name,{live_stream:">"},count=1000,block=1000)
+            # Stable consumer identity and exclusive partition lease allow
+            # safe replay of our own unacknowledged live deliveries first.
+            incoming=bus.xreadgroup(live_group,name,{live_stream:"0"},count=pending_batch_limit)
+            if not incoming or not incoming[0][1]:
+                incoming=bus.xreadgroup(live_group,name,{live_stream:">"},count=1000,block=1000)
             rows=incoming[0][1] if incoming else []
             active_stream=live_stream
             active_group=live_group
@@ -378,6 +382,14 @@ def main():
                 active_group=group
                 pending_turns += 1 if rows else 0
             if rows:
+                # Redis may return deleted pending entries as empty payloads.
+                tombstones=[event_id for event_id,data in rows if not data]
+                if tombstones:
+                    bus.xack(active_stream,active_group,*tombstones)
+                    log.warning("PRICE STREAM GAP | missing_payloads=%d",len(tombstones))
+                rows=[(event_id,data) for event_id,data in rows if data]
+                if not rows: continue
+                recovered_ids={event_id for event_id,data in rows if data.get("recovered")=="1"}
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
                 started=time.monotonic()
                 if record_ticks:
@@ -452,7 +464,7 @@ def main():
                     has_pending=symbol in pending_symbols
                     entries_ok=research_tick_active(symbol,active_venue,eligible,research_symbols)
                     now=time.time()
-                    entry_work=entries_ok and any(entry_is_fresh(tick.ts,now) for _,_,tick in events)
+                    entry_work=entries_ok and any(eid not in recovered_ids and entry_is_fresh(tick.ts,now) for eid,_,tick in events)
                     # Do not spend evaluation time on newly listed or gappy
                     # symbols until at least one contiguous indicator frame is
                     # available. Open positions remain monitored independently.
@@ -490,9 +502,14 @@ def main():
                         warm_recovered+=refresh_symbol_candles(features,candle_store,symbol,last_trade.ts,retry_at,now_mono)
                         timings["candle"]+=time.monotonic()-candle_started
                     for event_id,trade_id,trade in events:
-                        fresh=entry_is_fresh(trade.ts,time.time())
+                        fresh=event_id not in recovered_ids and entry_is_fresh(trade.ts,time.time())
                         if not fresh:
                             stale_entries+=1
+                        if event_id in recovered_ids:
+                            worker.heartbeat()
+                            if run_dynamic: dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True,recovery_only=True)
+                            count+=1
+                            continue
                         if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
                             worker.observe(symbol,trade)
                         else:
@@ -560,6 +577,8 @@ def main():
                     pending_count=int(pending_info.get("pending",0)) if isinstance(pending_info,dict) else int(pending_info[0])
                 except Exception:
                     pending_count=-1
+                live_pending_info=bus.xpending(live_stream,live_group)
+                live_pending_count=int(live_pending_info.get("pending",0)) if isinstance(live_pending_info,dict) else int(live_pending_info[0])
                 history_depth=bus.xlen(stream)
                 live_depth=bus.xlen(live_stream)
                 live_oldest=bus.xrange(live_stream,count=1)
@@ -587,7 +606,7 @@ def main():
                     removed=bus.xtrim(stream,maxlen=history_maxlen,approximate=True)
                     if removed: log.info("HISTORY STREAM TRIM | stream=%s removed=%d maxlen=%d",stream,removed,history_maxlen)
                 capacity_summary=dynamic.capacity.summary()
-                last_metrics={"queue_depth":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
+                last_metrics={"queue_depth":live_depth,"live_pending":live_pending_count,"history_pending":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
                     "active_scanners":len(dynamic.routing_index.specs),"sleeping_scanners":len(dynamic.scan_sleeping),"catalog_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
                     "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,

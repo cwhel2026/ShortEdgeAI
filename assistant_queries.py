@@ -2,9 +2,9 @@
 import json
 import time
 
-OPERATIONS=("strategies","strategy","trades","evidence","system","live","equity","batches","market","runtime","scanner","exchange","candles","railway","reversals")
+OPERATIONS=("strategies","strategy","trades","evidence","system","live","equity","batches","market","runtime","scanner","exchange","candles","railway","reversals","price_audit")
 TOOLS=[{"type":"function","function":{"name":"read_project","description":
-    "Read authoritative project records. Strategies: search the entire catalogue by ID/name, current or legacy, paginated. Strategy: exact ID/prefix with definition, metrics and lifecycle. Trades: filter by strategy, market, side, status, time. Evidence: historical forward snapshots. System: worker freshness and capacity. Live: owner-only bindings, verification and recorded order states (not proof of exchange fills). Equity: recorded equity history for strategy. Batches: generation history. Market: latest stored marks by symbol. Runtime: Redis feed, queue metrics, heartbeats and partition leases. Scanner: exact strategy diagnostic and pending signals. Exchange: owner-only authenticated poller snapshot and freshness. Candles: stored coverage by market and venue. Railway: deployment inventory or classified recent runtime logs for exact service name in query, if configured. Reversals: compare existing stored reverse definitions with their parent and report exact contract mismatches, including exit distances. Use multiple queries as needed, not guesses.",
+    "Read authoritative project records. Strategies: search the entire catalogue by ID/name, current or legacy, paginated. Strategy: exact ID/prefix with definition, metrics and lifecycle. Trades: filter by strategy, market, side, status, time. Evidence: historical forward snapshots. System: worker freshness and capacity. Live: owner-only bindings, verification and recorded order states (not proof of exchange fills). Equity: recorded equity history for strategy. Batches: generation history. Market: latest stored marks by symbol. Runtime: Redis feed, queue metrics, heartbeats and partition leases. Scanner: exact strategy diagnostic and pending signals. Exchange: owner-only authenticated poller snapshot and freshness. Candles: stored coverage by market and venue. Railway: deployment inventory or classified recent runtime logs for exact service name in query, if configured. Reversals: compare existing stored reverse definitions with their parent and report exact contract mismatches, including exit distances. Price audit: per-open-position venue, mark freshness and recorded cursor gaps. Use multiple queries as needed, not guesses.",
     "parameters":{"type":"object","properties":{"operation":{"type":"string","enum":list(OPERATIONS)},
       "strategy_id":{"type":"string"},"query":{"type":"string"},"symbol":{"type":"string"},
       "side":{"type":"string","enum":["long","short"]},"status":{"type":"string","enum":["all","open","closed"]},
@@ -56,7 +56,10 @@ def read_project(db,owner,args):
         raise ValueError("Invalid page")
     scope=args.get("scope","current")
     result={"operation":op,"observed_ts":time.time()}
-    if op=="reversals":
+    if op=="price_audit":
+        from price_integrity import open_price_audit
+        result.update(open_price_audit(db,include_gap_records=True))
+    elif op=="reversals":
         from factory import reverse_contract_status
         filters=["s.parent_id IS NOT NULL","s.definition LIKE ?"]
         params=['%"reverse_of"%']

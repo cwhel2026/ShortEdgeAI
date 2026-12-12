@@ -765,6 +765,62 @@ def poll():
                         finally: store.close()
                         tg("sendMessage",{"chat_id":owner,"text":reply[:3900],"link_preview_options":{"is_disabled":True},"reply_markup":keyboard})
                         continue
+                    # Owner-only sortable leaderboard menu. Plain commands remain supported.
+                    from leaderboard_sort import SORTS,SCOPES
+                    if raw.startswith("🏆 Sort: ") or raw.startswith("/rank ") or raw.startswith("Rank: "):
+                        try:
+                            fields=raw.split()[1:] if raw.startswith("/rank ") else raw.split(": ",1)[1].split()
+                            scope=fields[0] if fields else "all"
+                            sort=fields[1] if len(fields)>1 else "return"
+                            order=fields[2] if len(fields)>2 else "desc"
+                            minimum=int(fields[3]) if len(fields)>3 else 0
+                            page=max(1,int(fields[4])) if len(fields)>4 else 1
+                            if scope not in SCOPES or sort not in SORTS or order not in ("asc","desc") or minimum not in (0,10,25,50,100):
+                                raise ValueError("Invalid ranking selection")
+                            response=client.get(base+"/research/leaderboard",headers=auth,params={"sort":sort,"scope":scope,"order":order,"minimum":minimum,"status":"current"})
+                            response.raise_for_status()
+                            rows=response.json()["strategies"]
+                            pages=max(1,(len(rows)+7)//8); page=min(page,pages)
+                            shown=rows[(page-1)*8:page*8]
+                            lines=[f"🏆 {scope.upper()} LEADERBOARD",f"{SORTS[sort]} · {'highest' if order=='desc' else 'lowest'} first · {minimum}+ closed","Current non-retired paper accounts · before funding",f"Page {page}/{pages} · {len(rows)} strategies",""]
+                            for x in shown:
+                                a=x.get("account") or {}; m=x["metrics"]
+                                lines.extend([f"#{x['display_rank']} | {x['name']}",f"ID {x['id'][:12]} · ${a['balance']:.2f} ({x['account_return_pct']:+.2f}%)",
+                                    f"Win: {100*m['win_rate']:.1f}%" if m["win_rate"] is not None else "Win: Pending",
+                                    f"Closed {m['closed']} · Open {m['open']} · PF {m['profit_factor']:.2f}" if m["profit_factor"] is not None else f"Closed {m['closed']} · Open {m['open']} · PF unavailable",
+                                    f"Net ${m['net_pnl_before_funding']:+.2f} · UTC today ${m['pnl_today']:+.2f}",""])
+                            if sort in ("expectancy","drawdown","week","month"):
+                                from leaderboard_sort import METRICS
+                                for i,x in reversed(list(enumerate(shown))):
+                                    v=x["metrics"].get(METRICS[sort]); lines.insert(5+6*i+5,SORTS[sort]+": "+("Unavailable" if v is None else f"${v:+.2f}"))
+                            if not shown: lines.append("No strategies match this filter.")
+                            def rank_label(s=scope,k=sort,o=order,n=minimum,p=1):
+                                return f"Rank: {s} {k} {o} {n} {p}"
+                            keys=[[rank_label(k=k) for k in group] for group in (("return","win"),("pnl","pf"),("closed","open"),("balance","expectancy"),("drawdown","today"),("week","month"))]
+                            keys += [[rank_label(o="asc" if order=="desc" else "desc"),rank_label(n=50 if minimum==0 else 0)], [rank_label(n=10),rank_label(n=25),rank_label(n=100)],["🏆 Leaderboard filters"]]
+                            if pages>1: keys.insert(0,[rank_label(p=max(1,page-1)),rank_label(p=min(pages,page+1))])
+                            keys.append(["🏠 Main menu"])
+                            tg("sendMessage",{"chat_id":owner,"text":"\n".join(lines)[:3900],"reply_markup":menu_keyboard(keys)})
+                        except Exception:
+                            tg("sendMessage",{"chat_id":owner,"text":"Ranking unavailable. Use /rank all return desc 0 1 or the leaderboard menu."})
+                        continue
+                    if raw=="🏆 Leaderboard filters" or raw=="/rank":
+                        keys=[[f"Rank: {scope} return desc 0 1" for scope in group] for group in (("all","reverse"),("long","short"),("24/7","pump"),("scalp","swing"),("intraday",))]
+                        tg("sendMessage",{"chat_id":owner,"text":"🏆 LEADERBOARD FILTERS\nChoose a strategy group. Sort, sample-size and page options appear with the results.","reply_markup":menu_keyboard(keys+[["🏠 Main menu"]])})
+                        continue
+                    if raw=="/priceaudit" or raw=="🔎 Price audit":
+                        try:
+                            response=client.get(base+"/research/price-audit",headers=auth)
+                            response.raise_for_status(); d=response.json(); counts=d["status_counts"]
+                            lines=["🔎 PRICE TRACKING AUDIT",f"Open paper positions: {d['open_positions']}",f"Fresh: {counts['fresh']} · Missing: {counts['missing']} · Stale/invalid: {counts['stale_or_invalid']}","Venue coverage: "+str(d["venues"])]
+                            lines.extend(f"{p['symbol']} · {p['strategy_id'][:12]} · {p['mark_status']}" for p in d["problem_positions"][:12])
+                            gaps=d.get("recorded_binance_gaps")
+                            lines.append("Recorded Binance cursor gaps: "+("Unavailable" if gaps is None else str(len(gaps))))
+                            lines.append(d["note"])
+                            tg("sendMessage",{"chat_id":owner,"text":"\n".join(lines)[:3900]})
+                        except Exception:
+                            tg("sendMessage",{"chat_id":owner,"text":"Price audit unavailable; no freshness claim can be made."})
+                        continue
                     cmd=command(m.get("text",""))
                     reply=MENU
                     keyboard=KEYBOARD
@@ -817,6 +873,9 @@ def poll():
                         except Exception as exc:
                             logging.warning("Telegram research request failed | command=%s | type=%s",cmd,type(exc).__name__)
                             reply="Research API unavailable. Check Railway service logs."
+                    if cmd in ("/leaderboard","/reverseleaderboard","/shortleaderboard","/shorts","/strategies"):
+                        group="reverse" if cmd=="/reverseleaderboard" else "pump" if cmd in ("/shortleaderboard","/shorts") else "all"
+                        keyboard=menu_keyboard([[f"Rank: {group} return desc 0 1",f"Rank: {group} win desc 0 1"],["🏆 Leaderboard filters","🔎 Price audit"],["🏠 Main menu"]])
                     if cmd in HEADINGS: reply=HEADINGS[cmd]+"\n────────────\n\n"+reply
                     tg("sendMessage",{"chat_id":chat,"text":reply[:3900],"reply_markup":keyboard})
             except Exception:

@@ -379,6 +379,7 @@ class DynamicWorker:
                 elif reason=="target": trigger=p["target"]
                 elif reason=="simulated_liquidation": trigger=boundary
                 else: trigger=price
+                level=trigger
                 # Preserve adverse gaps while avoiding an optimistic fill when
                 # a range touched a level and the last tick moved back.
                 if long:
@@ -390,7 +391,7 @@ class DynamicWorker:
                 if p["id"] in self.dirty_excursions:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
                     self.dirty_excursions.pop(p["id"])
-                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason)
+                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":level})
                 if closed:
                     # An account capped by open positions can scan again.
                     self.refresh_at=0
@@ -435,7 +436,7 @@ class DynamicWorker:
         if previous is None or ts>=previous[0]:
             self.reverse_activity[account]=(ts,symbol,outcome,missing)
 
-    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False):
+    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False,recovery_only=False):
         def pump_level_for(value):
             """Resolve venue/raw/underscore symbol variants from the ranking payload."""
             ranks=market_ranks or {}
@@ -474,6 +475,7 @@ class DynamicWorker:
         if not catalog_refreshed:
             self.refresh_catalog()
         self.monitor_positions(symbol,ts,price,bar_high,bar_low)
+        if recovery_only: return
         pending_due=[p for p in self.pending(symbol) if ts>p["ts"]]
         # Fetch current definitions in bounded batches, not once per signal.
         # Do not rely on the five-second catalogue cache for fill eligibility.
@@ -547,6 +549,7 @@ class DynamicWorker:
                         stop_pct=target_pct=0
                         outcome="atr_unavailable"
                 execution_symbol=symbol
+                evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":limit_entry if pump_limit and limit_entry>0 else None}
                 if spec.get("execution",{}).get("pricing")=="bitunix":
                     raw=symbol.split(":",1)[-1].replace("_","")
                     ref=reference_lookup(raw) if reference_lookup else None
@@ -556,11 +559,12 @@ class DynamicWorker:
                     else:
                         fill=ref["price"]*(1+sign*.0005)
                         execution_symbol="BITUNIX:"+raw
+                        evidence={"symbol":execution_symbol,"ts":ref["ts"],"price":ref["price"],"trigger":None}
                 if 0<stop_pct<1 and 0<target_pct<1:
                     from research_leases import open_claim_key, try_claim
                     if self.lease_holder and not try_claim(self.db,open_claim_key(p["id"]),self.lease_holder,self.fence_token):
                         continue
-                    opened=self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"))
+                    opened=self.ledger.open(p["id"],p["account_id"],execution_symbol,p["side"],ts,fill,self.notional/fill,self.notional*.0006,fill*(1-sign*stop_pct),fill*(1+sign*target_pct),ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"),price_evidence=evidence)
                     outcome="filled" if opened else "ledger_rejected"
                     if opened:
                         # Re-evaluate position/daily caps before the next batch.
