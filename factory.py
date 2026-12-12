@@ -148,9 +148,17 @@ def reverse_spec(spec,parent_id):
     result["direction"]=opposite[result["direction"]]
     for key in ("entries","sequence"):
         if key in result: result[key]={opposite[side]:rules for side,rules in result[key].items()}
-    # A reverse is a true trade-for-trade mirror. Preserve the original
-    # stop/target distances and management geometry; only the side is
-    # inverted. Swapping risk distances would create a different strategy
-    # rather than the exact inverse of the losing one.
+    # Owner's inverse contract: same signal, opposite side, original
+    # target becomes the inverse stop and original stop the inverse target.
+    # A trailing/breakeven stop would instead become a moving target on the
+    # inverse side; the current executor cannot represent that exactly.
+    management=result.get("management",{})
+    if "trail_pct" in management or "breakeven_trigger_pct" in management:
+        raise ValueError("Exact reversal of trailing/breakeven management is not supported; no strategy created")
+    if result.get("execution",{}).get("market")=="pump_swings":
+        raise ValueError("Exact reversal of dedicated short-only pump execution is not supported; no strategy created")
+    result["stop_pct"],result["target_pct"]=result["target_pct"],result["stop_pct"]
+    if "atr_stop_multiple" in management:
+        management["atr_stop_multiple"],management["atr_target_multiple"]=management["atr_target_multiple"],management["atr_stop_multiple"]
     result["reverse_of"]=parent_id
     return validate(result)
