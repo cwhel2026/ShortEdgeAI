@@ -130,7 +130,7 @@ def test_rejection_logging_is_rate_limited(tmp_path,caplog):
     finally:
         ledger.db.close()
 
-def test_generation_records_mutation_evidence(store,monkeypatch):
+def test_generation_rejects_ai_mutations_and_preserves_forward_evidence(store,monkeypatch):
     from factory import Factory
     from architect import generate
     import httpx
@@ -142,12 +142,16 @@ def test_generation_records_mutation_evidence(store,monkeypatch):
     monkeypatch.setenv('OPENAI_API_KEY','test');monkeypatch.setenv('STRATEGY_MODEL','test')
     def post(url,**kw):
         prompt=json.loads(kw['json']['messages'][1]['content'])
-        assert prompt['parent_context'][parent]['evidence_id']==evidence
+        assert prompt['parent_context']=={}
+        assert prompt['research_plan']['failed_parents']==[]
         candidate={'spec':{**SPEC,'target_pct':.08},'hypothesis':'Test higher payoff','parent_id':parent,'mutation_rationale':'Observed negative expectancy; test larger reward while retaining the trigger.'}
         return httpx.Response(200,json={'choices':[{'message':{'content':json.dumps({'candidates':[candidate]})}}]},request=httpx.Request('POST',url))
     monkeypatch.setattr(httpx,'post',post)
     result=generate(path,'test',{'count':1})
-    assert result['allocation']['failed_mutations']==1
-    row=store.db.execute('SELECT * FROM strategy_mutations').fetchone()
-    assert row['parent_id']==parent and row['evidence_id']==evidence
-    assert json.loads(row['changes'])==['target_pct']
+    assert result['allocation']['failed_mutations']==0
+    assert result['accepted_ids']==[]
+    assert result['rejected']>0
+    assert any('AI strategy mutations disabled' in reason for reason in result['rejection_reasons'])
+    assert store.db.execute('SELECT * FROM strategy_mutations').fetchone() is None
+    assert store.db.execute('SELECT id FROM strategy_evidence WHERE id=?',(evidence,)).fetchone()['id']==evidence
+    assert store.db.execute('SELECT COUNT(*) FROM strategy_registry WHERE parent_id=?',(parent,)).fetchone()[0]==0
