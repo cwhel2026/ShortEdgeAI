@@ -77,7 +77,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 async def protect_research(request: Request, call_next):
     if request.url.path == "/research/infrastructure":
         return await call_next(request)
-    if request.url.path.startswith(("/paper/", "/system/", "/research/", "/live/admin/")):
+    if request.url.path.startswith(("/paper/", "/system/", "/research/", "/live/admin/", "/assistant/")):
         token = os.environ.get("DASHBOARD_TOKEN")
         supplied = request.headers.get("Authorization", "")
         if not token or not secrets.compare_digest(supplied.encode(), ("Bearer "+token).encode()):
