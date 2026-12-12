@@ -552,6 +552,10 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
+                    if owner!=chat and (raw in ("🤖 Edge AI assistant","🧹 New conversation","❌ Cancel strategy draft","✅ Create suggested strategies") or owner in assistant_mode):
+                        assistant_mode.discard(owner)
+                        tg("sendMessage",{"chat_id":owner,"text":"Edge project assistant is restricted to the project owner."})
+                        continue
                     if raw=="🤖 Edge AI assistant":
                         assistant_mode.add(owner)
                         tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI\n\nAsk me about any strategy, result, missed entry, pump-watch setup, live binding, or system behaviour. You can also describe a strategy idea and I’ll turn it into a reviewed forward-test draft.\n\nI use the project’s current data and remember this conversation.","reply_markup":menu_keyboard([["🧹 New conversation","🏠 Main menu"]])})
