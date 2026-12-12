@@ -3,6 +3,7 @@ import math
 import time
 
 def ensure_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS research_prices(symbol TEXT PRIMARY KEY, ts REAL NOT NULL, price REAL NOT NULL)")
     db.execute("""CREATE TABLE IF NOT EXISTS research_fill_evidence(
       trade_id TEXT NOT NULL,leg TEXT NOT NULL,source_symbol TEXT NOT NULL,
       observed_ts REAL NOT NULL,observed_price REAL NOT NULL,trigger_price REAL,
