@@ -3,6 +3,11 @@ import os,time,logging,json,threading,asyncio
 from collections import deque
 from live_accounts import LiveAccounts
 
+# The scanner runs every few seconds, but deploys, API latency and database
+# locks can still make a 60-second window miss a newly-created research entry.
+# Shadow rows are idempotent, so a wider window cannot duplicate them.
+SHADOW_ENTRY_LOOKBACK = 900.0
+
 def scan(store,now=None,contracts=None,quote_provider=None,evidence=None):
     now=time.time() if now is None else now
     db=store.db
@@ -14,13 +19,20 @@ def scan(store,now=None,contracts=None,quote_provider=None,evidence=None):
         # Serialise overlapping deployment replicas; no duplicate sizing decisions.
         if hasattr(db,"conn"):
             if not db.execute("SELECT pg_try_advisory_xact_lock(824612062) AS acquired").fetchone()["acquired"]: return 0
-        rows=db.execute("""SELECT p.telegram_id,p.settings,r.id,r.symbol,r.side,r.entry,r.stop,r.target,r.entry_ts
-            FROM live_preferences p JOIN research_positions r ON r.account_id=p.strategy_id
+        rows=db.execute("""WITH selected AS (
+              SELECT telegram_id,strategy_id,settings FROM live_strategy_preferences
+              UNION ALL
+              SELECT lp.telegram_id,lp.strategy_id,lp.settings FROM live_preferences lp
+              WHERE NOT EXISTS (SELECT 1 FROM live_strategy_preferences sp
+                                WHERE sp.telegram_id=lp.telegram_id AND sp.strategy_id=lp.strategy_id)
+            )
+            SELECT p.telegram_id,p.settings,r.id,r.symbol,r.side,r.entry,r.stop,r.target,r.entry_ts
+            FROM selected p JOIN research_positions r ON r.account_id=p.strategy_id
             JOIN live_users u ON u.telegram_id=p.telegram_id
             WHERE r.exit_ts IS NULL AND r.entry_ts>=? AND r.entry_ts<=?
             AND NOT EXISTS(SELECT 1 FROM live_paused s WHERE s.telegram_id=p.telegram_id)
             AND NOT EXISTS(SELECT 1 FROM live_shadow_signals s WHERE s.telegram_id=p.telegram_id AND s.position_id=r.id)
-            ORDER BY r.entry_ts,r.id LIMIT 500""",(now-60,now)).fetchall()
+            ORDER BY r.entry_ts,r.id LIMIT 500""",(now-SHADOW_ENTRY_LOOKBACK,now)).fetchall()
         if evidence is not None:
             active=[json.loads(r['snapshot']) for r in db.execute('SELECT snapshot FROM live_shadow_signals').fetchall()]
             evidence.watch([s['symbol'].split(':')[-1] for s in active if s.get('independent_exit') and s.get('shadow_exit_ts') is None]+[r['symbol'].split(':')[-1] for r in rows])
