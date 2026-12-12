@@ -2,9 +2,9 @@
 import json
 import time
 
-OPERATIONS=("strategies","strategy","trades","evidence","system","live","equity","batches","market")
+OPERATIONS=("strategies","strategy","trades","evidence","system","live","equity","batches","market","runtime","scanner","exchange","candles","railway")
 TOOLS=[{"type":"function","function":{"name":"read_project","description":
-    "Read authoritative project records. Strategies: search the entire catalogue by ID/name, current or legacy, paginated. Strategy: exact ID/prefix with definition, metrics and lifecycle. Trades: filter by strategy, market, side, status, time. Evidence: historical forward snapshots. System: worker freshness and capacity. Live: owner-only bindings, verification and recorded order states (not proof of exchange fills). Equity: recorded equity history for strategy. Batches: generation history. Market: latest stored marks by symbol. Use multiple queries as needed, not guesses.",
+    "Read authoritative project records. Strategies: search the entire catalogue by ID/name, current or legacy, paginated. Strategy: exact ID/prefix with definition, metrics and lifecycle. Trades: filter by strategy, market, side, status, time. Evidence: historical forward snapshots. System: worker freshness and capacity. Live: owner-only bindings, verification and recorded order states (not proof of exchange fills). Equity: recorded equity history for strategy. Batches: generation history. Market: latest stored marks by symbol. Runtime: Redis feed, queue metrics, heartbeats and partition leases. Scanner: exact strategy diagnostic and pending signals. Exchange: owner-only authenticated poller snapshot and freshness. Candles: stored coverage by market and venue. Railway: deployment inventory or classified recent runtime logs for exact service name in query, if configured. Use multiple queries as needed, not guesses.",
     "parameters":{"type":"object","properties":{"operation":{"type":"string","enum":list(OPERATIONS)},
       "strategy_id":{"type":"string"},"query":{"type":"string"},"symbol":{"type":"string"},
       "side":{"type":"string","enum":["long","short"]},"status":{"type":"string","enum":["all","open","closed"]},
@@ -56,7 +56,16 @@ def read_project(db,owner,args):
         raise ValueError("Invalid page")
     scope=args.get("scope","current")
     result={"operation":op,"observed_ts":time.time()}
-    if op in ("strategies","strategy"):
+    if op in ("runtime","scanner","exchange","candles"):
+        import assistant_diagnostics as diag
+        if op=="runtime": result.update(diag.runtime(db))
+        elif op=="scanner": result.update(diag.scanner(db,args.get("strategy_id")))
+        elif op=="exchange": result.update(diag.exchange(db,owner))
+        else: result.update(diag.candles(db,args.get("symbol")))
+    elif op=="railway":
+        from assistant_railway import observe
+        result.update(observe(args.get("query")))
+    elif op in ("strategies","strategy"):
         from assistant_service import STRATEGY_SQL,STRATEGY_GROUP
         where=[]; params=[]
         if op=="strategy":
