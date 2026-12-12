@@ -505,6 +505,11 @@ def main():
                         fresh=event_id not in recovered_ids and entry_is_fresh(trade.ts,time.time())
                         if not fresh:
                             stale_entries+=1
+                        if event_id in recovered_ids:
+                            worker.heartbeat()
+                            if run_dynamic: dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True,recovery_only=True)
+                            count+=1
+                            continue
                         if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
                             worker.observe(symbol,trade)
                         else:
