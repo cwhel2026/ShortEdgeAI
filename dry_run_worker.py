@@ -29,7 +29,8 @@ def scan(store,now=None,contracts=None,quote_provider=None,evidence=None):
             SELECT p.telegram_id,p.settings,r.id,r.symbol,r.side,r.entry,r.stop,r.target,r.entry_ts
             FROM selected p JOIN research_positions r ON r.account_id=p.strategy_id
             JOIN live_users u ON u.telegram_id=p.telegram_id
-            WHERE r.exit_ts IS NULL AND r.entry_ts>=? AND r.entry_ts<=?
+            WHERE NOT EXISTS(SELECT 1 FROM research_retired retired WHERE retired.id=r.account_id AND retired.reason='superseded_exact_inverse_v1')
+            AND r.exit_ts IS NULL AND r.entry_ts>=? AND r.entry_ts<=?
             AND NOT EXISTS(SELECT 1 FROM live_paused s WHERE s.telegram_id=p.telegram_id)
             AND NOT EXISTS(SELECT 1 FROM live_shadow_signals s WHERE s.telegram_id=p.telegram_id AND s.position_id=r.id)
             ORDER BY r.entry_ts,r.id LIMIT 500""",(now-SHADOW_ENTRY_LOOKBACK,now)).fetchall()
