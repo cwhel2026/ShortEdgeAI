@@ -424,8 +424,6 @@ class DynamicWorker:
                 continue
             missing=set(frames)-ready
             if missing:
-                counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
-                counts["missing"]+=1
                 self.record_reverse_activity(account,symbol,ts,"warming_frames",
                     ", ".join(f"{frame}s" for frame in sorted(missing)))
 
@@ -650,6 +648,8 @@ class DynamicWorker:
             # every other market routed to the same strategy).
             missing = missing_by_account[account]
             if missing:
+                counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
+                counts["missing"]+=1
                 self.record_reverse_activity(
                     account, symbol, ts, "missing_indicators", ", ".join(sorted(missing))
                 )
