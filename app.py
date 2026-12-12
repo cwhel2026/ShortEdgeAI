@@ -530,13 +530,18 @@ def reverse_strategy(strategy_id:str):
             # Reversal is a one-to-one operation.  Repeated taps, Telegram
             # retries, or dashboard refreshes must return the existing child;
             # they must never generate another batch of strategies.
-            existing=db.execute("""
-                SELECT s.id,a.balance FROM strategy_registry s
+            children=db.execute("""
+                SELECT s.id,s.definition,a.balance FROM strategy_registry s
                 JOIN research_accounts a ON a.id=s.id
                 WHERE s.parent_id=?
-                ORDER BY s.created_ts,s.id LIMIT 1
-            """,(strategy_id,)).fetchone()
+                ORDER BY s.created_ts,s.id
+            """,(strategy_id,)).fetchall()
+            # A clone or evolved child is not necessarily a reversal.
+            existing=next((row for row in children if json.loads(row["definition"]).get("reverse_of")==strategy_id),None)
             if existing:
+                # An explicit repeat of Reverse restores the promised parent
+                # entry pause, but never modifies already open positions.
+                db.execute("INSERT INTO research_paused VALUES(?) ON CONFLICT DO NOTHING",(strategy_id,))
                 log.info("REVERSE IDEMPOTENT | parent=%s child=%s created=0",strategy_id[:12],existing["id"][:12])
                 return {**read_status(db,existing["id"],strategy_id),"created":False,"balance":existing["balance"]}
             spec=reverse_spec(json.loads(source["definition"]),strategy_id)

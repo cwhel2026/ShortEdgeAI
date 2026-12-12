@@ -587,11 +587,7 @@ class DynamicWorker:
         if pump_level.get("phase") in ("top_confirmed", "slowing"):
             for account, (spec, _) in self.catalog.items():
                 execution=spec.get("execution", {})
-                text=(str(spec.get("name", ""))+" "+str(spec.get("hypothesis", ""))).lower()
-                pump_strategy=(execution.get("market")=="pump_swings" or
-                    (spec.get("direction")=="short" and
-                     (float(execution.get("leverage",0) or 0)==5 or
-                      any(word in text for word in ("pump", "sniper", "retracement", "reversal")))))
+                pump_strategy=execution.get("market")=="pump_swings"
                 if pump_strategy and market_allowed(spec):
                     candidates.add(account)
         for account in self.reverse_created.keys() & self.routing_index.candidate_ids(changed):
@@ -619,11 +615,7 @@ class DynamicWorker:
         def pump_track_for(account):
             spec=self.catalog.get(account,(None,None))[0] or {}
             execution=spec.get("execution",{})
-            text=(str(spec.get("name", ""))+" "+str(spec.get("hypothesis", ""))).lower()
-            return (execution.get("market")=="pump_swings" or
-                        (spec.get("direction")=="short" and
-                         (float(execution.get("leverage",0) or 0)==5 or
-                          any(word in text for word in ("pump", "sniper", "retracement", "reversal")))))
+            return execution.get("market")=="pump_swings"
 
         def pump_override(account):
             spec=self.catalog.get(account,(None,None))[0] or {}
@@ -656,6 +648,8 @@ class DynamicWorker:
             # every other market routed to the same strategy).
             missing = missing_by_account[account]
             if missing:
+                counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
+                counts["missing"]+=1
                 self.record_reverse_activity(
                     account, symbol, ts, "missing_indicators", ", ".join(sorted(missing))
                 )
@@ -717,10 +711,7 @@ class DynamicWorker:
             execution=spec.get("execution",{})
             pump_level=pump_level_for(symbol)
             pump_phase=pump_level.get("phase")
-            pump_track=(execution.get("market")=="pump_swings" or
-                         (spec.get("direction")=="short" and
-                          (float(execution.get("leverage",0) or 0)==5 or
-                           any(word in (str(spec.get("name", ""))+" "+str(spec.get("hypothesis", ""))).lower() for word in ("pump", "sniper", "retracement", "reversal")))))
+            pump_track=execution.get("market")=="pump_swings"
             pump_trigger=(pump_track
                 and pump_phase in ("top_confirmed","slowing")
                 and (execution.get("pump_target","half_retrace") in ("half_retrace","fixed")))

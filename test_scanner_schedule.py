@@ -107,7 +107,14 @@ def test_missing_symbol_indicators_skip_admission_query(tmp_path, monkeypatch):
                    {("_bar_end", 60): ts - 1},
                    allow_entries=True, catalog_refreshed=True)
     assert calls == [()]
-    assert worker.capacity.state_of("a")[0] == "awaiting_indicators"
+    # Missing indicators on one symbol must not suspend other symbols.
+    assert worker.capacity.state_of("a")[0] == "active_forward_test"
+    assert worker.evaluation_counts["a"]["missing"] == 1
+    worker.observe("BITUNIX:ETHUSDT", ts+1, 100.0,
+                   {("_bar_end", 60): ts, ("rsi", 60): 20},
+                   allow_entries=True, catalog_refreshed=True)
+    assert calls[-1] == ("a",)
+    assert worker.pending("BITUNIX:ETHUSDT")
     worker.db.close()
 
 
