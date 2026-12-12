@@ -789,6 +789,10 @@ def poll():
                                     f"Win: {100*m['win_rate']:.1f}%" if m["win_rate"] is not None else "Win: Pending",
                                     f"Closed {m['closed']} · Open {m['open']} · PF {m['profit_factor']:.2f}" if m["profit_factor"] is not None else f"Closed {m['closed']} · Open {m['open']} · PF unavailable",
                                     f"Net ${m['net_pnl_before_funding']:+.2f} · UTC today ${m['pnl_today']:+.2f}",""])
+                            if sort in ("expectancy","drawdown","week","month"):
+                                from leaderboard_sort import METRICS
+                                for i,x in reversed(list(enumerate(shown))):
+                                    v=x["metrics"].get(METRICS[sort]); lines.insert(5+6*i+5,SORTS[sort]+": "+("Unavailable" if v is None else f"${v:+.2f}"))
                             if not shown: lines.append("No strategies match this filter.")
                             def rank_label(s=scope,k=sort,o=order,n=minimum,p=1):
                                 return f"Rank: {s} {k} {o} {n} {p}"
@@ -810,6 +814,8 @@ def poll():
                             response.raise_for_status(); d=response.json(); counts=d["status_counts"]
                             lines=["🔎 PRICE TRACKING AUDIT",f"Open paper positions: {d['open_positions']}",f"Fresh: {counts['fresh']} · Missing: {counts['missing']} · Stale/invalid: {counts['stale_or_invalid']}","Venue coverage: "+str(d["venues"])]
                             lines.extend(f"{p['symbol']} · {p['strategy_id'][:12]} · {p['mark_status']}" for p in d["problem_positions"][:12])
+                            gaps=d.get("recorded_binance_gaps")
+                            lines.append("Recorded Binance cursor gaps: "+("Unavailable" if gaps is None else str(len(gaps))))
                             lines.append(d["note"])
                             tg("sendMessage",{"chat_id":owner,"text":"\n".join(lines)[:3900]})
                         except Exception:
