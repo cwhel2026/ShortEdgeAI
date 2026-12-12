@@ -76,6 +76,8 @@ def top5_24_7_strategies(db):
     for row in rows:
         execution=(row.get("definition") or {}).get("execution",{})
         if execution.get("daily_max")==0 and execution.get("max_positions")==3:
+            from cohort_scan import read_status
+            row["scanner"]=read_status(db,row["id"])
             cohort.append(row)
     return cohort
 
@@ -98,7 +100,12 @@ def format_top5_cohort(rows):
         if len(label)>120: label=label[:117]+"..."
         lines.extend([f"{i}. {label}",f"ID: {row['id'][:12]} · source: {row['parent_id'][:12]}",
             f"Balance: ${row['balance']:,.2f} · Return: {row['return_pct']:+.2f}%",
-            f"Realised P&L: ${row['net_pnl']:+,.2f} · Closed: {row['closed']} · Open: {row['open']}",""])
+            f"Realised P&L: ${row['net_pnl']:+,.2f} · Closed: {row['closed']} · Open: {row['open']}"])
+        scan=row.get("scanner") or {}
+        lines.append("Scanner: "+scan.get("reason","awaiting worker confirmation").replace("_"," "))
+        if scan.get("reason")!="scanner_status_stale" and scan.get("activity_ts") and 0<=time.time()-scan["activity_ts"]<=300:
+            lines.append("Last check: "+str(scan.get("outcome") or "unknown").replace("_"," ")+(" · "+str(scan["symbol"]) if scan.get("symbol") else ""))
+        lines.append("")
     lines.append("Paper results only. No minimum sample filter applied to this existing cohort; funding is not modelled.")
     if len(rows)!=5:
         lines.append("The database does not contain exactly five matching accounts; showing the actual matching cohort.")
