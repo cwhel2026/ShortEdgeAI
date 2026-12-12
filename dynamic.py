@@ -624,12 +624,8 @@ class DynamicWorker:
             return (pump_track_for(account) and level.get("phase") in ("top_confirmed","slowing")
                     and execution.get("pump_target","half_retrace") in ("half_retrace","fixed"))
         missing_by_account={
-            # Pump strategies use the dedicated pump/reversal feed as their
-            # primary signal. Do not hold them behind unrelated indicator
-            # warm-up (RSI/FVG/volume) requirements; phase confirmation below
-            # remains the entry gate.
-            account: set() if pump_track_for(account) else
-                FeatureDependencyGraph.missing_labels(
+            # All strategies require their declared indicators, including pump tracks.
+            account: FeatureDependencyGraph.missing_labels(
                     self.routing_index.features.get(account,set()),features)
             for account in candidates
         }
@@ -680,7 +676,7 @@ class DynamicWorker:
             if not market_allowed(spec): continue
             scalp=(spec.get("hold_seconds") or 3153600000)<=300
             times=[features.get(("_bar_end",frame),-1) for frame in frames]
-            if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)) and not pump_track_for(account):
+            if any(t<0 or t>ts or ts-t>=frame for frame,t in zip(frames,times)):
                 self.record_reverse_activity(account,symbol,ts,"stale_bars")
                 counts["stale"]+=1
                 continue
@@ -705,9 +701,7 @@ class DynamicWorker:
             self.clocks[key]=event
             side=self.sequential_direction(account,symbol,ts,spec,features) if spec.get("sequence") else compiled_direction(self.compiled[account],features)
             # Pump-watch candidates have their own hourly reversal trigger.
-            # The generated strategy still controls risk/targets, but a
-            # confirmed top or armed slowing setup must not be blocked by
-            # unrelated indicator rules on the live Bitunix tick.
+            # The reversal phase complements the declared indicator rules.
             execution=spec.get("execution",{})
             pump_level=pump_level_for(symbol)
             pump_phase=pump_level.get("phase")
@@ -718,9 +712,10 @@ class DynamicWorker:
             if pump_track:
                 log.info("PUMP WATCH CHECK | strategy=%s symbol=%s phase=%s target=%s rule_side=%s",
                          account[:12],symbol,pump_phase,execution.get("pump_target"),side)
-            if not side and pump_trigger:
-                side="short"
-                log.info("PUMP WATCH TRIGGER | strategy=%s symbol=%s phase=%s",account[:12],symbol,pump_phase)
+            # The pump phase is an additional gate, never a substitute for
+            # the strategy's own entry conditions.
+            if pump_track and (not pump_trigger or side!="short"):
+                side=None
             if not side:
                 self.record_reverse_activity(account,symbol,ts,"entry_rules_unmatched")
                 counts["no_match"]+=1
