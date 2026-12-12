@@ -47,3 +47,41 @@ def test_clear_history_cancels_pending_drafts(tmp_path):
     assistant_service.clear_history(path,"123")
     db=sqlite3.connect(path)
     assert db.execute("SELECT status FROM assistant_drafts").fetchone()[0]=="cancelled"
+
+
+def test_top5_cohort_is_persistent_and_excludes_legacy_accounts(tmp_path,monkeypatch):
+    path=database(tmp_path)
+    f=Factory(path)
+    base=f.db.execute("SELECT id,definition FROM strategy_registry").fetchone()
+    parent=base["id"]
+    spec=json.loads(base["definition"])
+    clone=f.register(dict(spec,execution={"daily_max":0,"max_positions":3}),"24/7 top-5 clone of "+parent[:12]+": Test original",parent)
+    legacy=f.register(dict(spec,target_pct=.09),"Legacy high balance")
+    f.db.execute("INSERT INTO research_accounts VALUES(?,?,?)",(clone,1000,990))
+    f.db.execute("INSERT INTO research_accounts VALUES(?,?,?)",(legacy,10000,10027.76))
+    f.db.execute("INSERT INTO research_positions VALUES(?,?,?,?)",("trade",clone,100,-10))
+    f.db.commit()
+    ctx=assistant_service.project_context(f.db,"123")
+    assert ctx["best_and_worst_strategies"][0]["id"]==parent
+    assert ctx["best_and_worst_strategies"][0]["open"]==0
+    assert [x["id"] for x in ctx["legacy_strategies"]]==[legacy]
+    assert [x["id"] for x in ctx["top5_24_7_strategies"]]==[clone]
+    f.db.close()
+    def no_model(*args,**kwargs):
+        raise AssertionError("Factual cohort lookup must not use the model")
+    monkeypatch.setattr(assistant_service.httpx,"post",no_model)
+    result=assistant_service.chat(path,"123","Lost my top 5 strategy's that have no min trades how they currently doing")
+    assert clone[:12] in result["answer"]
+    assert legacy[:12] not in result["answer"]
+    assert "$990.00" in result["answer"]
+    assert "-1.00%" in result["answer"]
+    assert "Closed: 1" in result["answer"]
+    assert result["draft_id"] is None
+
+
+def test_empty_cohort_does_not_substitute_other_accounts(tmp_path):
+    path=database(tmp_path)
+    result=assistant_service.chat(path,"123","Show my top 5 unlimited daily trades strategies")
+    assert "No matching" in result["answer"]
+    assert result["draft_id"] is None
+    assert not assistant_service.is_top5_cohort_query("Recreate top 5 24/7")
