@@ -19,6 +19,7 @@ The dedicated 24/7 top-five strategies are the existing recreated clone cohort, 
 by account balance. Use top5_24_7_strategies for questions about that cohort; never substitute other
 strategies. Current paper accounts start at $1,000; legacy accounts are separate. Rank current accounts
 by percentage return, not total balance. Strategy definitions may only change by explicit owner action.
+Exact reverse contract: retain ALL original indicator rules, operators, values, timeframes, sequence stages and market filters. Original long signal becomes short; original short signal becomes long. Swap original SL and TP distances (and ATR stop/target multiples). Never invert EMA or Fibonacci thresholds, never substitute opposite indicators. Existing legacy reversals may NOT follow the current contract; use the reversals query to check their stored parent/child definitions. Do not claim old reversals were corrected or that simulated fills match exactly. Trailing/breakeven and dedicated pump reversals are unsupported by the exact contract.
 You may suggest new forward-test strategies. When the user clearly wants strategies created, include a
 generation_config; otherwise it must be null. Creation always needs a separate Telegram confirmation.
 The generator supports direction ai/long/short/both; style mixed/scalp/intraday/swing; strictness

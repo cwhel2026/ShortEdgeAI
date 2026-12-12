@@ -2,14 +2,14 @@ import pytest
 
 from factory import reverse_spec, canonical
 
-def test_reverse_preserves_rules_and_risk_distances():
+def test_reverse_preserves_rules_and_swaps_exit_distances():
     rule={"feature":"body_pct","frame":60,"op":">","value":0.01}
     spec={"direction":"long","entries":{"long":[rule]},"stop_pct":0.03,"target_pct":0.06}
     reverse=reverse_spec(spec,"a"*64)
     assert reverse["direction"]=="short"
     assert reverse["entries"]=={"short":[rule]}
-    assert reverse["stop_pct"]==spec["stop_pct"]
-    assert reverse["target_pct"]==spec["target_pct"]
+    assert reverse["stop_pct"]==spec["target_pct"]
+    assert reverse["target_pct"]==spec["stop_pct"]
     assert spec["direction"]=="long"
     assert canonical(reverse)!=canonical(spec)
 
@@ -135,8 +135,8 @@ def test_reverse_http_creation_retry_and_forward_fill(tmp_path, monkeypatch, rev
     assert detail["definition"]["execution"] == spec["execution"]
     trade, = detail["open_positions"]
     assert trade["side"] == "short"
-    assert trade["stop"] / trade["entry"] == pytest.approx(1.03)
-    assert trade["target"] / trade["entry"] == pytest.approx(.94)
+    assert trade["stop"] / trade["entry"] == pytest.approx(1.06)
+    assert trade["target"] / trade["entry"] == pytest.approx(.97)
     status = client.get(status_url).json()
     assert status["trade_count"] == 1
     assert status["scanner"]["outcome"] == "entry_filled"
@@ -175,7 +175,7 @@ def test_reverse_waits_for_capacity_without_evicting_unrelated_scanner(tmp_path,
     worker.db.close()
 
 
-def test_reverse_preserves_atr_multipliers_and_sequence():
+def test_reverse_swaps_atr_multipliers_and_preserves_sequence():
     rule = {"feature": "body_pct", "frame": 60, "op": ">", "value": 1}
     setup = {"feature": "rsi", "frame": 300, "op": "<", "value": 30}
     original = {
@@ -186,7 +186,7 @@ def test_reverse_preserves_atr_multipliers_and_sequence():
     reverse = reverse_spec(original, "b" * 64)
     assert reverse["entries"] == {"long": [rule]}
     assert reverse["sequence"] == {"long": [[setup]]}
-    assert reverse["management"] == original["management"]
+    assert reverse["management"] == {"atr_frame":900,"atr_stop_multiple":4,"atr_target_multiple":2}
 
 
 def test_reverse_borrows_blocked_slot_and_both_positions_remain_monitored(tmp_path, monkeypatch):
@@ -223,10 +223,10 @@ def test_reverse_borrows_blocked_slot_and_both_positions_remain_monitored(tmp_pa
     worker.refresh_catalog()
     assert set(worker.catalog) == set(worker.routing_index.specs) == {"unrelated"}
 
-    # The current reverse contract retains the original 6% target distance.
-    worker.observe(symbol, ts+3, 96, {}, allow_entries=False)
+    # The inverse target is the original 3% stop distance.
+    worker.observe(symbol, ts+3, 98, {}, allow_entries=False)
     assert worker.db.execute("SELECT reason FROM research_positions WHERE id=?", (trade["id"],)).fetchone()[0] is None
-    worker.observe(symbol, ts+4, 93, {}, allow_entries=False)
+    worker.observe(symbol, ts+4, 96, {}, allow_entries=False)
     assert worker.db.execute("SELECT reason FROM research_positions WHERE id=?", (trade["id"],)).fetchone()[0] == "target"
     worker.db.close()
 
@@ -279,4 +279,84 @@ def test_reverse_does_not_return_non_reverse_child(tmp_path, monkeypatch):
     worker.ledger.account(ordinary)
     child = client.post(f"/research/strategies/{parent}/reverse").raise_for_status().json()
     assert child["created"] and child["id"] != ordinary
+    worker.db.close()
+
+
+def test_both_direction_signals_use_exact_same_indicator_values():
+    from dynamic import direction,compiled_direction,compile_entries
+    long=[{"feature":"ema_distance","frame":60,"op":">","value":0},{"feature":"fib_retracement","frame":60,"op":"<=","value":.382}]
+    short=[{"feature":"rsi","frame":300,"op":">=","value":70}]
+    original={"direction":"both","entries":{"long":long,"short":short},"stop_pct":.02,"target_pct":.05}
+    rev=reverse_spec(original,"c"*64)
+    assert rev["entries"]=={"short":long,"long":short}
+    for values,wanted,opposite in [
+        ({("ema_distance",60):1,("fib_retracement",60):.3,("rsi",300):50},"long","short"),
+        ({("ema_distance",60):-1,("fib_retracement",60):.7,("rsi",300):75},"short","long"),
+        ({("ema_distance",60):-1,("fib_retracement",60):.7,("rsi",300):50},None,None),
+        ({("ema_distance",60):1,("fib_retracement",60):.3,("rsi",300):75},None,None),
+    ]:
+        assert direction(original,values)==wanted
+        assert compiled_direction(compile_entries(rev),values)==opposite
+    assert rev["stop_pct"]==.05 and rev["target_pct"]==.02
+
+@pytest.mark.parametrize("management",[{"trail_pct":.01},{"breakeven_trigger_pct":.02}])
+def test_reverse_rejects_unsupported_exact_dynamic_exit( management):
+    spec={"direction":"long","entries":{"long":[{"feature":"rsi","frame":60,"op":"<","value":30}]},"stop_pct":.03,"target_pct":.06,"management":management}
+    with pytest.raises(ValueError,match="Exact reversal"):
+        reverse_spec(spec,"a"*64)
+
+
+def test_legacy_reversal_is_detected_not_rewritten(tmp_path,monkeypatch):
+    import json
+    from factory import Factory
+    from assistant_queries import read_project
+    client,worker,parent,spec=setup_strategy(tmp_path,monkeypatch)
+    legacy={**spec,"direction":"short","entries":{"short":spec["entries"]["long"]},"reverse_of":parent}
+    f=Factory(str(tmp_path/"reverse.db"))
+    child=f.register(legacy,"Legacy reversal",parent_id=parent)
+    f.db.close()
+    worker.activate(child,legacy)
+    before=worker.db.execute("SELECT definition FROM strategy_registry WHERE id=?",(child,)).fetchone()[0]
+    report=read_project(worker.db,"owner",{"operation":"reversals","strategy_id":child})
+    assert report["rows"][0]["contract"]["status"]=="legacy_mismatch"
+    assert report["rows"][0]["contract"]["different_fields"]==["stop_pct","target_pct"]
+    response=client.post(f"/research/strategies/{parent}/reverse")
+    assert response.status_code==409
+    assert worker.db.execute("SELECT definition FROM strategy_registry WHERE id=?",(child,)).fetchone()[0]==before
+    assert worker.db.execute("SELECT count(*) FROM research_accounts").fetchone()[0]==2
+    worker.db.close()
+
+
+def test_owner_migration_archives_old_and_preserves_trades(tmp_path,monkeypatch,reverse_database):
+    import json,time
+    from factory import Factory,reverse_spec,canonical
+    from reverse_migration import migrate,ARCHIVE_REASON
+    client,worker,parent,spec=setup_strategy(tmp_path,monkeypatch,database_url=reverse_database)
+    path=reverse_database or str(tmp_path/"reverse.db")
+    legacy={**spec,"direction":"short","entries":{"short":spec["entries"]["long"]},"reverse_of":parent}
+    f=Factory(path)
+    child=f.register(legacy,"Legacy inverse",parent_id=parent)
+    f.db.close()
+    worker.activate(child,legacy)
+    ts=time.time()
+    assert worker.ledger.open("old-position",child,"BITUNIX:BTCUSDT","short",ts-1,100,1,.06,103,94,ts+1000,execution=spec["execution"])
+    db=worker.db
+    db.execute("INSERT INTO research_paused VALUES(?) ON CONFLICT DO NOTHING",(parent,))
+    db.commit()
+    old_account=dict(db.execute("SELECT * FROM research_accounts WHERE id=?",(child,)).fetchone())
+    old_trade=dict(db.execute("SELECT * FROM research_positions WHERE id='old-position'").fetchone())
+    report=migrate(db,ts)
+    assert report["examined"]==1 and report["replaced"]==1 and report["replacement_active"]==1
+    assert report==migrate(db,ts+1)
+    item=db.execute("SELECT * FROM reverse_migration_items WHERE old_id=?",(child,)).fetchone()
+    new=item["replacement_id"]
+    assert new!=child
+    assert db.execute("SELECT reason FROM research_retired WHERE id=?",(child,)).fetchone()[0]==ARCHIVE_REASON
+    assert not db.execute("SELECT 1 FROM dynamic_active WHERE id=?",(child,)).fetchone()
+    assert db.execute("SELECT definition FROM dynamic_active WHERE id=?",(new,)).fetchone()[0]==canonical(reverse_spec(spec,parent))
+    assert dict(db.execute("SELECT * FROM research_accounts WHERE id=?",(child,)).fetchone())==old_account
+    assert dict(db.execute("SELECT * FROM research_positions WHERE id='old-position'").fetchone())==old_trade
+    assert db.execute("SELECT balance FROM research_accounts WHERE id=?",(new,)).fetchone()[0]==1000
+    assert client.post(f"/research/strategies/{parent}/reverse").raise_for_status().json()["id"]==new
+    assert db.execute("SELECT count(*) FROM research_accounts").fetchone()[0]==3
     worker.db.close()

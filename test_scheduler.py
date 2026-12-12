@@ -9,6 +9,8 @@ def test_scheduler_never_creates_or_replaces_strategies(monkeypatch, legacy_flag
     monkeypatch.setenv("OPENAI_API_KEY", "unused")
     monkeypatch.setenv("STRATEGY_MODEL", "unused")
     calls = []
+    migrations = []
+    monkeypatch.setattr("reverse_migration.run", lambda path: migrations.append(path))
     monkeypatch.setattr(scheduler, "generate", lambda *args: calls.append(args))
     monkeypatch.setattr(scheduler, "repair_reversals", lambda *args: calls.append(args))
     monkeypatch.setattr(scheduler, "retire_overexposed", lambda path: [])
@@ -23,3 +25,4 @@ def test_scheduler_never_creates_or_replaces_strategies(monkeypatch, legacy_flag
     with pytest.raises(SystemExit):
         scheduler.main()
     assert not calls
+    assert len(migrations)==1
