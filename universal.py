@@ -29,6 +29,8 @@ class UniversalLedger:
         CREATE UNIQUE INDEX IF NOT EXISTS research_one_open
           ON research_positions(account_id,symbol) WHERE exit_ts IS NULL;
         """)
+        from price_integrity import ensure_schema
+        ensure_schema(self.db)
         from research_reverse import DDL
         self.db.execute(DDL)
         self.db.commit()
@@ -48,7 +50,7 @@ class UniversalLedger:
         with self.db:
             self.db.execute("INSERT INTO research_accounts VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",(id,balance,balance,max_exposure))
 
-    def open(self,id,account,symbol,side,ts,price,qty,fee,stop,target,expires,execution=None):
+    def open(self,id,account,symbol,side,ts,price,qty,fee,stop,target,expires,execution=None,price_evidence=None):
         from factory import validate_execution
         config=validate_execution(execution or {})
         leverage=config.get("leverage",10)
@@ -121,13 +123,15 @@ class UniversalLedger:
                 if cur.rowcount!=1:
                     self._log_rejection(account,"duplicate_fill")
                     return False
+                from price_integrity import record
+                record(self.db,id,"entry",price_evidence,price)
                 self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/leverage,leverage))
                 self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))
                 return True
             finally:
                 release_strategy_account_lock(entry_lock)
 
-    def close(self,id,ts,price,fee,funding,reason):
+    def close(self,id,ts,price,fee,funding,reason,price_evidence=None):
         if not all(math.isfinite(x) for x in (ts,price,fee,funding)) or price<=0 or fee<0 or not reason:
             raise ValueError("Invalid exit")
         with self.db:
@@ -141,6 +145,8 @@ class UniversalLedger:
             if cur.rowcount!=1:
                 return False
             self.db.execute("UPDATE research_accounts SET balance=balance+? WHERE id=?",(gross-fee-funding,p["account_id"]))
+            from price_integrity import record
+            record(self.db,id,"exit",price_evidence,price)
             from research_stats_incremental import record_close
             from research_evolution import refresh_profile
             record_close(self.db,p["account_id"],net,now=ts)
