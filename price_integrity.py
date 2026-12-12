@@ -34,7 +34,7 @@ def mark_details(position,mark,now,max_age=30):
         target_distance_pct=100*sign*(position["target"]-price)/price)
     return result
 
-def open_price_audit(db,now=None):
+def open_price_audit(db,now=None,include_gap_records=False):
     now=time.time() if now is None else now
     rows=db.execute("""SELECT p.*,m.ts AS mark_ts,m.price AS mark FROM research_positions p
        LEFT JOIN research_prices m ON m.symbol=p.symbol WHERE p.exit_ts IS NULL ORDER BY p.entry_ts,p.id""").fetchall()
@@ -48,6 +48,20 @@ def open_price_audit(db,now=None):
         venue=info["price_source"]; venues[venue]=venues.get(venue,0)+1
         if status!="fresh" and len(problems)<100:
             problems.append({"id":p["id"],"strategy_id":p["account_id"],"symbol":p["symbol"],**info})
-    return {"observed_ts":now,"open_positions":len(rows),"status_counts":counts,"venues":venues,
+    gaps=None
+    if include_gap_records:
+        import os
+        url=os.environ.get("REDIS_URL")
+        if url:
+            try:
+                import redis
+                bus=redis.Redis.from_url(url,decode_responses=True,socket_timeout=2,socket_connect_timeout=2)
+                try:
+                    keys=sorted({"shortedge:trade_cursor:"+p["symbol"] for p in rows if p["symbol"].startswith("BINANCE:")})
+                    values=bus.hmget("shortedge:price_gaps",keys) if keys else []
+                    gaps=[{"symbol":k.split("shortedge:trade_cursor:",1)[1],"last_detected_cursor_gap":v} for k,v in zip(keys,values) if v]
+                finally: bus.close()
+            except Exception: pass
+    return {"recorded_binance_gaps":gaps,"observed_ts":now,"open_positions":len(rows),"status_counts":counts,"venues":venues,
             "problem_positions":problems,"problems_truncated":sum(counts.values())-counts["fresh"]>len(problems),
             "note":"Fresh marks do not prove gap-free tick coverage. Historical simulated fills are not exchange fills."}
