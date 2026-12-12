@@ -167,6 +167,10 @@ class LiveAccounts:
         }
 
     def configure(self,owner,strategy,capital,risk,leverage,positions,loss,sizing_mode="risk_based",sizing_value=None):
+        return self.configure_many(owner,[strategy],capital,risk,leverage,positions,loss,sizing_mode,sizing_value)[0]
+
+    def configure_many(self,owner,strategies,capital,risk,leverage,positions,loss,sizing_mode="risk_based",sizing_value=None,*,existing_only=False):
+        """Validate the entire selection before writing; serialize writes per owner."""
         import math,json
         if not self.member(owner): raise ValueError("Not enrolled")
         if type(leverage) is not int or type(positions) is not int: raise ValueError("Leverage and positions must be integers")
@@ -177,20 +181,39 @@ class LiveAccounts:
             raise ValueError("Invalid fixed size")
         if sizing_mode=="account_pct" and (sizing_value is None or not math.isfinite(float(sizing_value)) or not 0<float(sizing_value)<=100):
             raise ValueError("Invalid account percentage")
-        row=self.db.execute("SELECT initial_balance FROM research_accounts WHERE id=?",(strategy,)).fetchone()
-        if not row or row["initial_balance"]!=1000: raise ValueError("Unknown strategy")
-        if self.db.execute("SELECT 1 FROM research_retired WHERE id=? UNION SELECT 1 FROM research_paused WHERE id=?",(strategy,strategy)).fetchone():
-            raise ValueError("Strategy is paused or retired")
+        from live_binding_identity import identities
+        owner=str(owner)
+        strategies=list(dict.fromkeys(strategies))
+        if not strategies:
+            raise ValueError("Select at least one strategy")
         settings={"capital":capital,"risk_pct":risk,"leverage":leverage,"max_positions":positions,"daily_loss_pct":loss,
                   "sizing_mode":sizing_mode,"sizing_value":None if sizing_value is None else float(sizing_value),"execution_enabled":False}
         now=time.time()
         with self.db:
-            self.db.execute("""INSERT INTO live_strategy_preferences VALUES(?,?,?,?,?)
-              ON CONFLICT(telegram_id,strategy_id) DO UPDATE SET settings=excluded.settings,updated_ts=excluded.updated_ts""",
-              (str(owner),strategy,json.dumps(settings),now,now))
-            # Legacy/current pointer retained for backwards compatibility.
-            self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(str(owner),strategy,json.dumps(settings)))
-        return {"settings":settings,"strategy_id":strategy,"live_execution_intent":strategy,"execution_enabled":self._execution_enabled(owner),"note":"Strategy is armed only after explicit activation; the worker still requires fresh exchange state and verified protection before each order."}
+            # A row write serializes concurrent configuration for the same owner
+            # on PostgreSQL and obtains a write lock on SQLite.
+            self.db.execute("UPDATE live_users SET created_ts=created_ts WHERE telegram_id=?",(owner,))
+            existing={row["strategy_id"] for row in self.strategy_preferences(owner)}
+            if existing_only and not set(strategies)<=existing:
+                raise ValueError("Existing assignment no longer available")
+            keys=identities(self.db,existing|set(strategies))
+            seen={keys[sid] for sid in existing if sid in keys}
+            for strategy in strategies:
+                row=self.db.execute("SELECT initial_balance FROM research_accounts WHERE id=?",(strategy,)).fetchone()
+                if not row or row["initial_balance"]!=1000: raise ValueError("Unknown strategy")
+                if self.db.execute("SELECT 1 FROM research_retired WHERE id=? UNION SELECT 1 FROM research_paused WHERE id=?",(strategy,strategy)).fetchone():
+                    raise ValueError("Strategy is paused or retired")
+                if strategy not in existing and strategy in keys:
+                    key=keys[strategy]
+                    if key in seen:
+                        raise ValueError("An equivalent strategy is already assigned or selected")
+                    seen.add(key)
+            for strategy in strategies:
+                self.db.execute("""INSERT INTO live_strategy_preferences VALUES(?,?,?,?,?)
+                  ON CONFLICT(telegram_id,strategy_id) DO UPDATE SET settings=excluded.settings,updated_ts=excluded.updated_ts""",
+                  (owner,strategy,json.dumps(settings),now,now))
+                self.db.execute("INSERT INTO live_preferences VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET strategy_id=excluded.strategy_id,settings=excluded.settings",(owner,strategy,json.dumps(settings)))
+        return [{"settings":settings,"strategy_id":strategy,"live_execution_intent":strategy,"execution_enabled":self._execution_enabled(owner),"note":"Configuration does not change activation; exchange safeguards remain required."} for strategy in strategies]
 
     def strategy_preferences(self, owner):
         import json
