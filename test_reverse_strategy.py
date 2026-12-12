@@ -304,3 +304,24 @@ def test_reverse_rejects_unsupported_exact_dynamic_exit( management):
     spec={"direction":"long","entries":{"long":[{"feature":"rsi","frame":60,"op":"<","value":30}]},"stop_pct":.03,"target_pct":.06,"management":management}
     with pytest.raises(ValueError,match="Exact reversal"):
         reverse_spec(spec,"a"*64)
+
+
+def test_legacy_reversal_is_detected_not_rewritten(tmp_path,monkeypatch):
+    import json
+    from factory import Factory
+    from assistant_queries import read_project
+    client,worker,parent,spec=setup_strategy(tmp_path,monkeypatch)
+    legacy={**spec,"direction":"short","entries":{"short":spec["entries"]["long"]},"reverse_of":parent}
+    f=Factory(str(tmp_path/"reverse.db"))
+    child=f.register(legacy,"Legacy reversal",parent_id=parent)
+    f.db.close()
+    worker.activate(child,legacy)
+    before=worker.db.execute("SELECT definition FROM strategy_registry WHERE id=?",(child,)).fetchone()[0]
+    report=read_project(worker.db,"owner",{"operation":"reversals","strategy_id":child})
+    assert report["rows"][0]["contract"]["status"]=="legacy_mismatch"
+    assert report["rows"][0]["contract"]["different_fields"]==["stop_pct","target_pct"]
+    response=client.post(f"/research/strategies/{parent}/reverse")
+    assert response.status_code==409
+    assert worker.db.execute("SELECT definition FROM strategy_registry WHERE id=?",(child,)).fetchone()[0]==before
+    assert worker.db.execute("SELECT count(*) FROM research_accounts").fetchone()[0]==2
+    worker.db.close()
