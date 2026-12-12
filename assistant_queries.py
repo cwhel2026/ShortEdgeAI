@@ -74,6 +74,19 @@ def read_project(db,owner,args):
             row["paused"]=bool(db.execute("SELECT 1 FROM research_paused WHERE id=?",(sid,)).fetchone()) if _exists(db,"research_paused") else None
             row["retirement"]=_rows(db,"SELECT reason,retired_ts FROM research_retired WHERE id=?",(sid,)) if _exists(db,"research_retired") else None
             row["capacity"]=_rows(db,"SELECT state,reason,updated_ts FROM research_capacity_state WHERE strategy_id=?",(sid,)) if _exists(db,"research_capacity_state") else None
+            if op=="strategy":
+                stats=db.execute("""SELECT COUNT(*) AS closed,
+                  COALESCE(SUM(CASE WHEN realized>0 THEN 1 ELSE 0 END),0) AS wins,
+                  COALESCE(SUM(CASE WHEN realized<0 THEN 1 ELSE 0 END),0) AS losses,
+                  AVG(realized) AS expectancy_usd,
+                  COALESCE(SUM(CASE WHEN realized>0 THEN realized ELSE 0 END),0) AS gross_profit,
+                  COALESCE(SUM(CASE WHEN realized<0 THEN -realized ELSE 0 END),0) AS gross_loss
+                  FROM research_positions WHERE account_id=? AND exit_ts IS NOT NULL""",(sid,)).fetchone()
+                m=dict(stats)
+                m["win_rate"]=m["wins"]/m["closed"] if m["closed"] else None
+                m["profit_factor"]=m["gross_profit"]/m["gross_loss"] if m["gross_loss"] else None
+                m["sample_status"]="limited" if m["closed"]<50 else "observed"
+                row["metrics"]=m
             row["funding_modelled"]=False
         result.update(data)
     elif op=="trades":
@@ -97,6 +110,16 @@ def read_project(db,owner,args):
         base=" FROM research_positions p JOIN research_accounts a ON a.id=p.account_id WHERE "+" AND ".join(where)
         result["total"]=db.execute("SELECT COUNT(*)"+base,tuple(params)).fetchone()[0]
         result.update(_page(db,"SELECT p.id,p.account_id,p.symbol,p.side,p.entry_ts,p.entry,p.stop,p.target,p.qty,p.entry_fee,p.exit_ts,p.exit_price,p.exit_fee,p.funding,p.realized,p.reason"+base,params,"p.entry_ts DESC,p.id",limit,offset))
+        if _exists(db,"research_position_risk"):
+            for trade in result["rows"]:
+                risk=db.execute("SELECT planned_risk,initial_stop,margin,leverage FROM research_position_risk WHERE id=?",(trade["id"],)).fetchone()
+                trade["risk"]=dict(risk) if risk else None
+        if _exists(db,"research_entry_context"):
+            for trade in result["rows"]:
+                context=db.execute("SELECT context FROM research_entry_context WHERE id=?",(trade["id"],)).fetchone()
+                if context:
+                    try: trade["entry_context"]=json.loads(context["context"])
+                    except ValueError: trade["entry_context"]=None
         result["funding_modelled"]=False
     elif op in ("evidence","equity"):
         sid=_resolve(db,args.get("strategy_id"))
