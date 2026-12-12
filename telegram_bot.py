@@ -119,9 +119,9 @@ def command(text):
 
 RISK_FIELDS=[("capital", "Live capital in USDT (up to 100,000) — used after activation", ["100", "500", "1000"]),
              ("risk", "Risk per trade in percent (above 0, up to 5)", ["0.5", "1", "2"]),
-             ("leverage", "Leverage (whole number 1–10)", ["1", "3", "5"]),
+             ("leverage", "Leverage (whole number 1–20)", ["1", "3", "5", "10", "15", "20"]),
              ("positions", "Maximum open live positions (1–5)", ["1", "2", "3"]),
-             ("loss", "Daily loss limit in percent (above 0, up to 10)", ["1", "3", "5"])]
+             ("loss", "Daily loss limit in percent (above 0, up to 10)", ["1", "3", "5", "10", "15", "20"])]
 
 def risk_dialog(store,owner,raw,now=None):
     """Persistent, owner-scoped wizard. Settings change only on confirmation."""
@@ -185,7 +185,7 @@ def risk_dialog(store,owner,raw,now=None):
         key=RISK_FIELDS[d["step"]][0]
         try:
             value=float(raw)
-            maximum={"capital":100000,"risk":5,"leverage":10,"positions":5,"loss":10}[key]
+            maximum={"capital":100000,"risk":5,"leverage":20,"positions":5,"loss":10}[key]
             if not math.isfinite(value) or not 0<value<=maximum or key in ("leverage","positions") and not value.is_integer(): raise ValueError()
         except ValueError:
             return ("Enter a valid number. "+RISK_FIELDS[d["step"]][1],{"keyboard":[[{"text":x} for x in RISK_FIELDS[d["step"]][2]],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
