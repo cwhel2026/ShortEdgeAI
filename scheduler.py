@@ -107,6 +107,10 @@ def main():
     from logging_setup import configure
     configure()
     path=os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite")
+    # Explicitly authorized release migration, executed once per database.
+    # If it fails, fail startup rather than quietly continue with bad reversals.
+    from reverse_migration import run
+    run(path)
     while True:
         # Do not generate, replace or mutate strategies autonomously, even
         # when a legacy deployment still has automatic creation enabled.
