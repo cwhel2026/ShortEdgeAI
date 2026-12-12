@@ -117,11 +117,8 @@ def command(text):
     if text.startswith("/"): return text.split()[0].split("@")[0]
     return {"status":"/status","show me the leaderboard":"/leaderboard","generate 20 strategies":"/generate","show accounts":"/accounts","data coverage":"/data"}.get(text,"/help")
 
-RISK_FIELDS=[("capital", "Live capital in USDT (up to 100,000) — used after activation", ["100", "500", "1000"]),
-             ("risk", "Risk per trade in percent (above 0, up to 5)", ["0.5", "1", "2"]),
-             ("leverage", "Leverage (whole number 1–20)", ["1", "3", "5", "10", "15", "20"]),
-             ("positions", "Maximum open live positions (1–5)", ["1", "2", "3"]),
-             ("loss", "Daily loss limit in percent (above 0, up to 10)", ["1", "3", "5", "10", "15", "20"])]
+RISK_FIELDS=[("leverage", "Leverage (whole number 1–20)", ["1", "3", "5", "10", "15", "20"]),
+             ("positions", "Maximum open live positions (1–5)", ["1", "2", "3"])]
 
 def risk_dialog(store,owner,raw,now=None):
     """Persistent, owner-scoped wizard. Settings change only on confirmation."""
