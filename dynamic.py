@@ -249,6 +249,9 @@ class DynamicWorker:
                 pump_seen+=1
             limited_rows.append(row)
         rows=limited_rows
+        from cohort_scan import cohort_rows,publish_status
+        cohort=cohort_rows(self.db)
+        cohort_ids={row["id"] for row in cohort}
         from research_routing import spec_frames
         from research_scanner_schedule import prioritize_reversals
         definitions={}
@@ -266,7 +269,7 @@ class DynamicWorker:
             pin_raw=os.environ.get("RESEARCH_ACTIVE_LEADERBOARD_PIN","0")
             pin=min(limit,int(pin_raw)) if pin_raw.isdigit() else 0
             chosen,priority,borrowed=prioritize_reversals(
-                self.db, rows, definitions, reverse_rows, reverse_blocks, limit, pin, checked
+                self.db, rows, definitions, reverse_rows, reverse_blocks, limit, pin, checked, priority_ids=cohort_ids
             )
         else:
             chosen=list(definitions)
@@ -312,6 +315,7 @@ class DynamicWorker:
                      [sid[:12] for sid in borrowed],limit)
         from research_reverse import publish_scanner_status
         publish_scanner_status(self, reverse_rows, catalog, {**reverse_blocks, **sleeping})
+        publish_status(self,cohort,catalog,sleeping)
         self.catalog=catalog
         self.scan_sleeping=sleeping
         self.frame_index=index
