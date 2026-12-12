@@ -143,7 +143,7 @@ def risk_dialog(store,owner,raw,now=None):
         prefix=raw.split()[2]
         rows=db.execute("SELECT id FROM research_accounts WHERE id LIKE ? AND initial_balance=1000",(prefix+"%",)).fetchall() if len(prefix)>=12 else []
         if len(rows)!=1: return ("Strategy no longer available. Select again.",LIVE_KEYBOARD)
-        d={"strategies":[rows[0]["id"]],"step":0}
+        d={"strategies":[rows[0]["id"]],"step":0,"capital":1000,"risk":5,"loss":5}
         save(d)
     elif row and row["expires"]>now and not raw.startswith("/") and raw not in LIVE_LABELS:
         d=json.loads(row["payload"])
@@ -162,7 +162,7 @@ def risk_dialog(store,owner,raw,now=None):
                 save(d)
                 mode=d.get("sizing_mode","risk_based")
                 sizing=(f"{value:g}% of available account" if mode=="account_pct" else f"${value:g} fixed USDT")
-                return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nCapital: {d['capital']:g} USDT\nRisk cap: {d['risk']:g}%\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\nDaily loss: {d['loss']:g}%\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
+                return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nPosition sizing: {sizing}\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
             elif raw=="📊 Percentage of account":
                 d["sizing_mode"]="account_pct"
                 d["sizing_pending"]=True
@@ -468,7 +468,7 @@ def poll():
                                     import json
                                     with store.db:
                                         store.db.execute("CREATE TABLE IF NOT EXISTS live_risk_dialogs(telegram_id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires REAL NOT NULL)")
-                                        store.db.execute("INSERT INTO live_risk_dialogs VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(owner,json.dumps({"strategies":selected,"step":0}),time.time()+600))
+                                        store.db.execute("INSERT INTO live_risk_dialogs VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(owner,json.dumps({"strategies":selected,"step":0,"capital":1000,"risk":5,"loss":5}),time.time()+600))
                                     reply="Live settings for selected strategies.\n"+"\n".join(f"{x[:12]}" for x in selected)+"\n\n"+RISK_FIELDS[0][1]
                                     keyboard={"keyboard":[[{"text":x} for x in RISK_FIELDS[0][2]],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True}
                                     live_selection.pop(owner,None)
