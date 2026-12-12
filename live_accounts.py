@@ -289,13 +289,14 @@ class LiveAccounts:
     def confirm_activation(self,owner,phrase=None,*,button_confirm=False,now=None):
         if not self.member(owner): raise ValueError("Not enrolled")
         if not button_confirm and not verify_phrase(phrase or ""): raise ValueError("Invalid activation phrase")
-        # Strategy activation is an operator choice. Readiness remains useful
-        # diagnostics, but must not prevent a selected strategy being armed.
-        # The execution worker still performs fresh exchange/journal/TP-SL
-        # preflight immediately before every order and skips unsafe entries.
-        collect_and_persist(self.db,owner,now=now)
-        if not platform_global_enabled(self.db):
-            set_platform_global(self.db,True,now=now)
+        # Readiness is mandatory for a new activation. The independent
+        # platform gate cannot be changed by a per-account confirmation.
+        status=activation_status(self.db,owner)
+        if status["execution_enabled"]:
+            return status
+        report,_=collect_and_persist(self.db,owner,now=now)
+        if not report["preflight_ready"]:
+            raise ValueError("Readiness incomplete: "+", ".join(report["missing"]))
         activate_user(self.db,owner,now=now)
         return activation_status(self.db,owner)
 
