@@ -103,10 +103,30 @@ async def shadow():
 BINANCE_PUBLISH = """
 local old=redis.call('GET',KEYS[1])
 if old and tonumber(old)>=tonumber(ARGV[1]) then return 0 end
+if old and tonumber(ARGV[1])>tonumber(old)+1 then
+  redis.call('HSET','shortedge:price_gaps',KEYS[1],old..':'..ARGV[1])
+end
 redis.call('XADD',KEYS[2],'*',unpack(ARGV,2))
 redis.call('SET',KEYS[1],ARGV[1])
 return 1
 """
+
+async def recover_binance_gap(client,symbol,previous,next_id):
+    """Only replay a fully verified, bounded contiguous aggregate-trade gap."""
+    count=next_id-previous-1
+    if not 1<=count<=1000: return []
+    response=await client.get("https://fapi.binance.com/fapi/v1/aggTrades",params={"symbol":symbol,"fromId":previous+1,"limit":count})
+    response.raise_for_status()
+    payload=response.json()
+    if not isinstance(payload,list) or [int(x["a"]) for x in payload]!=list(range(previous+1,next_id)):
+        return []
+    result=[]
+    for x in payload:
+        row=trade("BINANCE",symbol,x["a"],x["T"]/1000,x["p"],x["q"],"sell" if x["m"] else "buy")
+        row["recovered"]="1"
+        result.append(row)
+    if any(a["ts"]>b["ts"] for a,b in zip(result,result[1:])): return []
+    return result
 
 async def collect_group(venue,group,bus):
     url=("wss://fstream.binance.com/market/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
@@ -122,12 +142,39 @@ async def collect_group(venue,group,bus):
         active=set()
         pending=[]
         flush_at=time.monotonic()
+        next_recovery=0.
         async def flush():
+            nonlocal next_recovery
             if not pending: return
+            publish=pending
+            if venue=="BINANCE":
+                symbols=list(dict.fromkeys(row["symbol"] for row in pending))
+                cursors=dict(zip(symbols,await bus.mget(["shortedge:trade_cursor:"+s for s in symbols])))
+                publish=[]
+                for row in pending:
+                    symbol=row["symbol"]; old=cursors[symbol]; current=int(row["id"])
+                    if old is not None and current>int(old)+1:
+                        recovered=[]
+                        if time.monotonic()>=next_recovery and 1<=current-int(old)-1<=1000:
+                            # Share the recovery budget across all collector groups.
+                            if await bus.set("shortedge:binance_gap_recovery_budget","1",nx=True,ex=2):
+                                next_recovery=time.monotonic()+2
+                                try:
+                                    async with httpx.AsyncClient(timeout=2) as client:
+                                        recovered=await recover_binance_gap(client,symbol.split(":",1)[1],int(old),current)
+                                except Exception:
+                                    logging.warning("PRICE GAP RECOVERY FAILED | symbol=%s",symbol)
+                        if recovered and recovered[-1]["ts"]<=row["ts"]:
+                            publish.extend(recovered)
+                            logging.info("PRICE GAP RECOVERED | symbol=%s ticks=%d",symbol,len(recovered))
+                        else:
+                            logging.warning("PRICE GAP UNRESOLVED | symbol=%s previous=%s next=%d",symbol,old,current)
+                    publish.append(row)
+                    if old is None or current>int(old): cursors[symbol]=current
             async with bus.pipeline(transaction=False) as pipe:
                 from research_partition import publish_worker_count, live_stream_for_symbol
                 shard_count=publish_worker_count()
-                for row in pending:
+                for row in publish:
                     stream=live_stream_for_symbol(row["symbol"],shard_count)
                     if venue=="BINANCE":
                         pipe.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],stream,row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
