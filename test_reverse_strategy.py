@@ -2,14 +2,14 @@ import pytest
 
 from factory import reverse_spec, canonical
 
-def test_reverse_preserves_rules_and_swaps_distances():
+def test_reverse_preserves_rules_and_risk_distances():
     rule={"feature":"body_pct","frame":60,"op":">","value":0.01}
     spec={"direction":"long","entries":{"long":[rule]},"stop_pct":0.03,"target_pct":0.06}
     reverse=reverse_spec(spec,"a"*64)
     assert reverse["direction"]=="short"
     assert reverse["entries"]=={"short":[rule]}
-    assert reverse["stop_pct"]==spec["target_pct"]
-    assert reverse["target_pct"]==spec["stop_pct"]
+    assert reverse["stop_pct"]==spec["stop_pct"]
+    assert reverse["target_pct"]==spec["target_pct"]
     assert spec["direction"]=="long"
     assert canonical(reverse)!=canonical(spec)
 
@@ -118,7 +118,8 @@ def test_reverse_http_creation_retry_and_forward_fill(tmp_path, monkeypatch, rev
     ts = time.time()
     symbol = "BITUNIX:BTCUSDT"
     worker.observe(symbol, ts, 100, {("_bar_end", 60): ts})
-    assert worker.capacity.state_of(child)[0] == "awaiting_indicators"
+    assert worker.capacity.state_of(child)[0] == "active_forward_test"
+    assert worker.evaluation_counts[child[:12]]["missing"] == 1
     worker.refresh_at = 0
     worker.refresh_catalog()
     assert client.get(status_url).json()["scanner"]["outcome"] == "missing_indicators"
@@ -134,8 +135,8 @@ def test_reverse_http_creation_retry_and_forward_fill(tmp_path, monkeypatch, rev
     assert detail["definition"]["execution"] == spec["execution"]
     trade, = detail["open_positions"]
     assert trade["side"] == "short"
-    assert trade["stop"] / trade["entry"] == pytest.approx(1.06)
-    assert trade["target"] / trade["entry"] == pytest.approx(.97)
+    assert trade["stop"] / trade["entry"] == pytest.approx(1.03)
+    assert trade["target"] / trade["entry"] == pytest.approx(.94)
     status = client.get(status_url).json()
     assert status["trade_count"] == 1
     assert status["scanner"]["outcome"] == "entry_filled"
@@ -174,7 +175,7 @@ def test_reverse_waits_for_capacity_without_evicting_unrelated_scanner(tmp_path,
     worker.db.close()
 
 
-def test_reverse_swaps_atr_multipliers_and_preserves_sequence():
+def test_reverse_preserves_atr_multipliers_and_sequence():
     rule = {"feature": "body_pct", "frame": 60, "op": ">", "value": 1}
     setup = {"feature": "rsi", "frame": 300, "op": "<", "value": 30}
     original = {
@@ -185,7 +186,7 @@ def test_reverse_swaps_atr_multipliers_and_preserves_sequence():
     reverse = reverse_spec(original, "b" * 64)
     assert reverse["entries"] == {"long": [rule]}
     assert reverse["sequence"] == {"long": [[setup]]}
-    assert reverse["management"] == {"atr_frame": 900, "atr_stop_multiple": 4, "atr_target_multiple": 2}
+    assert reverse["management"] == original["management"]
 
 
 def test_reverse_borrows_blocked_slot_and_both_positions_remain_monitored(tmp_path, monkeypatch):
@@ -222,7 +223,10 @@ def test_reverse_borrows_blocked_slot_and_both_positions_remain_monitored(tmp_pa
     worker.refresh_catalog()
     assert set(worker.catalog) == set(worker.routing_index.specs) == {"unrelated"}
 
+    # The current reverse contract retains the original 6% target distance.
     worker.observe(symbol, ts+3, 96, {}, allow_entries=False)
+    assert worker.db.execute("SELECT reason FROM research_positions WHERE id=?", (trade["id"],)).fetchone()[0] is None
+    worker.observe(symbol, ts+4, 93, {}, allow_entries=False)
     assert worker.db.execute("SELECT reason FROM research_positions WHERE id=?", (trade["id"],)).fetchone()[0] == "target"
     worker.db.close()
 
@@ -263,4 +267,16 @@ def test_reverse_leaderboard_ranks_only_reversals_and_shows_scanner(tmp_path, mo
     message = format_result("/reverseleaderboard", reverse)
     assert "#1 | Reverse" in message
     assert "Closed: 0 · Open: 0 · Scanning" in message
+    worker.db.close()
+
+
+def test_reverse_does_not_return_non_reverse_child(tmp_path, monkeypatch):
+    from factory import Factory
+    client, worker, parent, spec = setup_strategy(tmp_path, monkeypatch)
+    factory = Factory(str(tmp_path / "reverse.db"))
+    ordinary = factory.register({**spec, "stop_pct": .02}, "Ordinary child", parent_id=parent)
+    factory.db.close()
+    worker.ledger.account(ordinary)
+    child = client.post(f"/research/strategies/{parent}/reverse").raise_for_status().json()
+    assert child["created"] and child["id"] != ordinary
     worker.db.close()
