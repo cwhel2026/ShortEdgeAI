@@ -4,6 +4,7 @@ import time
 import logging
 import secrets
 import httpx
+from concurrent.futures import ThreadPoolExecutor
 
 COMMANDS={"/today":"/research/leaderboard","/status":"/system/worker","/leaderboard":"/research/leaderboard","/strategies":"/research/leaderboard","/shorts":"/research/leaderboard","/shortleaderboard":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/top5live":"/research/leaderboard/recreate-top5","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate","/snipergenerate":"/research/pump-swing/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
@@ -23,7 +24,7 @@ def menu_keyboard(rows):
 
 # Keep each screen small enough to leave room for the conversation on a phone.
 MENU="⚡ TRADEHUB\n\nYour trading desk\n\n📈 Research · discover and compare strategies\n👀 Pump watch · track potential reversals\n🔴 Live trading · manage your Bitunix account\n\nChoose a workspace below."
-KEYBOARD=menu_keyboard([["📌 Today","👀 Pump watch"],["📚 Research desk","🔴 Live trading"],["🧠 Strategy lab","🛠 System"]])
+KEYBOARD=menu_keyboard([["🤖 Edge AI assistant"],["📌 Today","👀 Pump watch"],["📚 Research desk","🔴 Live trading"],["🧠 Strategy lab","🛠 System"]])
 LIVE_KEYBOARD=menu_keyboard([["📋 My live strategies","🎯 Strategies"],["💳 Check balance","🧾 Live fills (exchange)"],["⚙️ Live controls","🏠 Main menu"]])
 SECTION_MENUS={
     "📚 Research desk":("📚 RESEARCH DESK\n\nCompare paper performance, review swing shorts or reverse a strategy.\nReturns shown here are paper results.",menu_keyboard([["📈 Strategies","🧪 Paper trades"],["📉 Swing strategies","🏆 Swing leaderboard"],["🔄 Reverse strategy","🔄 Reverse leaderboard"],["🏆 Recreate top 5 24/7","🏠 Main menu"]])),
@@ -31,7 +32,9 @@ SECTION_MENUS={
     "🔧 Connection & diagnostics":("🔧 CONNECTION & DIAGNOSTICS\n\nCheck your Bitunix connection or inspect execution readiness.",menu_keyboard([["🧪 Test live connection","📊 Readiness review"],["🔗 Connect account","🔌 Disconnect"],["👻 Shadow signals","🔴 Live trading"]])),
     "🧠 Strategy lab":("🧠 STRATEGY LAB\n\nCreate research strategies and follow their forward results.\nGeneration uses your configured AI service.",menu_keyboard([["🎯 Generate 5 sniper strategies"],["✨ Generate strategies","📜 Generation history"],["📉 Swing strategies","🏠 Main menu"]])),
 }
+ASSISTANT_KEYBOARD=menu_keyboard([["✅ Create suggested strategies","❌ Cancel strategy draft"],["🧹 New conversation","🏠 Main menu"]])
 LABELS.update({"📉 Swing strategies":"/shorts","🏆 Swing leaderboard":"/shortleaderboard","✨ Generate strategies":"/confirm","📜 Generation history":"/batches"})
+LABELS["🤖 Edge AI assistant"]="/assistant"
 
 
 def format_result(cmd,d):
@@ -337,6 +340,32 @@ def poll():
         reverse_pending=None
         live_selection={}
         picker_sessions={}
+        assistant_mode=set()
+        assistant_drafts={}
+        assistant_busy=set()
+        assistant_pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix="edge-ai")
+        def assistant_request(owner,message):
+            try:
+                with httpx.Client(timeout=100) as assistant_client:
+                    response=assistant_client.post(base+"/assistant/chat",headers=auth,json={"owner":owner,"message":message})
+                    response.raise_for_status()
+                    result=response.json()
+                if result.get("draft_id"):
+                    assistant_drafts[owner]=result["draft_id"]
+                    cfg=result.get("generation_config") or {}
+                    answer=result["answer"]+f"\n\n🧪 STRATEGY DRAFT\n{cfg.get('count',0)} forward-test strategies · {cfg.get('style','')} · {cfg.get('direction','')}\nConfirm below to queue them."
+                    markup=ASSISTANT_KEYBOARD
+                else:
+                    answer=result["answer"]
+                    markup=menu_keyboard([["🧹 New conversation","🏠 Main menu"]])
+            except Exception as exc:
+                logging.warning("AI assistant failed | type=%s",type(exc).__name__)
+                answer="I couldn't reach the research assistant just now. Your menus and trading workers are still running; try this message again."
+                markup=ASSISTANT_KEYBOARD
+            try:
+                with httpx.Client(timeout=20) as telegram_client:
+                    telegram_client.post(url+"sendMessage",json={"chat_id":owner,"text":answer[:3900],"reply_markup":markup}).raise_for_status()
+            finally: assistant_busy.discard(owner)
         def notify(message):
             tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
         def check_notifications():
@@ -523,6 +552,40 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
+                    if raw=="🤖 Edge AI assistant":
+                        assistant_mode.add(owner)
+                        tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI\n\nAsk me about any strategy, result, missed entry, pump-watch setup, live binding, or system behaviour. You can also describe a strategy idea and I’ll turn it into a reviewed forward-test draft.\n\nI use the project’s current data and remember this conversation.","reply_markup":menu_keyboard([["🧹 New conversation","🏠 Main menu"]])})
+                        continue
+                    if raw=="🧹 New conversation":
+                        try: client.post(base+"/assistant/history/clear",headers=auth,json={"owner":owner}).raise_for_status()
+                        except Exception: pass
+                        assistant_drafts.pop(owner,None); assistant_mode.add(owner)
+                        tg("sendMessage",{"chat_id":owner,"text":"New conversation started. What shall we investigate or build?","reply_markup":menu_keyboard([["🏠 Main menu"]])})
+                        continue
+                    if raw=="❌ Cancel strategy draft":
+                        assistant_drafts.pop(owner,None); assistant_mode.add(owner)
+                        tg("sendMessage",{"chat_id":owner,"text":"Draft cancelled. Keep chatting and we can refine the idea.","reply_markup":menu_keyboard([["🧹 New conversation","🏠 Main menu"]])})
+                        continue
+                    if raw=="✅ Create suggested strategies":
+                        draft=assistant_drafts.pop(owner,None)
+                        if not draft: reply="There is no pending strategy draft. Ask Edge AI to design one first."
+                        else:
+                            try:
+                                response=client.post(base+f"/assistant/drafts/{draft}/confirm",headers=auth,json={"owner":owner})
+                                response.raise_for_status(); result=response.json()
+                                reply=f"✅ Strategy research queued\n\n{result['max_candidates']} candidates will be validated and admitted to forward paper testing.\nBatch: {result['batch'][:16]}"
+                            except Exception: reply="The draft could not be queued. It may have expired or the daily generation limit may be full."
+                        tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":ASSISTANT_KEYBOARD})
+                        continue
+                    if raw=="🏠 Main menu": assistant_mode.discard(owner)
+                    elif owner in assistant_mode and raw and not raw.startswith("/") and raw not in LABELS and raw not in LIVE_LABELS and raw not in SECTION_MENUS:
+                        if owner in assistant_busy:
+                            tg("sendMessage",{"chat_id":owner,"text":"I’m still analysing your last message. I’ll reply here when it’s ready."})
+                            continue
+                        assistant_busy.add(owner)
+                        tg("sendMessage",{"chat_id":owner,"text":"🧠 Checking your project data…"})
+                        assistant_pool.submit(assistant_request,owner,raw)
+                        continue
                     if not callback and (raw.startswith("/") or raw in LABELS or raw in LIVE_LABELS):
                         picker_sessions.pop(owner,None)
                         live_selection.pop(owner,None)
