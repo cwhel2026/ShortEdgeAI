@@ -99,6 +99,9 @@ class DynamicWorker:
         self.reverse_scanner={}
         self.reverse_report_at=0
         self.reverse_activity={}
+        self.cohort_activity={}
+        self.cohort_status={}
+        self.cohort_report_at=0
         self.reverse_signals={}
         self.scanner_frames=()
         self.reverse_created={}
@@ -123,6 +126,8 @@ class DynamicWorker:
         """)
         self.db.execute("CREATE INDEX IF NOT EXISTS dynamic_pending_symbol ON dynamic_pending(symbol)")
         self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
+        from cohort_scan import ensure_schema as ensure_cohort_schema
+        ensure_cohort_schema(self.db)
         from research_position_excursions import ensure_schema
         ensure_schema(self.db)
         self.db.commit()
@@ -249,6 +254,9 @@ class DynamicWorker:
                 pump_seen+=1
             limited_rows.append(row)
         rows=limited_rows
+        from cohort_scan import cohort_rows,publish_status
+        cohort=cohort_rows(self.db)
+        cohort_ids={row["id"] for row in cohort}
         from research_routing import spec_frames
         from research_scanner_schedule import prioritize_reversals
         definitions={}
@@ -266,7 +274,7 @@ class DynamicWorker:
             pin_raw=os.environ.get("RESEARCH_ACTIVE_LEADERBOARD_PIN","0")
             pin=min(limit,int(pin_raw)) if pin_raw.isdigit() else 0
             chosen,priority,borrowed=prioritize_reversals(
-                self.db, rows, definitions, reverse_rows, reverse_blocks, limit, pin, checked
+                self.db, rows, definitions, reverse_rows, reverse_blocks, limit, pin, checked, priority_ids=cohort_ids
             )
         else:
             chosen=list(definitions)
@@ -312,6 +320,7 @@ class DynamicWorker:
                      [sid[:12] for sid in borrowed],limit)
         from research_reverse import publish_scanner_status
         publish_scanner_status(self, reverse_rows, catalog, {**reverse_blocks, **sleeping})
+        publish_status(self,cohort,catalog,sleeping)
         self.catalog=catalog
         self.scan_sleeping=sleeping
         self.frame_index=index
@@ -418,7 +427,7 @@ class DynamicWorker:
     def record_warming(self,symbol,ts,ready_frames,market_ranks):
         from research_routing import market_allowed
         ready=set(ready_frames)
-        for account in self.reverse_scanner.keys() & self.routing_index.specs.keys():
+        for account in (self.reverse_scanner.keys() | self.cohort_status.keys()) & self.routing_index.specs.keys():
             spec,frames=self.catalog[account]
             if not market_allowed(spec,symbol,market_ranks):
                 self.record_reverse_activity(account,symbol,ts,"market_filter")
@@ -429,6 +438,10 @@ class DynamicWorker:
                     ", ".join(f"{frame}s" for frame in sorted(missing)))
 
     def record_reverse_activity(self,account,symbol,ts,outcome,missing=None):
+        if account in self.cohort_status:
+            previous=self.cohort_activity.get(account)
+            if previous is None or ts>=previous[0]:
+                self.cohort_activity[account]=(ts,symbol,outcome,missing)
         created=self.reverse_created.get(account)
         if created is None or ts<created:
             return
