@@ -2,17 +2,18 @@
 import os
 import time
 import logging
+import secrets
 import httpx
 
 COMMANDS={"/today":"/research/leaderboard","/status":"/system/worker","/leaderboard":"/research/leaderboard","/strategies":"/research/leaderboard","/shorts":"/research/leaderboard","/shortleaderboard":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/top5live":"/research/leaderboard/recreate-top5","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate","/snipergenerate":"/research/pump-swing/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
-MENU="⚡ SHORT EDGE AI\n━━━━━━━━━━━━━━━━━━━━\nYour trading command centre.\n\n📌 Today · 👀 Watch · 📈 Strategies\n🧪 Paper · 🧠 Lab · 🔴 Live\n\nChoose a section. Use /start to return here."
+MENU="⚡ TRADEHUB 2.0\n━━━━━━━━━━━━━━━━━━━━\nSHORT EDGE AI  |  CONTROL CENTRE\n\n📊 Research — rankings, paper accounts & reversals\n🎯 Market watch — pump swing candidates\n🧠 Strategy lab — research history\n🔴 Live account — exchange & strategy controls\n📡 System — operational diagnostics\n\nChoose a section below."
 BUTTONS=[["📌 Today","👀 Pump watch"],["📈 Strategies","🧪 Paper trades"],["🔄 Reverse strategy","🔄 Reverse leaderboard"],["🧠 Strategy lab","🔴 Live trading"],["🛠 System","🏠 Main menu"]]
 LABELS={"📌 Today":"/today","👀 Pump watch":"/pumpwatch","📈 Strategies":"/leaderboard","🧪 Paper trades":"/accounts","🧠 Strategy lab":"/batches","🔴 Live trading":"/mylive","🛠 System":"/status","🏠 Main menu":"/start","🏆 Recreate top 5 24/7":"/top5live","🎯 Generate 5 sniper strategies":"/snipergenerate","🔄 Reverse strategy":"/reverse","🔄 Reverse leaderboard":"/reverseleaderboard","✅ Confirm generation":"/generate","❌ Cancel":"/start"}
 KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in BUTTONS],"resize_keyboard":True,"is_persistent":True}
 LIVE_LABELS={"🔴 Live trading":"/mylive","🔗 Connect account":"/connect","💳 Check balance":"/balance","🧪 Test live connection":"/testlive","🎯 Strategies":"/select","🎯 Strategy":"/select","📋 My live strategies":"/mybindings","⚙️ Risk & leverage":"/mysettings","👻 Shadow signals":"/mytrades","📈 Exchange status":"/exchangestatus","📊 Readiness review":"/readiness","✅ Enable live trading":"/activatelive","⏸ Pause":"/mypause","▶️ Resume":"/myresume","🔌 Disconnect":"/disconnect","👤 Account status":"/mylive","🧾 Live fills (exchange)":"/livefills"}
-LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["🔗 Connect account","💳 Check balance"],["🧪 Test live connection","🎯 Strategies"],["📋 My live strategies"],["⚙️ Risk & leverage","👻 Shadow signals"],["📈 Exchange status","🧾 Live fills (exchange)"],["📊 Readiness review","✅ Enable live trading"],["👤 Account status","⏸ Pause"],["▶️ Resume","🔌 Disconnect"],["🏠 Main menu"]]],"resize_keyboard":True}
+LIVE_KEYBOARD={"keyboard":[[{"text":x} for x in row] for row in [["👤 Account status","💳 Check balance"],["📋 My live strategies","🎯 Strategies"],["📈 Exchange status","🧾 Live fills (exchange)"],["⚙️ Risk & leverage","👻 Shadow signals"],["📊 Readiness review","🧪 Test live connection"],["⏸ Pause","▶️ Resume"],["🔗 Connect account","🔌 Disconnect"],["✅ Enable live trading"],["🏠 Main menu"]]],"resize_keyboard":True}
 CONFIRM={"keyboard":[[{"text":"✅ Confirm generation"},{"text":"❌ Cancel"}]],"resize_keyboard":True,"one_time_keyboard":True}
 HEADINGS={"/today":"📌 TODAY","/status":"🛠 SYSTEM HEALTH","/leaderboard":"📈 STRATEGIES","/reverseleaderboard":"🔄 REVERSE STRATEGIES","/shorts":"📉 SHORT STRATEGIES","/shortleaderboard":"📉 SHORT LEADERBOARD","/accounts":"🧪 PAPER TRADES","/markets":"🌐 MARKET OVERVIEW","/data":"🗄 DATA CENTRE","/batches":"🧠 STRATEGY LAB","/generate":"✨ STRATEGY GENERATION"}
 
@@ -130,6 +131,49 @@ def live_picker_rows(rows, assigned=()):
         seen.add(row["id"])
         result.append(row)
     return result
+
+def live_picker_view(rows, selected, token, page=0):
+    """Build a paginated, inline picker; callback data contains no credentials."""
+    size=6
+    pages=max(1,(len(rows)+size-1)//size)
+    page=max(0,min(page,pages-1))
+    buttons=[]
+    lines=["🎯 ADD LIVE STRATEGIES","━━━━━━━━━━━━━━━━━━━━",f"{len(selected)} selected · Page {page+1}/{pages}", ""]
+    for i in range(page*size,min(len(rows),(page+1)*size)):
+        row=rows[i]; sid=row["id"]; name=row.get("name") or "Unnamed"
+        metrics=row.get("metrics") or {}
+        ret=float(row.get("account_return_pct") or 0)
+        mark="✅" if sid in selected else "⬜"
+        lines.append(f"{mark} #{row.get('rank') or '–'} {name[:100]}\n    {ret:+.2f}% · {metrics.get('closed',0)} closed")
+        action="remove" if sid in selected else "add"
+        buttons.append([{"text":f"{mark} #{row.get('rank') or '–'} {name[:32]}", "callback_data":f"lp:{token}:{action}:{i}"}])
+    nav=[]
+    if page>0: nav.append({"text":"‹ Previous","callback_data":f"lp:{token}:page:{page-1}"})
+    if page+1<pages: nav.append({"text":"Next ›","callback_data":f"lp:{token}:page:{page+1}"})
+    if nav: buttons.append(nav)
+    if selected: buttons.append([{"text":f"Continue · {len(selected)} selected","callback_data":f"lp:{token}:continue:0"}])
+    buttons.append([{"text":"Cancel","callback_data":f"lp:{token}:cancel:0"}])
+    if not rows: lines.append("No unassigned eligible strategies.")
+    lines.extend(["","Existing assignments are hidden. Paper results are not live returns."])
+    return "\n".join(lines), {"inline_keyboard":buttons}, page
+
+def live_dashboard(status, pref):
+    profile=pref.get("execution_profile") or {}
+    return "\n".join([
+        "🔴 LIVE ACCOUNT CENTRE","━━━━━━━━━━━━━━━━━━━━",
+        "Account status",
+        "• Credentials: "+("Saved" if status.get("credentials_saved") else "Not connected"),
+        "• Exchange verification: "+("Recent" if status.get("exchange_verified") else "Not verified / expired"),
+        "• Strategy assignments: "+str(len(pref.get("strategies") or [])),
+        "• New entries paused: "+("Yes" if pref.get("paused") else "No"),
+        "",
+        "Execution controls",
+        "• Account activation: "+("On" if status.get("user_execution_enabled") else "Off"),
+        "• Effective live flag: "+("On" if status.get("execution_enabled") else "Off"),
+        "• Worker route: "+("Armed" if profile.get("worker_should_execute") else "Not armed"),
+        "",
+        "Use My live strategies to review bindings; Exchange status for exchange-confirmed positions.",
+    ])
 
 def risk_dialog(store,owner,raw,now=None):
     """Persistent, owner-scoped wizard. Settings change only on confirmation."""
@@ -252,6 +296,7 @@ def poll():
         next_check=0
         reverse_pending=None
         live_selection={}
+        picker_sessions={}
         def notify(message):
             tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
         def check_notifications():
@@ -379,13 +424,68 @@ def poll():
                     except httpx.HTTPStatusError as exc:
                         logging.warning("Notification check failed | status=%s path=%s",exc.response.status_code,exc.request.url.path)
                     except Exception as exc: logging.warning("Notification check failed | type=%s",type(exc).__name__)
-                updates=tg("getUpdates",{"offset":offset,"timeout":25,"allowed_updates":["message"]})
+                updates=tg("getUpdates",{"offset":offset,"timeout":25,"allowed_updates":["message","callback_query"]})
                 for u in updates:
                     offset=u["update_id"]+1
-                    m=u.get("message",{})
+                    callback=u.get("callback_query")
+                    if callback:
+                        m=callback.get("message") or {}
+                        owner=str(m.get("chat",{}).get("id"))
+                        session=picker_sessions.get(owner)
+                        parts=str(callback.get("data") or "").split(":")
+                        valid=(m.get("chat",{}).get("type")=="private" and str(callback.get("from",{}).get("id"))==owner and session and time.monotonic()<session["expires"] and len(parts)==4 and parts[0]=="lp" and parts[1]==session["token"])
+                        if not valid:
+                            tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Menu expired. Open Strategies again."})
+                            continue
+                        action=parts[2]
+                        try: value=int(parts[3])
+                        except ValueError:
+                            tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Invalid selection."})
+                            continue
+                        from live_accounts import LiveAccounts
+                        picker_store=LiveAccounts(os.environ["DATABASE_URL"])
+                        try:
+                            if not picker_store.member(owner):
+                                tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Account unavailable."})
+                                continue
+                            assigned={x["strategy_id"] for x in picker_store.strategy_preferences(owner)}
+                        finally: picker_store.close()
+                        selected=live_selection.setdefault(owner,set())
+                        selected.difference_update(assigned)
+                        rows=session["rows"]
+                        if action in ("add","remove") and 0<=value<len(rows):
+                            sid=rows[value]["id"]
+                            if action=="add" and sid not in assigned: selected.add(sid)
+                            elif action=="remove": selected.discard(sid)
+                        elif action=="page": session["page"]=value
+                        elif action=="continue" and selected:
+                            tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
+                            tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":f"{len(selected)} strategies selected. Review settings in the next message."})
+                            picker_sessions.pop(owner,None)
+                            m={"chat":m["chat"],"from":callback["from"],"text":"✅ Continue to risk settings"}
+                        elif action=="cancel":
+                            picker_sessions.pop(owner,None)
+                            live_selection.pop(owner,None)
+                            tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
+                            tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":"Selection cancelled. Saved settings unchanged."})
+                            continue
+                        else:
+                            tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Choose a strategy first."})
+                            continue
+                        if action!="continue":
+                            reply,markup,session["page"]=live_picker_view(rows,selected,session["token"],session["page"])
+                            tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
+                            if reply!=m.get("text") or markup!=m.get("reply_markup"):
+                                tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":reply,"reply_markup":markup})
+                            continue
+                    else:
+                        m=u.get("message",{})
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
+                    if not callback and (raw.startswith("/") or raw in LABELS or raw in LIVE_LABELS):
+                        picker_sessions.pop(owner,None)
+                        live_selection.pop(owner,None)
                     from live_accounts import LiveAccounts
                     dialog_store=LiveAccounts(os.environ["DATABASE_URL"])
                     try: dialog=risk_dialog(dialog_store,owner,raw)
@@ -455,30 +555,12 @@ def poll():
                                     -(int((x.get("metrics") or {}).get("closed") or 0)),
                                 ))
                                 live_selection[owner]=set()
-                                def live_row(x):
-                                    m=x.get("metrics") or {}; a=x.get("account") or {}; rank=x.get("rank") or "—"
-                                    ret=float(x.get("account_return_pct") or 0)
-                                    return f"#{rank} · {ret:+.2f}% · {m.get('closed',0)} closed · ${float(a.get('balance',1000)):.2f}"
-                                keyboard={"keyboard":[[{"text":"Select live: ⬜ "+x["id"][:12]+" | "+live_row(x)+" · "+x["name"][:20]}] for x in rows[:15]]+[[{"text":"✅ Continue to risk settings"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
-                                reply="Add unassigned strategies. Already assigned IDs are hidden; see My live strategies. Top leaderboard strategies are shown first. Tap a strategy to toggle it, then continue. One risk/size profile will be applied to every selected strategy.\n\n"+"\n".join(f"{x['id'][:12]} | {live_row(x)} | {x['name']}" for x in rows[:15])
+                                token=secrets.token_hex(6)
+                                picker_sessions[owner]={"token":token,"rows":rows,"page":0,"expires":time.monotonic()+600}
+                                reply,keyboard,_=live_picker_view(rows,live_selection[owner],token)
                             elif raw.startswith("Select live: ") and store.member(owner):
-                                prefix=raw.split("|",1)[0].replace("Select live:","").replace("⬜"," ").replace("✅"," ").strip()
-                                rows=store.db.execute("SELECT id FROM research_accounts WHERE id LIKE ? AND initial_balance=1000",(prefix+"%",)).fetchall()
-                                if len(rows)!=1: reply="Strategy no longer available. Open Select live strategies again."
-                                else:
-                                    selected=live_selection.setdefault(owner,set())
-                                    sid=rows[0]["id"]
-                                    if sid in selected: selected.remove(sid)
-                                    elif sid not in {x["strategy_id"] for x in store.strategy_preferences(owner)}: selected.add(sid)
-                                    response=client.get(base+"/research/leaderboard",headers=auth); response.raise_for_status()
-                                    available=live_picker_rows(response.json()["strategies"],{x["strategy_id"] for x in store.strategy_preferences(owner)})
-                                    selected.intersection_update(x["id"] for x in available)
-                                    available.sort(key=lambda x:(int(x.get("rank") or 999999),-(float(x.get("account_return_pct") or 0)),-(int((x.get("metrics") or {}).get("closed") or 0))))
-                                    def live_row(x):
-                                        m=x.get("metrics") or {}; a=x.get("account") or {}; rank=x.get("rank") or "—"
-                                        return f"#{rank} · {float(x.get('account_return_pct') or 0):+.2f}% · {m.get('closed',0)}c · ${float(a.get('balance',1000)):.2f}"
-                                    keyboard={"keyboard":[[{"text":"Select live: "+("✅ " if x["id"] in selected else "⬜ ")+x["id"][:12]+" | "+live_row(x)+" · "+x["name"][:20]}] for x in available[:15]]+[[{"text":"✅ Continue to risk settings"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
-                                    reply=f"Selected {len(selected)} strategy(s). Tap more to add/remove, then continue."
+                                reply="This selection menu is outdated. Tap 🎯 Strategies to open the new interactive picker."
+                                keyboard=LIVE_KEYBOARD
                             elif raw=="✅ Continue to risk settings" and store.member(owner):
                                 assigned={x["strategy_id"] for x in store.strategy_preferences(owner)}
                                 selected=sorted(set(live_selection.get(owner) or [])-assigned)
@@ -552,13 +634,13 @@ def poll():
                             elif raw=="/mylive":
                                 status=store.status(owner)
                                 pref=store.preferences(owner)
-                                reply=("Credentials saved: "+str(status["credentials_saved"])+"\nSelected live strategies: "+str(len(pref.get("strategies") or []))+"\nExchange verified recently: "+str(status["exchange_verified"])+"\nLast check: "+status["verification_outcome"]+"\nGlobal enabled: "+str(status["global_enabled"])+"\nAccount live flag: "+str(status["user_execution_enabled"])+"\nTrading enabled: "+str(status["execution_enabled"])+"\nConnect/configure never auto-enable trading.")
+                                reply=live_dashboard(status,pref)
                             else: reply="Private account menu: /connect /balance /select /readiness /activatelive /mysettings /mytrades /mypause /myresume /mylive /disconnect" if store.member(owner) else "Invitation required."
                         except Exception as exc:
                             logging.exception("Telegram account request failed | action=%s",raw)
                             reply="Account action failed: "+str(exc)[:220]
                         finally: store.close()
-                        tg("sendMessage",{"chat_id":owner,"text":reply,"link_preview_options":{"is_disabled":True},"reply_markup":keyboard})
+                        tg("sendMessage",{"chat_id":owner,"text":reply[:3900],"link_preview_options":{"is_disabled":True},"reply_markup":keyboard})
                         continue
                     cmd=command(m.get("text",""))
                     reply=MENU
