@@ -325,3 +325,38 @@ def test_legacy_reversal_is_detected_not_rewritten(tmp_path,monkeypatch):
     assert worker.db.execute("SELECT definition FROM strategy_registry WHERE id=?",(child,)).fetchone()[0]==before
     assert worker.db.execute("SELECT count(*) FROM research_accounts").fetchone()[0]==2
     worker.db.close()
+
+
+def test_owner_migration_archives_old_and_preserves_trades(tmp_path,monkeypatch,reverse_database):
+    import json,time
+    from factory import Factory,reverse_spec,canonical
+    from reverse_migration import migrate,ARCHIVE_REASON
+    client,worker,parent,spec=setup_strategy(tmp_path,monkeypatch,database_url=reverse_database)
+    path=reverse_database or str(tmp_path/"reverse.db")
+    legacy={**spec,"direction":"short","entries":{"short":spec["entries"]["long"]},"reverse_of":parent}
+    f=Factory(path)
+    child=f.register(legacy,"Legacy inverse",parent_id=parent)
+    f.db.close()
+    worker.activate(child,legacy)
+    ts=time.time()
+    assert worker.ledger.open("old-position",child,"BITUNIX:BTCUSDT","short",ts-1,100,1,.06,103,94,ts+1000,execution=spec["execution"])
+    db=worker.db
+    db.execute("INSERT INTO research_paused VALUES(?) ON CONFLICT DO NOTHING",(parent,))
+    db.commit()
+    old_account=dict(db.execute("SELECT * FROM research_accounts WHERE id=?",(child,)).fetchone())
+    old_trade=dict(db.execute("SELECT * FROM research_positions WHERE id='old-position'").fetchone())
+    report=migrate(db,ts)
+    assert report["examined"]==1 and report["replaced"]==1 and report["replacement_active"]==1
+    assert report==migrate(db,ts+1)
+    item=db.execute("SELECT * FROM reverse_migration_items WHERE old_id=?",(child,)).fetchone()
+    new=item["replacement_id"]
+    assert new!=child
+    assert db.execute("SELECT reason FROM research_retired WHERE id=?",(child,)).fetchone()[0]==ARCHIVE_REASON
+    assert not db.execute("SELECT 1 FROM dynamic_active WHERE id=?",(child,)).fetchone()
+    assert db.execute("SELECT definition FROM dynamic_active WHERE id=?",(new,)).fetchone()[0]==canonical(reverse_spec(spec,parent))
+    assert dict(db.execute("SELECT * FROM research_accounts WHERE id=?",(child,)).fetchone())==old_account
+    assert dict(db.execute("SELECT * FROM research_positions WHERE id='old-position'").fetchone())==old_trade
+    assert db.execute("SELECT balance FROM research_accounts WHERE id=?",(new,)).fetchone()[0]==1000
+    assert client.post(f"/research/strategies/{parent}/reverse").raise_for_status().json()["id"]==new
+    assert db.execute("SELECT count(*) FROM research_accounts").fetchone()[0]==3
+    worker.db.close()
