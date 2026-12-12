@@ -293,11 +293,12 @@ def assistant_chat(request: dict):
     from assistant_service import chat
     try:
         return chat(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"),str(request["owner"]),request["message"])
-    except (ValueError,KeyError) as exc:
-        raise HTTPException(422,str(exc))
     except (httpx.HTTPError,json.JSONDecodeError) as exc:
         log.warning("Assistant request failed | type=%s",type(exc).__name__)
         raise HTTPException(503,"AI assistant is temporarily unavailable")
+    except (ValueError,KeyError) as exc:
+        log.warning("Assistant request rejected | type=%s",type(exc).__name__)
+        raise HTTPException(422,"Assistant could not complete this request; try a narrower question")
 
 @app.post("/assistant/drafts/{draft_id}/confirm",status_code=202)
 def assistant_confirm(draft_id:str,request:dict,background:BackgroundTasks):
