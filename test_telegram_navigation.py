@@ -1,5 +1,14 @@
 from telegram_bot import BUTTONS, LIVE_KEYBOARD, LIVE_LABELS, command, live_picker_rows
 
+def test_all_workspace_buttons_have_a_route():
+    from telegram_bot import KEYBOARD, SECTION_MENUS, LABELS
+    keyboards=[KEYBOARD,LIVE_KEYBOARD]+[screen[1] for screen in SECTION_MENUS.values()]
+    for keyboard in keyboards:
+        assert len(keyboard['keyboard'])<=6
+        for row in keyboard['keyboard']:
+            for button in row:
+                assert button['text'] in LABELS or button['text'] in LIVE_LABELS or button['text'] in SECTION_MENUS
+
 def test_reverse_actions_are_visible_and_route_correctly():
     labels = {label for row in BUTTONS for label in row}
     assert "🔄 Reverse strategy" in labels

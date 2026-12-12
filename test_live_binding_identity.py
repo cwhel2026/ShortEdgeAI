@@ -55,11 +55,12 @@ def test_picker_filters_equivalent_but_not_distinct_rules():
 def test_edit_is_owner_scoped_and_only_saves_on_confirmation(store):
     store.configure("alice",A,100,1,3,2,5)
     assert "no longer available" in risk_dialog(store,"bob","Edit live: "+A[:12])[0]
-    assert "Current: 100" in risk_dialog(store,"alice","Edit live: "+A[:12])[0]
-    for raw in ["Keep current","Keep current","5","Keep current","Keep current"]:
+    assert "Current: 3" in risk_dialog(store,"alice","Edit live: "+A[:12])[0]
+    for raw in ["5","Keep current"]:
         reply=risk_dialog(store,"alice",raw)
     assert "Review" in reply[0]
     assert store.preferences("alice")["settings"]["leverage"]==3
+    store.balance=lambda owner: {'available_usdt':'500'}
     risk_dialog(store,"alice","✅ Save strategy settings")
     assert store.preferences("alice")["settings"]["leverage"]==5
     assert not store.status("alice")["execution_enabled"]

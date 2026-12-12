@@ -174,7 +174,7 @@ class LiveAccounts:
         import math,json
         if not self.member(owner): raise ValueError("Not enrolled")
         if type(leverage) is not int or type(positions) is not int: raise ValueError("Leverage and positions must be integers")
-        if not all(math.isfinite(x) for x in (capital,risk,loss)) or not (0<capital<=100000 and 0<risk<=5 and 0<loss<=10 and 1<=leverage<=10 and 1<=positions<=5): raise ValueError("Invalid risk settings")
+        if not all(math.isfinite(x) for x in (capital,risk,loss)) or not (0<capital<=100000 and 0<risk<=5 and 0<loss<=10 and 1<=leverage<=20 and 1<=positions<=5): raise ValueError("Invalid risk settings")
         if sizing_mode not in ("risk_based", "fixed_usdt", "account_pct"):
             raise ValueError("Invalid sizing mode")
         if sizing_mode=="fixed_usdt" and (sizing_value is None or not math.isfinite(float(sizing_value)) or not 0<float(sizing_value)<=100000):
