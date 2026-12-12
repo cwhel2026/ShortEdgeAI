@@ -65,3 +65,31 @@ def open_price_audit(db,now=None,include_gap_records=False):
     return {"recorded_binance_gaps":gaps,"observed_ts":now,"open_positions":len(rows),"status_counts":counts,"venues":venues,
             "problem_positions":problems,"problems_truncated":sum(counts.values())-counts["fresh"]>len(problems),
             "note":"Fresh marks do not prove gap-free tick coverage. Historical simulated fills are not exchange fills."}
+
+
+def audit_fill_records(db,limit=100):
+    """Reconcile recorded paper fills with source/leg evidence, not exchange execution."""
+    rows=db.execute("""SELECT p.id,p.symbol,p.entry_ts,p.exit_ts,p.entry,p.exit_price,
+        en.source_symbol AS entry_source,en.observed_ts AS entry_observed_ts,en.fill_price AS entry_recorded,
+        ex.source_symbol AS exit_source,ex.observed_ts AS exit_observed_ts,ex.fill_price AS exit_recorded
+        FROM research_positions p
+        LEFT JOIN research_fill_evidence en ON en.trade_id=p.id AND en.leg='entry'
+        LEFT JOIN research_fill_evidence ex ON ex.trade_id=p.id AND ex.leg='exit'
+        ORDER BY p.entry_ts DESC,p.id LIMIT ?""",(max(1,min(500,int(limit))),)).fetchall()
+    counts={"complete":0,"missing_evidence":0,"mismatch":0}
+    venues={}
+    problems=[]
+    for p in rows:
+        venue=p["symbol"].split(":",1)[0] if ":" in p["symbol"] else "BITUNIX_LEGACY"
+        venues[venue]=venues.get(venue,0)+1
+        missing=p["entry_recorded"] is None or (p["exit_ts"] is not None and p["exit_recorded"] is None)
+        mismatch=(p["entry_recorded"] is not None and (p["entry_source"]!=p["symbol"] or
+            not math.isclose(p["entry"],p["entry_recorded"],rel_tol=1e-10) or p["entry_observed_ts"]>p["entry_ts"])) or (
+            p["exit_recorded"] is not None and (p["exit_ts"] is None or p["exit_source"]!=p["symbol"] or
+            not math.isclose(p["exit_price"],p["exit_recorded"],rel_tol=1e-10) or p["exit_observed_ts"]!=p["exit_ts"]))
+        status="mismatch" if mismatch else "missing_evidence" if missing else "complete"
+        counts[status]+=1
+        if status!="complete" and len(problems)<50:
+            problems.append({"id":p["id"],"symbol":p["symbol"],"status":status})
+    return {"sample_size":len(rows),"counts":counts,"venues":venues,"problem_sample":problems,
+        "note":"Latest bounded sample of internal paper fill evidence. Does not verify external exchange trade history or gap-free coverage."}
