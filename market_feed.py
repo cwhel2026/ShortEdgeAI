@@ -526,7 +526,7 @@ async def production():
                     # Pump-watch candidates must receive native Bitunix ticks even
                     # while Binance remains the primary candle provider.
                     reference_symbols=sorted(pump_watch)
-                    if os.getenv("BITUNIX_REFERENCE_ENABLED","false").lower()=="true":
+                    if os.getenv("BITUNIX_REFERENCE_ENABLED","false").lower()=="true" or os.getenv("RESEARCH_NATIVE_PAPER_PRICING","false").lower()=="true":
                         reference_symbols=sorted(set(reference_symbols)|{s.replace("_","") for s in universe})
                     for i in range(0,len(reference_symbols),100):
                         tasks.append(asyncio.create_task(bitunix_reference_group(reference_symbols[i:i+100],bus)))

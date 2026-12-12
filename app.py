@@ -715,6 +715,26 @@ def research_price_audit():
     finally: worker.db.close()
 
 
+@app.get("/research/price-audit/fills")
+def research_fill_audit(limit:int=100):
+    from universal import UniversalLedger
+    from price_integrity import audit_fill_records
+    ledger=UniversalLedger(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try: return audit_fill_records(ledger.db,limit)
+    finally: ledger.db.close()
+
+@app.get("/research/trades/{trade_id}/funding-evidence")
+def research_funding_evidence(trade_id:str):
+    from universal import UniversalLedger
+    from funding_evidence import fetch
+    ledger=UniversalLedger(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        p=ledger.db.execute("SELECT * FROM research_positions WHERE id=?",(trade_id,)).fetchone()
+        if not p: raise HTTPException(404,"Trade not found")
+        return fetch(p)
+    finally: ledger.db.close()
+
+
 @app.get("/research/equity")
 def research_equity():
     from equity import snapshot

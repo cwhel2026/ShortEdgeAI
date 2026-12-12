@@ -125,6 +125,8 @@ class DynamicWorker:
         self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
         from research_position_excursions import ensure_schema
         ensure_schema(self.db)
+        from native_execution import ensure_schema as native_schema
+        native_schema(self.db)
         self.db.commit()
     def flush_prices(self):
         if not self.dirty_prices and not self.dirty_clocks and not self.dirty_excursions: return
@@ -489,8 +491,26 @@ class DynamicWorker:
             placeholders=",".join("?" for _ in chunk)
             for row in self.db.execute("SELECT id,definition FROM dynamic_active WHERE id IN ("+placeholders+")",tuple(chunk)).fetchall():
                 definitions[row[0]]=json.loads(row[1])
+        from native_execution import enabled as native_enabled,intent as native_intent,fill as native_fill,finish as native_finish
         for p in pending_due:
             spec=definitions.get(p["account_id"])
+            meta=native_intent(self.db,p["id"])
+            if meta:
+                outcome=native_fill(self,p,meta,spec,symbol,ts,price,allow_entries)
+                if outcome in ("awaiting_native_tick","wrong_venue","claim_unavailable"): continue
+                native_finish(self.db,p["id"],outcome)
+                self.pending_cache.pop(symbol,None)
+                self.open_cache.pop(symbol,None)
+                if outcome=="filled": self.refresh_at=0
+                self.record_reverse_activity(p["account_id"],symbol,ts,"entry_"+outcome)
+                log.info("NATIVE PAPER ENTRY | id=%s strategy=%s source=%s outcome=%s signal_age=%.3fs",p["id"][:12],p["account_id"][:12],symbol,outcome,ts-p["ts"])
+                continue
+            if native_enabled() and spec and spec.get("execution",{}).get("market")!="pump_swings":
+                # Never fill a pre-policy pending signal on a foreign venue.
+                with self.db:
+                    self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(p["id"],))
+                self.pending_cache.pop(symbol,None)
+                continue
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
             pump_pending=bool(spec and spec.get("execution",{}).get("market")=="pump_swings"
                               and ts-p["ts"]<=30)
@@ -720,9 +740,19 @@ class DynamicWorker:
             # the strategy's own entry conditions.
             if pump_track and (not pump_trigger or side!="short"):
                 side=None
+            # Native reference ticks are execution observations, not a
+            # second independent indicator scanner for standard strategies.
+            if native_enabled() and not pump_track and symbol.startswith("BITUNIX:"):
+                side=None
             if not side:
                 self.record_reverse_activity(account,symbol,ts,"entry_rules_unmatched")
                 counts["no_match"]+=1
+                continue
+            from native_execution import native_symbol,geometry,prepare
+            native=native_enabled() and not pump_track
+            pending_symbol=native_symbol(symbol) if native else symbol
+            if native and geometry(spec,features,ts) is None:
+                self.record_reverse_activity(account,symbol,ts,"native_risk_unavailable")
                 continue
             counts["signals"]+=1
             id=hashlib.sha256(f"{account}:{symbol}:{ts}:{side}".encode()).hexdigest()
@@ -730,13 +760,15 @@ class DynamicWorker:
             if self.lease_holder and not try_claim(self.db,entry_claim_key(account,symbol,event,side),self.lease_holder,self.fence_token):
                 continue
             with self.db:
-                cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
-                self.pending_cache.pop(symbol,None)
+                cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,pending_symbol,side,ts))
+                self.pending_cache.pop(pending_symbol,None)
                 if cur.rowcount:
+                    if native and not prepare(self.db,id,symbol,ts,spec,features):
+                        raise RuntimeError("Native signal geometry changed")
                     if account in self.reverse_created:
                         self.reverse_signals[account]={"symbol":symbol,"side":side,"ts":ts}
                     self.record_reverse_activity(account,symbol,ts,"signal_"+side)
                     self.db.execute("CREATE TABLE IF NOT EXISTS research_entry_context(id TEXT PRIMARY KEY, context TEXT NOT NULL)")
-                    context={"signal_ts":ts,"signal_price":price,"regimes":sorted(regimes),"rules":[{**rule,"observed":features.get((rule["feature"],rule["frame"])),"bar_end":features.get(("_bar_end",rule["frame"]))} for rule in spec["entries"][side]],"sequence_definition":spec.get("sequence",{}).get(side,[])}
+                    context={"signal_ts":ts,"signal_price":price,"signal_symbol":symbol,"execution_symbol":pending_symbol,"regimes":sorted(regimes),"rules":[{**rule,"observed":features.get((rule["feature"],rule["frame"])),"bar_end":features.get(("_bar_end",rule["frame"]))} for rule in spec["entries"][side]],"sequence_definition":spec.get("sequence",{}).get(side,[])}
                     self.db.execute("INSERT INTO research_entry_context VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(context)))
                     log.info("SIGNAL | strategy=%s | symbol=%s | side=%s",account[:12],symbol,side)
