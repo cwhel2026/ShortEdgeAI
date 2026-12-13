@@ -67,7 +67,7 @@ def test_cache_and_capacity(db,monkeypatch):
 
 def test_delivered_photo_is_linked_to_trade(db):
     p={"symbol":"BINANCE:BTCUSDT","side":"long","entry":104,"stop":100,"target":109,"entry_ts":1780}
-    with db:enqueue(db,"owner","charts","photo","",now=1800,extra={"trade":p,"as_of":1800,"reply_to":42,"kind":"entry"})
+    with db:enqueue(db,"owner","manual_chart","photo","",now=1800,extra={"trade":p,"as_of":1800,"reply_to":42,"kind":"entry"})
     row=claim(db,1800,chart_lane=True)
     class Client:
         def post(self,url,**kw):
@@ -78,15 +78,12 @@ def test_delivered_photo_is_linked_to_trade(db):
     send_result(db,Client(),"https://example.invalid/",row)
     assert db.execute("SELECT state FROM terminal_outbox WHERE id=?",(row["id"],)).fetchone()[0]=="delivered"
 
-def test_preferences_can_disable_one_chart_kind(db):
-    toggle(db,"owner","chart_entry",False)
-    assert not prefs(db,"owner")["chart_entry"] and "chart_exit" not in prefs(db,"owner")
-    with db:enqueue(db,"owner","charts","photo","",now=1800,extra={"kind":"entry"})
-    class Client:
-        def post(self,*a,**k):pytest.fail("Disabled image sent")
-    row=claim(db,1800,chart_lane=True)
-    send_result(db,Client(),"https://example.invalid/",row)
-    assert db.execute("SELECT state FROM terminal_outbox WHERE id=?",(row["id"],)).fetchone()[0]=="suppressed"
+def test_automatic_entry_enqueue_is_suppressed_even_with_old_preferences(db):
+    db.execute("INSERT INTO terminal_prefs VALUES(?,?)",("owner",json.dumps({"charts":True,"chart_entry":True})));db.commit()
+    assert "charts" not in prefs(db,"owner") and "chart_entry" not in prefs(db,"owner")
+    with db:identifier=enqueue(db,"owner","charts","photo","",now=1800,extra={"kind":"entry"})
+    assert claim(db,1800,chart_lane=True) is None
+    assert db.execute("SELECT state FROM terminal_outbox WHERE id=?",(identifier,)).fetchone()[0]=="suppressed"
 
 def test_lab_missing_and_equity_missing(db):
     assert lab_image(db,"BTCUSDT",1800) is None
@@ -94,11 +91,12 @@ def test_lab_missing_and_equity_missing(db):
 
 
 @pytest.mark.parametrize("lab",[False,True])
-def test_close_alert_has_chart_button_but_no_automatic_photo(db,lab):
+@pytest.mark.parametrize("kind",["entry","closed"])
+def test_trade_alert_has_chart_button_but_no_automatic_photo(db,lab,kind):
     # Old saved preference must not override on-demand exit chart policy.
     db.execute("INSERT INTO terminal_prefs VALUES(?,?)",("owner",json.dumps({"charts":True,"chart_entry":True,"chart_exit":True})));db.commit()
     p={"id":"trade-1","symbol":"BINANCE:BTCUSDT","side":"long","entry":104,"stop":100,"target":109,"entry_ts":1700,"exit_ts":1800,"exit_price":109,"realized":5,"reason":"target"}
-    with db:identifier=enqueue(db,"owner","lab" if lab else "paper","close","Trade closed",now=1800,extra={"trade":p,"kind":"closed","lab":lab})
+    with db:identifier=enqueue(db,"owner","lab" if lab else "paper","close","Trade closed",now=1800,extra={"trade":p,"kind":kind,"lab":lab})
     class Client:
         def post(self,url,**kw):
             assert url.endswith("sendMessage")
@@ -112,14 +110,16 @@ def test_close_alert_has_chart_button_but_no_automatic_photo(db,lab):
     row=claim(db,time.time()+1,chart_lane=True)
     assert row["category"]=="manual_chart"
     data=json.loads(row["payload"])
-    assert data["as_of"]==1800 and data["reply_to"]=="42" and data["trade"]["exit_price"]==109
+    assert data["as_of"]==(1800 if kind=="closed" else 1700) and data["reply_to"]=="42" and data["trade"]["exit_price"]==109
 
-@pytest.mark.parametrize("kind",["closed",None])
-def test_already_queued_exit_image_suppressed(db,kind):
+@pytest.mark.parametrize("kind",["entry","closed",None])
+def test_already_queued_automatic_image_suppressed(db,kind):
     p={"symbol":"BINANCE:BTCUSDT","side":"short","entry":104,"stop":109,"target":100,"entry_ts":1700,"exit_ts":1800}
-    with db:enqueue(db,"owner","charts","old-exit","",now=1800,extra={"trade":p,"as_of":1800,"kind":kind})
+    with db:
+        identifier=enqueue(db,"owner","charts","old-image","",now=1800,extra={"trade":p,"as_of":1800,"kind":kind})
+        db.execute("UPDATE terminal_outbox SET state='queued' WHERE id=?",(identifier,))
     row=claim(db,1800,chart_lane=True)
     class Client:
-        def post(self,*a,**k):pytest.fail("Automatic exit image sent")
+        def post(self,*a,**k):pytest.fail("Automatic image sent")
     send_result(db,Client(),"https://example.invalid/",row)
     assert db.execute("SELECT state FROM terminal_outbox WHERE id=?",(row["id"],)).fetchone()[0]=="suppressed"
