@@ -208,3 +208,21 @@ def test_cursor_cache_never_advances_on_incomplete_acknowledgement():
     with pytest.raises(RuntimeError):
         cache.confirmed([{"symbol":"A","id":"11"}],[])
     assert not cache.values
+
+
+def test_gap_recovery_budget_charges_pages_not_gap_count():
+    import asyncio
+    from market_feed import gap_page_cost,reserve_gap_pages,GAP_PAGE_BUDGET,GAP_BUDGET_KEY
+    assert [gap_page_cost(100,n) for n in (101,102,1101,1102,2101,2102)]==[0,1,1,2,2,0]
+    class Bus:
+        def __init__(self):self.calls=[]
+        async def eval(self,*args):
+            self.calls.append(args)
+            return int(len(self.calls)==1)
+    async def check():
+        bus=Bus()
+        assert await reserve_gap_pages(bus,100,102)
+        assert not await reserve_gap_pages(bus,100,1102)
+        assert not await reserve_gap_pages(bus,100,2102)
+        assert bus.calls==[(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,1),(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,2)]
+    asyncio.run(check())
