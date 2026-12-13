@@ -95,7 +95,10 @@ def audit(db,owner):
         d=observe()
         if not d.get("available"): return ["UNVERIFIED: "+str(d.get("reason","Railway data unavailable"))+"."]
         return [f"{s['name']}: {s['status']}." for s in d.get("services",[])]
-    for name,fn in (("COLLECTOR / FEED",feed),("SCANNER",scanner),("TRADE TRACKING",tracking),("LIVE EXECUTION",live),("RAILWAY",railway)):
+    def lab():
+        from assistant_analytics import orderflow,format_orderflow
+        return format_orderflow(orderflow(db)).splitlines()[1:]
+    for name,fn in (("ORDER FLOW LAB",lab),("COLLECTOR / FEED",feed),("SCANNER",scanner),("TRADE TRACKING",tracking),("LIVE EXECUTION",live),("RAILWAY",railway)):
         check(name,fn)
     parts=["🔎 SHORT EDGE AI — SYSTEM AUDIT",time.strftime("%Y-%m-%d %H:%M:%S UTC",time.gmtime(now))]
     for name,lines in sections: parts.append("\n"+name+"\n"+"\n".join("• "+x for x in lines))

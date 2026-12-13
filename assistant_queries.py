@@ -2,13 +2,13 @@
 import json
 import time
 
-OPERATIONS=("strategies","strategy","trades","evidence","system","live","equity","batches","market","runtime","scanner","exchange","candles","railway","reversals","price_audit")
+OPERATIONS=("strategies","strategy","trades","evidence","system","live","equity","batches","market","runtime","scanner","exchange","candles","railway","reversals","price_audit","performance","orderflow","breakdown","compare")
 TOOLS=[{"type":"function","function":{"name":"read_project","description":
-    "Read authoritative project records. Strategies: search the entire catalogue by ID/name, current or legacy, paginated. Strategy: exact ID/prefix with definition, metrics and lifecycle. Trades: filter by strategy, market, side, status, time. Evidence: historical forward snapshots. System: worker freshness and capacity. Live: owner-only bindings, verification and recorded order states (not proof of exchange fills). Equity: recorded equity history for strategy. Batches: generation history. Market: latest stored marks by symbol. Runtime: Redis feed, queue metrics, heartbeats and partition leases. Scanner: exact strategy diagnostic and pending signals. Exchange: owner-only authenticated poller snapshot and freshness. Candles: stored coverage by market and venue. Railway: deployment inventory or classified recent runtime logs for exact service name in query, if configured. Reversals: compare existing stored reverse definitions with their parent and report exact contract mismatches, including exit distances. Price audit: per-open-position venue, mark freshness and recorded cursor gaps. Use multiple queries as needed, not guesses.",
+    "Read authoritative project records. Strategies: search the entire catalogue by ID/name, current or legacy, paginated. Strategy: exact ID/prefix with definition, metrics and lifecycle. Trades: filter by strategy, market, side, status, time. Evidence: historical forward snapshots. System: worker freshness and capacity. Live: owner-only bindings, verification and recorded order states (not proof of exchange fills). Equity: recorded equity history for strategy. Batches: generation history. Market: latest stored marks by symbol. Runtime: Redis feed, queue metrics, heartbeats and partition leases. Scanner: exact strategy diagnostic and pending signals. Exchange: owner-only authenticated poller snapshot and freshness. Candles: stored coverage by market and venue. Railway: deployment inventory or classified recent runtime logs for exact service name in query, if configured. Reversals: compare existing stored reverse definitions with their parent and report exact contract mismatches, including exit distances. Price audit: per-open-position venue, mark freshness and recorded cursor gaps. Performance: exact full-account realised P&L extrema by period, including losses; use for any time-window ranking. Breakdown: strategy-specific closed-trade statistics grouped by side, symbol, exit reason, entry session or weekday. Compare: exact period results for up to five strategy IDs. Orderflow: separate Order Flow Lab market freshness and provisional ledger. Use multiple queries as needed, not guesses.",
     "parameters":{"type":"object","properties":{"operation":{"type":"string","enum":list(OPERATIONS)},
-      "strategy_id":{"type":"string"},"query":{"type":"string"},"symbol":{"type":"string"},
+      "strategy_id":{"type":"string"},"strategy_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5},"group":{"type":"string","enum":["side","symbol","reason","session","weekday"]},"query":{"type":"string"},"symbol":{"type":"string"},
       "side":{"type":"string","enum":["long","short"]},"status":{"type":"string","enum":["all","open","closed"]},
-      "scope":{"type":"string","enum":["current","legacy","all"]},"since":{"type":"number"},
+      "scope":{"type":"string","enum":["current","legacy","all"]},"period":{"type":"string","enum":["today","yesterday","week","month","lifetime"]},"since":{"type":"number"},"until":{"type":"number"},"time_field":{"type":"string","enum":["entry","exit"]},
       "limit":{"type":"integer","minimum":1,"maximum":30},"offset":{"type":"integer","minimum":0}},
       "required":["operation"],"additionalProperties":False}}}]
 
@@ -56,7 +56,22 @@ def read_project(db,owner,args):
         raise ValueError("Invalid page")
     scope=args.get("scope","current")
     result={"operation":op,"observed_ts":time.time()}
-    if op=="price_audit":
+    if op=="performance":
+        from assistant_analytics import performance
+        result.update(performance(db,args.get("period","today"),scope,limit,side=args.get("side"),symbol=args.get("symbol"),strategy_id=args.get("strategy_id")))
+    elif op=="breakdown":
+        from assistant_analytics import breakdown
+        result.update(breakdown(db,args.get("strategy_id"),args.get("period","lifetime"),args.get("group","side")))
+    elif op=="compare":
+        from assistant_analytics import performance
+        ids=args.get("strategy_ids")
+        if not isinstance(ids,list) or not 1<=len(ids)<=5:raise ValueError("Provide one to five strategy IDs")
+        now=time.time()
+        result["comparisons"]=[performance(db,args.get("period","lifetime"),"all",1,now=now,strategy_id=sid) for sid in dict.fromkeys(_resolve(db,x) for x in ids)]
+    elif op=="orderflow":
+        from assistant_analytics import orderflow
+        result.update(orderflow(db))
+    elif op=="price_audit":
         from price_integrity import open_price_audit
         result.update(open_price_audit(db,include_gap_records=True))
     elif op=="reversals":
@@ -96,6 +111,8 @@ def read_project(db,owner,args):
                    "return_pct DESC,s.id",limit,offset)
         for row in _definitions(data["rows"]):
             sid=row["id"]
+            from assistant_analytics import name
+            row["name"]=name(row["definition"],row.get("hypothesis",""))
             row["paused"]=bool(db.execute("SELECT 1 FROM research_paused WHERE id=?",(sid,)).fetchone()) if _exists(db,"research_paused") else None
             row["retirement"]=_rows(db,"SELECT reason,retired_ts FROM research_retired WHERE id=?",(sid,)) if _exists(db,"research_retired") else None
             row["capacity"]=_rows(db,"SELECT state,reason,updated_ts FROM research_capacity_state WHERE strategy_id=?",(sid,)) if _exists(db,"research_capacity_state") else None
@@ -128,10 +145,14 @@ def read_project(db,owner,args):
         if args.get("side"):
             if args["side"] not in ("long","short"): raise ValueError("Invalid side")
             where.append("p.side=?"); params.append(args["side"])
-        if args.get("since") is not None:
-            since=float(args["since"])
-            if not 0<=since<=time.time(): raise ValueError("Invalid timestamp")
-            where.append("p.entry_ts>=?"); params.append(since)
+        time_field=args.get("time_field","exit" if status=="closed" else "entry")
+        if time_field not in ("entry","exit"):raise ValueError("Invalid time field")
+        for field,operator in (("since",">="),("until","<")):
+            if args.get(field) is not None:
+                ts=float(args[field])
+                if not 0<=ts<=time.time():raise ValueError("Invalid timestamp")
+                where.append("p."+time_field+"_ts"+operator+"?");params.append(ts)
+        result["time_field"]=time_field
         base=" FROM research_positions p JOIN research_accounts a ON a.id=p.account_id WHERE "+" AND ".join(where)
         result["total"]=db.execute("SELECT COUNT(*)"+base,tuple(params)).fetchone()[0]
         result.update(_page(db,"SELECT p.id,p.account_id,p.symbol,p.side,p.entry_ts,p.entry,p.stop,p.target,p.qty,p.entry_fee,p.exit_ts,p.exit_price,p.exit_fee,p.funding,p.realized,p.reason"+base,params,"p.entry_ts DESC,p.id",limit,offset))

@@ -32,6 +32,19 @@ SECTION_MENUS={
     "🔧 Connection & diagnostics":("🔧 CONNECTION & DIAGNOSTICS\n\nCheck your Bitunix connection or inspect execution readiness.",menu_keyboard([["🧪 Test live connection","📊 Readiness review"],["🔗 Connect account","🔌 Disconnect"],["👻 Shadow signals","🔴 Live trading"]])),
     "🧠 Strategy lab":("🧠 STRATEGY LAB\n\nCreate research strategies and follow their forward results.\nGeneration uses your configured AI service.",menu_keyboard([["🎯 Generate 5 sniper strategies"],["✨ Generate strategies","📜 Generation history"],["📉 Swing strategies","🏠 Main menu"]])),
 }
+EDGE_ACTIONS={
+    "📊 Today’s performance":"Performance today",
+    "📅 Yesterday":"Best and worst strategy yesterday",
+    "📈 Last 7 days":"Best and worst strategy over the last week",
+    "🏆 Strategy intelligence":"Which strategies have the strongest evidence? Compare realised performance, sample size and drawdown.",
+    "📂 Trade investigation":"Show recent paper trades and noteworthy execution issues, with evidence.",
+    "🌊 Lab intelligence":"Order Flow Lab overview",
+    "🛠 Full system audit":"Audit the entire system",
+    "🔴 Live account analysis":"Inspect my live account snapshot, bindings and protection status. Read only.",
+    "🔬 Research ideas":"Suggest research ideas based on the actual forward results. Do not create a draft.",
+    "💬 Ask Edge":"Ask anything about the project; type your question."
+}
+EDGE_MENU=menu_keyboard([["📊 Today’s performance","📅 Yesterday"],["📈 Last 7 days","🏆 Strategy intelligence"],["📂 Trade investigation","🌊 Lab intelligence"],["🛠 Full system audit","🔴 Live account analysis"],["🔬 Research ideas","💬 Ask Edge"],["🧹 New conversation","🏠 Main menu"]])
 ASSISTANT_KEYBOARD=menu_keyboard([["✅ Create suggested strategies","❌ Cancel strategy draft"],["🧹 New conversation","🏠 Main menu"]])
 LABELS.update({"📉 Swing strategies":"/shorts","🏆 Swing leaderboard":"/shortleaderboard","✨ Generate strategies":"/confirm","📜 Generation history":"/batches"})
 LABELS["🤖 Edge AI assistant"]="/assistant"
@@ -362,7 +375,7 @@ def poll():
                     markup=ASSISTANT_KEYBOARD
                 else:
                     answer=result["answer"]
-                    markup=menu_keyboard([["🧹 New conversation","🏠 Main menu"]])
+                    markup=EDGE_MENU
             except Exception as exc:
                 status=exc.response.status_code if isinstance(exc,httpx.HTTPStatusError) else None
                 logging.warning("AI assistant failed | type=%s status=%s",type(exc).__name__,status)
@@ -373,7 +386,17 @@ def poll():
                 markup=menu_keyboard([["🧹 New conversation","🏠 Main menu"]])
             try:
                 with httpx.Client(timeout=20) as telegram_client:
-                    telegram_client.post(url+"sendMessage",json={"chat_id":owner,"text":answer[:3900],"reply_markup":markup}).raise_for_status()
+                    # Telegram caps message size; retain the whole report in ordered chunks.
+                    remaining=answer
+                    while remaining:
+                        cut=min(3500,len(remaining))
+                        if cut<len(remaining):
+                            boundary=remaining.rfind("\n",0,cut)
+                            if boundary>100:cut=boundary
+                        part=remaining[:cut];remaining=remaining[cut:].lstrip("\n")
+                        payload={"chat_id":owner,"text":part}
+                        if not remaining:payload["reply_markup"]=markup
+                        telegram_client.post(url+"sendMessage",json=payload).raise_for_status()
             finally: assistant_busy.discard(owner)
         def notify(message):
             tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
@@ -583,19 +606,27 @@ def poll():
                             reply="Order Flow Lab data unavailable. No market or trade health claim can be made."
                         tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":lab_keyboard})
                         continue
-                    if owner!=chat and (raw in ("🤖 Edge AI assistant","🧹 New conversation","❌ Cancel strategy draft","✅ Create suggested strategies") or owner in assistant_mode):
+                    if owner!=chat and (raw in ("🤖 Edge AI assistant","🧹 New conversation","❌ Cancel strategy draft","✅ Create suggested strategies") or raw in EDGE_ACTIONS or owner in assistant_mode):
                         assistant_mode.discard(owner)
                         tg("sendMessage",{"chat_id":owner,"text":"Edge project assistant is restricted to the project owner."})
                         continue
                     if raw=="🤖 Edge AI assistant":
                         assistant_mode.add(owner)
-                        tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI\n\nAsk me about any strategy, result, missed entry, pump-watch setup, live binding, or system behaviour. You can also describe a strategy idea and I’ll turn it into a reviewed forward-test draft.\n\nI use the project’s current data and remember this conversation.","reply_markup":menu_keyboard([["🧹 New conversation","🏠 Main menu"]])})
+                        tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI 3.0\nQUANTITATIVE INTELLIGENCE CENTRE\n\nExact performance analytics, strategy diagnostics, Order Flow Lab and owner-only live account observations.\n\nChoose a report or type your own question. Research generation needs confirmation. No trading settings are changed by analysis.","reply_markup":EDGE_MENU})
                         continue
+                    if raw in EDGE_ACTIONS:
+                        assistant_mode.add(owner)
+                        if raw=="💬 Ask Edge":
+                            tg("sendMessage",{"chat_id":owner,"text":"Type any project question.","reply_markup":EDGE_MENU})
+                            continue
+                        raw=EDGE_ACTIONS[raw]
                     if raw=="🧹 New conversation":
                         try: client.post(base+"/assistant/history/clear",headers=auth,json={"owner":owner}).raise_for_status()
-                        except Exception: pass
+                        except Exception:
+                            tg("sendMessage",{"chat_id":owner,"text":"Could not clear conversation. Existing history has been retained.","reply_markup":EDGE_MENU})
+                            continue
                         assistant_drafts.pop(owner,None); assistant_mode.add(owner)
-                        tg("sendMessage",{"chat_id":owner,"text":"New conversation started. What shall we investigate or build?","reply_markup":menu_keyboard([["🏠 Main menu"]])})
+                        tg("sendMessage",{"chat_id":owner,"text":"New conversation started. What shall we investigate or build?","reply_markup":EDGE_MENU})
                         continue
                     if raw=="❌ Cancel strategy draft":
                         assistant_drafts.pop(owner,None); assistant_mode.add(owner)
