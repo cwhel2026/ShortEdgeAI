@@ -31,6 +31,9 @@ def audit(db,owner):
             venue=f.get("active_venue")
             lines.append("Active feed: "+str(venue or "unknown")+".")
             lines.append("Eligible markets: "+str(f.get("eligible_count") if f.get("eligible_count") is not None else "unknown")+"; ranking cache "+("present" if f.get("rankings_available") else "missing")+".")
+            pub=f.get("entry_publications")
+            if not pub or not pub.get("fresh"): lines.append("ISSUE: fresh entry publications not confirmed; exit monitoring may still be active.")
+            else: lines.append(f"Entry feed publication age: {pub['age_seconds']:.1f}s.")
             if not venue or venue=="NONE": lines.append("ISSUE: no active market-data venue reported.")
             if venue in ("BINANCE","MEXC"): lines.append("LIMITATION: primary feed differs from Bitunix execution venue.")
         else: lines.append("UNVERIFIED: market feed state unavailable.")
@@ -42,7 +45,7 @@ def audit(db,owner):
         if m:
             lines.append("Execution metrics "+("fresh" if m["fresh"] else "STALE")+".")
             metrics=m["metrics"]
-            for k,label in (("queue_depth","Queue depth"),("oldest_event_age_s","Oldest event age (s)"),("throughput_eps","Events/sec"),("active_scanners","Active scanners")):
+            for k,label in (("queue_depth","Queue depth"),("live_oldest_event_age_s","Live oldest event age (s)"),("throughput_eps","Events/sec"),("active_scanners","Active scanners"),("entry_ticks","Entry ticks in last window"),("entry_evaluations","Strategy evaluations in last window")):
                 if k in metrics: lines.append(f"{label}: {metrics[k]}.")
         else: lines.append("UNVERIFIED: execution metrics unavailable.")
         leases=d.get("partition_leases")
