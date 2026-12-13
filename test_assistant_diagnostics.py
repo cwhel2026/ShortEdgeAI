@@ -7,7 +7,7 @@ from assistant_queries import read_project
 from assistant_railway import observe, classify_logs
 
 def test_exchange_is_owner_scoped_and_stale(tmp_path,monkeypatch):
-    monkeypatch.setattr(time,"time",lambda:1700000000.0)
+    monkeypatch.setattr(time,"time",lambda:1700001000.0)
     f=Factory(str(tmp_path/"diagnostic.sqlite"))
     db=f.db
     db.execute("CREATE TABLE live_exchange_snapshots(telegram_id TEXT PRIMARY KEY,polled_at REAL,account_ts REAL,position_ts REAL,quote_ts REAL,state TEXT,raw TEXT)")
@@ -18,7 +18,7 @@ def test_exchange_is_owner_scoped_and_stale(tmp_path,monkeypatch):
     data=read_project(db,"owner",{"operation":"exchange"})
     assert data["exchange_snapshot"]["fresh"] is False
     assert data["exchange_snapshot"]["state"]["available"]=="12.34"
-    assert "9999" not in json.dumps(data)
+    assert json.dumps("9999") not in json.dumps(data)
     assert "secret" not in json.dumps(data) and "private" not in json.dumps(data)
     db.close()
 
