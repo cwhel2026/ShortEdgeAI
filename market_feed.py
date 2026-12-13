@@ -281,6 +281,7 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
     initial=list(group)
     async with connect(url,open_timeout=45,ping_interval=None,max_queue=256) as ws:
         membership=BinanceMembership(initial) if venue=="BINANCE" else None
+        primary_memberships=getattr(bus,"primary_memberships",None) if entry_watchdog is not None and membership is not None else None
         if venue=="MEXC":
             for symbol in group:
                 await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
@@ -361,13 +362,15 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                 results=await pipe.execute()
             publish_latency.observe("redis_pipeline",(time.monotonic()-pipeline_started)*1000)
             if venue=="BINANCE":cursor_cache.confirmed(publish,results)
-            if entry_watchdog is not None and any(result and row.get("recovered")!="1" and abs(time.time()-row["ts"])<=30 for row,result in zip(publish,results)):
+            eligible=getattr(bus,"primary_entry_symbols",None) if venue=="BINANCE" else None
+            if entry_watchdog is not None and any(result and row.get("recovered")!="1" and abs(time.time()-row["ts"])<=30 and (eligible is None or row["symbol"] in eligible) for row,result in zip(publish,results)):
                 if entry_watchdog.published() and time.monotonic()-last_health>=10:
                     await bus.set("shortedge:entry_feed_health",json.dumps({"venue":venue,"published_at":time.time()}),ex=90)
                     last_health=time.monotonic()
             # No replay on uncertain Redis delivery: cursor recovery remains authoritative.
         publisher=asyncio.create_task(group_publish_loop(queue,flush))
         try:
+            if primary_memberships is not None:primary_memberships[id(group)]=membership.active
             while True:
                 if publisher.done():
                     publisher.result()
@@ -404,6 +407,7 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                         received+=1
                         active.add(row["symbol"])
         finally:
+            if primary_memberships is not None:primary_memberships.pop(id(group),None)
             if not publisher.done():
                 try:
                     async with asyncio.timeout(5):
@@ -582,11 +586,16 @@ async def exit_monitor(bus,path,exposure_cache=None):
                 active=await bus.get("shortedge:active_venue")
                 if isinstance(active,bytes): active=active.decode()
                 desired={}
+                eligible_raw=await bus.get("shortedge:eligible_symbols")
+                eligible=set(json.loads(eligible_raw)) if eligible_raw else set()
+                primary=getattr(bus,"primary_memberships",None)
+                primary_covered={"BINANCE:"+s for group in primary.values() for s in group} if primary is not None else None
                 for symbol in exposed:
                     venue,raw=symbol.split(":",1) if ":" in symbol else ("BITUNIX",symbol)
                     if venue==active:
-                        eligible_raw=await bus.get("shortedge:eligible_symbols")
-                        if eligible_raw and symbol in json.loads(eligible_raw): continue
+                        if venue=="BINANCE" and primary_covered is not None:
+                            if symbol in primary_covered:continue
+                        elif symbol in eligible:continue
                     if venue=="MEXC": raw=raw[:-4]+"_USDT"
                     desired.setdefault("BITUNIX_REFERENCE" if venue=="BITUNIX" and ":" in symbol else venue,[]).append(raw)
                 from native_paper import enabled as native_enabled
@@ -816,11 +825,11 @@ async def primary_subscription_loop(venue,universe,bus,watchdog,exposures=None):
     groups=[]
     try:
         while True:
-            # Keep already-subscribed exposures until the position closes.
+            # Consolidate all same-venue exposure into stable primary sockets.
+            # Exit fallback keeps coverage until a primary socket is connected.
             desired=set(universe)
             if exposures is not None:
-                exposed=exposures()
-                desired.update(s for group,_ in groups for s in group if "BINANCE:"+s in exposed)
+                desired.update(s.split(":",1)[1] for s in exposures() if s.startswith("BINANCE:"))
             planned=membership_slots([group for group,_ in groups],desired)
             for i,wanted in enumerate(planned):
                 if i<len(groups):
@@ -868,6 +877,7 @@ async def universe_refresh(venue,universe,bus,path,incremental=False,backup_univ
                 backup_universe[:]=intersect_universe("MEXC",await discover("MEXC"),{s.replace("_","") for s in current})
             # Existing Binance sockets reconcile their memberships in place.
             universe[:]=current
+            if venue=="BINANCE" and incremental:bus.primary_entry_symbols={"BINANCE:"+s for s in current}
             logging.info("FEED INCREMENTAL MEMBERSHIP | venue=%s added=%d removed=%d retained=%d",venue,len(set(current)-before),len(before-set(current)),len(before&set(current)))
         await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in current]),ex=420)
         from native_paper import enabled as native_enabled
@@ -928,6 +938,8 @@ async def production():
                     await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)
                     incremental=(os.getenv("RESEARCH_INCREMENTAL_PRIMARY","true").lower()=="true" and native_enabled() and venue=="BINANCE")
+                    bus.primary_memberships={} if incremental else None
+                    bus.primary_entry_symbols={"BINANCE:"+s for s in universe} if incremental else None
                     backup_universe=[]
                     tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus,os.environ["DATABASE_URL"],incremental=incremental,backup_universe=backup_universe if incremental else None)))
                     tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus,os.environ["DATABASE_URL"])))
@@ -994,6 +1006,8 @@ async def production():
                     if not await cancel_tasks(tasks):
                         logging.critical("ENTRY TEARDOWN TIMEOUT | venue=%s; restarting collector",venue)
                         os._exit(1)
+                    bus.primary_memberships=None
+                    bus.primary_entry_symbols=None
                     watchdog.arm("between_sessions",180)
                 if retry_same:break
             await asyncio.sleep(.5 if retry_same else 10)
