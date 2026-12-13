@@ -139,6 +139,8 @@ def _preflight_state(db, owner, now):
 
 
 def pending_entry_signals(db, owner, strategy_id, now, *, lookback=ENTRY_LOOKBACK):
+    from native_paper import is_native
+    if is_native(db,strategy_id):return []
     return db.execute(
         """SELECT r.id,r.symbol,r.side,r.entry,r.stop,r.target,r.entry_ts,p.settings
         FROM research_positions r
