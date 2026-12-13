@@ -75,8 +75,10 @@ async def flush_native_reference(bus, items, now):
             pipe.set("shortedge:native_book:BITUNIX:"+symbol, history, ex=NATIVE_BOOK_TTL)
         for symbol, ref in references.items():
             pipe.set("shortedge:bitunix_reference:"+symbol,json.dumps(ref),ex=15)
+        from paper_position_monitor import mirror_enabled,enqueue_tick
+        mirror=mirror_enabled()
         for stream, payload in trades:
-            pipe.xadd(stream,payload)
+            enqueue_tick(pipe,stream,payload,mirror)
         await pipe.execute()
 
 async def publish_native_reference(bus, queue):
@@ -175,7 +177,8 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                                     publish_queue.put_nowait(("trade",symbol,target,payload))
                                 else:
                                     await bus.set("shortedge:bitunix_reference:"+symbol,json.dumps({"ts":trade.ts,"price":trade.price}),ex=15)
-                                    await bus.xadd(target,payload)
+                                    from paper_position_monitor import enqueue_tick,mirror_enabled
+                                    await enqueue_tick(bus,target,payload,mirror_enabled())
                             elif use_books:
                                 trade_stale+=1
                             events+=1
@@ -185,7 +188,8 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                             from research_partition import publish_worker_count, live_stream_for_symbol
                             payload={"symbol":symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor}
                             sc=publish_worker_count()
-                            await bus.xadd(live_stream_for_symbol(payload["symbol"],sc),payload)
+                            from paper_position_monitor import enqueue_tick,mirror_enabled
+                            await enqueue_tick(bus,live_stream_for_symbol(payload["symbol"],sc),payload,mirror_enabled())
                             events+=1
                             active.add(symbol)
                             continue
