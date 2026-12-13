@@ -125,6 +125,17 @@ def capture_health(db,owner,now):
                 payload=json.loads(r["payload"]);event=r["trade_id"]+":"+r["leg"]
                 enqueue(db,owner,"critical","fill_integrity:"+event,title("⚠ PAPER TRADE INTEGRITY REVIEW")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(r["symbol"])+" · "+esc(r["leg"].upper())+"\nTrade "+esc(r["trade_id"][:12])+"\n"+esc(payload.get("reason","").replace("_"," "))+"\nOriginal ledger preserved. This observation is disputed; do not treat it as independently validated.",priority=2,now=now)
                 db.execute("INSERT INTO terminal_captured VALUES(?,?) ON CONFLICT DO NOTHING",("fill_integrity",event))
+    if _exists(db,"research_trade_quality"):
+        with db:
+            rows=db.execute("""SELECT q.*,p.symbol FROM research_trade_quality q JOIN research_positions p ON p.id=q.trade_id
+                WHERE q.quality='review_required' AND q.checked_ts>=?
+                AND NOT EXISTS (SELECT 1 FROM terminal_captured c WHERE c.source='paper_quality' AND c.id=q.trade_id)
+                AND (q.continuity='gap_detected' OR q.entry_liquidity IN ('more_adverse_snapshot','insufficient_displayed_depth','wrong_venue') OR q.exit_liquidity IN ('more_adverse_snapshot','insufficient_displayed_depth','wrong_venue'))
+                ORDER BY q.checked_ts DESC LIMIT 10""",(now-86400,)).fetchall()
+            for r in rows:
+                event=r["trade_id"]
+                enqueue(db,owner,"critical","paper_quality:"+event,title("⚠ PAPER EXECUTION QUALITY")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(r["symbol"])+" · "+esc(event[:12])+"\nCoverage: "+esc(r["continuity"])+"\nEntry depth: "+esc(r["entry_liquidity"])+"\nExit depth: "+esc(r["exit_liquidity"])+"\nRecorded result retained; excluded from combined-evidence subset.",priority=2,now=now)
+                db.execute("INSERT INTO terminal_captured VALUES(?,?) ON CONFLICT DO NOTHING",("paper_quality",event))
     # Optional routine summary, bounded to one per hour.
     if prefs(db,owner)["routine"]:
         with db:enqueue(db,owner,"routine",str(int(now//3600)),title("SYSTEM OBSERVATION")+"\n"+esc(queue_view(db,owner).replace("<b>","").replace("</b>","")),priority=9,now=now)
@@ -156,7 +167,7 @@ def capture_discoveries(db,owner,now):
     with db:
         for r in rows:
             if not r["losses"] or r["gains"]/r["losses"]<1.3:continue
-            enqueue(db,owner,"research","qualification:"+r["id"],title("🏆 RESEARCH EVIDENCE MILESTONE")+"\n━━━━━━━━━━━━━━━━━━━━\n"+title(name(r["definition"],r["hypothesis"]))+"\n\nClosed trades: "+str(r["closed"])+"\nRealised P&L: "+money(r["pnl"],True)+"\nProfit factor: "+format(r["gains"]/r["losses"],".2f")+"\n\nQualified for closer research · not proof of future profitability.",priority=8,now=now)
+            enqueue(db,owner,"research","qualification:"+r["id"],title("🏆 RESEARCH EVIDENCE MILESTONE")+"\n━━━━━━━━━━━━━━━━━━━━\n"+title(name(r["definition"],r["hypothesis"]))+"\n\nClosed trades: "+str(r["closed"])+"\nRealised P&L: "+money(r["pnl"],True)+"\nProfit factor: "+format(r["gains"]/r["losses"],".2f")+"\n\nRecorded ledger milestone · independent execution evidence may be incomplete.",priority=8,now=now)
 
 def capture_setups(db,owner,now):
     if not prefs(db,owner)["setups"] or not _exists(db,"pump_swing_candidates"):return

@@ -267,6 +267,13 @@ def main():
     log.info("Historical tick recording enabled=%s",record_ticks)
     worker=Worker(path,buffered=True)
     dynamic=DynamicWorker(path,buffered=True)
+    from research_continuity import Coverage
+    continuity=Coverage(dynamic.db)
+    dynamic.sequence_observer=continuity.observe
+    # Separate short-deadline read connection: evidence failure cannot block exits.
+    book_bus=redis.Redis.from_url(os.environ["REDIS_URL"],decode_responses=True,socket_timeout=.1,socket_connect_timeout=.1,retry_on_timeout=False)
+    book_cache={}
+    dynamic.book_lookup=lambda symbol:book_cache.get(symbol)
     from research_leases import PartitionLeaseManager, read_lease_status, worker_instance_id
     holder=worker_instance_id(shard)
     partition_id=shard.worker_id if shard.sharded else 0
@@ -437,6 +444,13 @@ def main():
                 now_mono=time.monotonic()
                 feature_frames=tuple(sorted(dynamic.needed_feature_frames))
                 order.sort(key=lambda sym:(0 if sym in open_symbols else 1,sym))
+                book_cache.clear()
+                try:
+                    wanted=order[:100]
+                    samples=book_bus.mget(["shortedge:research_book:"+s for s in wanted]) if wanted else []
+                    for sym,raw in zip(wanted,samples):
+                        if raw:book_cache[sym]=json.loads(raw)
+                except Exception:book_cache.clear()
                 # Repair active-universe frames independently of incoming
                 # ticks.  Previously a symbol with no ready frame was skipped
                 # and therefore never reached the refresh path, creating a
@@ -545,6 +559,7 @@ def main():
                 worker.flush()
                 dynamic.flush_prices()
                 features.flush_indicators()
+                continuity.flush() # commit accepted ID ranges before acknowledging stream
                 timings["checkpoint"]+=time.monotonic()-started
                 started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
@@ -649,6 +664,7 @@ def main():
         recorder.close()
         worker.paper.account.db.close()
         dynamic.db.close()
+        book_bus.close()
         bus.close()
         guard.close()
 if __name__=="__main__":
