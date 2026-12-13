@@ -35,8 +35,9 @@ class UniversalLedger:
         self.db.execute(DDL)
         self.db.commit()
         from research_stats_incremental import ensure_schema as ensure_stats
-        from research_evolution import ensure_pending_schema
+        from research_evolution import ensure_pending_schema,ensure_schema as ensure_profiles
         ensure_stats(self.db)
+        ensure_profiles(self.db)
         ensure_pending_schema(self.db)
         self._rejection_log={}
         self.last_entry_rejection=None
