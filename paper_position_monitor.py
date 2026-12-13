@@ -74,6 +74,7 @@ class PositionObserver:
         self.by_symbol = {}
         self.first_seen = {}
         self.candidates = {}
+        self.closing = {}
         self.last_ts = {}
         self.last_ids = {}
         self.counts = defaultdict(int)
@@ -82,9 +83,12 @@ class PositionObserver:
     def replace_positions(self, rows, now):
         """Load currently open positions. Missing rows are reconciled separately."""
         rows = {r["id"]: dict(r) for r in rows}
-        disappeared = set(self.positions) - set(rows)
+        disappeared = set(self.positions) - set(rows) - set(self.closing)
         for key in rows.keys() - self.positions.keys():
             self.first_seen[key] = now
+        # Keep disappeared snapshots for a short reconciliation drain; never
+        # use their newly recorded exit as a candidate trigger.
+        rows.update({key:self.positions[key] for key in disappeared | set(self.closing) if key in self.positions})
         self.positions = rows
         grouped = defaultdict(list)
         for p in rows.values():
@@ -137,6 +141,10 @@ class PositionObserver:
             # No retrospective claim before this position was first observed.
             if ts < self.first_seen[key]:
                 continue
+            if key in self.closing:
+                closed, _ = self.closing[key]
+                if closed is None or closed["exit_ts"] is None or ts>closed["exit_ts"]:
+                    continue
             result = trigger(p, ts, price)
             if result is None:
                 continue
@@ -148,6 +156,22 @@ class PositionObserver:
             self.counts["candidates"] += 1
             found.append(candidate)
         return found
+
+    def defer_reconciliation(self, closed_rows, disappeared, now, grace=2.):
+        lookup={r["id"]:r for r in closed_rows}
+        for key in disappeared:self.closing[key]=(lookup.get(key),now+grace)
+
+    def drain_reconciliation(self, now):
+        keys={key for key,(_,deadline) in self.closing.items() if now>=deadline}
+        closed=[self.closing[key][0] for key in keys if self.closing[key][0] is not None]
+        result=self.reconcile(closed,keys)
+        for key in keys:
+            self.closing.pop(key,None)
+            self.positions.pop(key,None)
+        if keys:
+            self.by_symbol={s:[p for p in ps if p["id"] not in keys] for s,ps in self.by_symbol.items()}
+            self.by_symbol={s:ps for s,ps in self.by_symbol.items() if ps}
+        return result
 
     def reconcile(self, closed_rows, disappeared):
         result = []
@@ -207,6 +231,8 @@ def run():
     db = connect(os.environ["DATABASE_URL"])
     observer = PositionObserver()
     try:
+        if hasattr(db,"conn"):
+            db.execute("SET default_transaction_read_only = on")
         # Do not process pre-start retained ticks as new observations.
         initial = bus.xrevrange(STREAM, count=1)
         cursor = initial[0][0] if initial else "0-0"
@@ -216,22 +242,24 @@ def run():
             now = time.monotonic()
             if now >= next_refresh:
                 gone = observer.replace_positions(load_positions(db), time.time())
-                for result in observer.reconcile(read_closed(db, gone), gone):
-                    log.info("PAPER SHADOW RECONCILE | %s", json.dumps(result, separators=(",",":")))
+                observer.defer_reconciliation(read_closed(db, gone), gone, now)
                 next_refresh = now + .5
+            if now >= next_health:
+                first=bus.xrange(STREAM,count=1)
+                if first and stream_gap(cursor,first[0][0]):
+                    observer.counts["possible_retention_gap"]+=1
+                    log.warning("PAPER SHADOW possible retention gap")
             incoming = bus.xread({STREAM:cursor}, count=256, block=100)
             for _, rows in incoming:
                 for event, row in rows:
                     for candidate in observer.observe(row, time.time()):
                         log.info("PAPER SHADOW TRIGGER | %s", json.dumps(candidate, separators=(",",":")))
                     cursor = event
+            for result in observer.drain_reconciliation(time.monotonic()):
+                log.info("PAPER SHADOW RECONCILE | %s",json.dumps(result,separators=(",",":")))
             if time.monotonic() >= next_health:
-                first = bus.xrange(STREAM, count=1)
-                if first and stream_gap(cursor, first[0][0]):
-                    observer.counts["possible_retention_gap"] += 1
-                    log.warning("PAPER SHADOW possible retention gap")
                 health = {"mode":"read_only_shadow","started_at":started,"ts":time.time(),
-                          "open_positions":len(observer.positions),"cursor":cursor,
+                          "open_positions":len(observer.positions)-len(observer.closing),"closing_comparisons":len(observer.closing),"cursor":cursor,
                           "mirror_errors":int(bus.get(MIRROR_ERRORS) or 0),
                           "counts":dict(observer.counts),"latency":observer.latency.snapshot(),
                           "coverage":"sampled position snapshots; not proof of full tick coverage"}
