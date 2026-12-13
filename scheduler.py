@@ -136,6 +136,16 @@ def main():
         except Exception:
             logging.exception("Forward admission failed")
         try:
+            from storage import connect
+            from research_evolution import ensure_pending_schema,drain_pending_profiles
+            analytics_db=connect(path)
+            try:
+                ensure_pending_schema(analytics_db)
+                logging.info("FORWARD PROFILE QUEUE | %s",drain_pending_profiles(analytics_db))
+            finally:analytics_db.close()
+        except Exception:
+            logging.exception("Forward profile queue failed")
+        try:
             from equity import record_history
             logging.info("Equity snapshots: %s",record_history(path,time.time()))
         except Exception:
