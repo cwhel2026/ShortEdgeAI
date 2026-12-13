@@ -281,6 +281,9 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
     initial=list(group)
     async with connect(url,open_timeout=45,ping_interval=None,max_queue=256) as ws:
         membership=BinanceMembership(initial) if venue=="BINANCE" else None
+        primary_coverage=getattr(bus,"primary_binance_coverage",None) if entry_watchdog is not None and venue=="BINANCE" else None
+        coverage_token=object()
+        if primary_coverage is not None:primary_coverage[coverage_token]=set(initial)
         if venue=="MEXC":
             for symbol in group:
                 await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
@@ -389,7 +392,9 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                 try: raw=await asyncio.wait_for(ws.recv(),.5)
                 except TimeoutError: continue
                 msg=json.loads(raw)
-                if membership is not None and membership.acknowledge(msg):continue
+                if membership is not None and membership.acknowledge(msg):
+                    if primary_coverage is not None:primary_coverage[coverage_token]=set(membership.active)
+                    continue
                 rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
                 for row in rows:
                     if row and abs(time.time()-row["ts"])<30:
@@ -404,6 +409,7 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                         received+=1
                         active.add(row["symbol"])
         finally:
+            if primary_coverage is not None:primary_coverage.pop(coverage_token,None)
             if not publisher.done():
                 try:
                     async with asyncio.timeout(5):
@@ -573,18 +579,24 @@ def stable_subscription_groups(previous,desired,limit=50):
 async def exit_monitor(bus,path,exposure_cache=None):
     from stream import collect
     tasks={}
+    binance_members=[]
+    binance_task=asyncio.create_task(primary_subscription_loop("BINANCE",binance_members,bus,None))
     try:
         while True:
             try:
+                if binance_task.done():binance_task.result();raise RuntimeError("Binance exit subscription supervisor stopped")
                 exposed=await asyncio.to_thread(exposed_symbols,path)
                 if exposure_cache is not None:
                     exposure_cache.clear();exposure_cache.update(exposed)
                 active=await bus.get("shortedge:active_venue")
                 if isinstance(active,bytes): active=active.decode()
                 desired={}
+                primary_covered=set().union(*getattr(bus,"primary_binance_coverage",{}).values())
                 for symbol in exposed:
                     venue,raw=symbol.split(":",1) if ":" in symbol else ("BITUNIX",symbol)
-                    if venue==active:
+                    if venue=="BINANCE" and hasattr(bus,"primary_binance_coverage"):
+                        if raw in primary_covered:continue
+                    elif venue==active:
                         eligible_raw=await bus.get("shortedge:eligible_symbols")
                         if eligible_raw and symbol in json.loads(eligible_raw): continue
                     if venue=="MEXC": raw=raw[:-4]+"_USDT"
@@ -594,6 +606,7 @@ async def exit_monitor(bus,path,exposure_cache=None):
                     raw=await bus.get("shortedge:native_reference_symbols")
                     refs=json.loads(raw) if raw else []
                     desired.setdefault("BITUNIX_REFERENCE",[]).extend(refs)
+                binance_members[:]=sorted(set(desired.pop("BINANCE",[])))
                 for venue in set(tasks)|set(desired):
                     members=set(desired.get(venue,[]))
                     old=tasks.get(venue,{})
@@ -617,7 +630,7 @@ async def exit_monitor(bus,path,exposure_cache=None):
                 logging.exception("EXIT MONITOR refresh failed")
             await asyncio.sleep(5)
     finally:
-        workers=[t for group in tasks.values() for t in group.values()]
+        workers=[binance_task,*[t for group in tasks.values() for t in group.values()]]
         for t in workers: t.cancel()
         await asyncio.gather(*workers,return_exceptions=True)
 
@@ -833,7 +846,7 @@ async def primary_subscription_loop(venue,universe,bus,watchdog,exposures=None):
                         group[:]=[]
                         continue
                     if group!=wanted:
-                        logging.info("PRIMARY LIVE MEMBERSHIP | slot=%d added=%d removed=%d",i,len(set(wanted)-set(group)),len(set(group)-set(wanted)))
+                        logging.info("%s LIVE MEMBERSHIP | slot=%d added=%d removed=%d","PRIMARY" if watchdog is not None else "EXIT",i,len(set(wanted)-set(group)),len(set(group)-set(wanted)))
                         group[:]=wanted
                     if task is None or task.done():
                         if task is not None and not task.cancelled():task.exception()
@@ -841,7 +854,7 @@ async def primary_subscription_loop(venue,universe,bus,watchdog,exposures=None):
                 elif wanted:
                     group=list(wanted)
                     groups.append((group,asyncio.create_task(monitor_group(venue,group,bus,watchdog))))
-                    logging.info("PRIMARY SOCKET START | slot=%d markets=%d",i,len(group))
+                    logging.info("%s SOCKET START | slot=%d markets=%d","PRIMARY" if watchdog is not None else "EXIT",i,len(group))
             while groups and groups[-1][1] is None:groups.pop()
             await asyncio.sleep(.5)
     finally:
@@ -893,6 +906,7 @@ async def production():
     finally: cleanup.close()
     exposure_cache=await asyncio.to_thread(exposed_symbols,os.environ["DATABASE_URL"])
     bus.exposure_symbols=exposure_cache
+    bus.primary_binance_coverage={}
     exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"],exposure_cache))
     from research_liquidity import run as sample_books
     liquidity=asyncio.create_task(sample_books(bus,os.environ["DATABASE_URL"]))
