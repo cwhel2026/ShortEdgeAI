@@ -10,10 +10,11 @@ def keyboard(rows=()):
 
 def lookup(db,owner,id):
     if not re.fullmatch(r"[a-f0-9]{32}",id):raise ValueError("Invalid notification ID")
-    row=db.execute("SELECT payload FROM terminal_outbox WHERE owner=? AND id=? AND category IN ('paper','lab')",(str(owner),id)).fetchone()
+    row=db.execute("SELECT payload,message_id FROM terminal_outbox WHERE owner=? AND id=? AND category IN ('paper','lab')",(str(owner),id)).fetchone()
     if not row:raise ValueError("Trade notification unavailable")
     p=json.loads(row["payload"])
     if not p.get("trade"):raise ValueError("No recorded trade")
+    p["reply_to"]=row["message_id"]
     return p
 
 def trade_review(db,owner,id):
@@ -165,7 +166,7 @@ def view(db,owner,action):
         if act=="chart":
             from chart_pro import request_trade
             request_trade(db,owner,id,p)
-            return title("CHART REQUESTED")+"\nA separate chart worker will use only matching recorded observations.",keyboard()
+            return title("CHART REQUESTED")+"\nThe chart will be sent below the original trade notification when matching recorded observations are available.",keyboard()
         if act=="ask":
             t=p["trade"];return {"ask":"Review this recorded "+("Order Flow Lab provisional" if p.get("lab") else "paper")+" trade, without changing any settings. Strategy "+str(t.get("strategy") if p.get("lab") else t.get("account_id"))+"; trade "+str(t["id"])+"; symbol "+str(t["symbol"])+"; side "+str(t["side"])+"; entry "+num(t.get("entry"))+"; stop "+num(t.get("stop"))+"; target "+num(t.get("target"))+"; exit "+num(t.get("exit_price"))+"; recorded reason "+str(t.get("reason","unknown"))[:160]+". Use authoritative records where available."}
     if action.startswith("equity:"):
