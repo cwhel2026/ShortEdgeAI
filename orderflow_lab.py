@@ -153,7 +153,7 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                     candidates.append(candidate)
             snapshots.append(snap)
         health={"ts":now,"run_id":run_id,"queue_depth":queue.qsize(),"mode":"commissioning_data_only",
-            "paper_orders_enabled":False,"real_orders_enabled":False,"markets":len(markets),
+            "paper_orders_enabled":False,"real_orders_enabled":False,"markets":len(markets),"expected_markets":8,
             "fresh_trades":sum(s["trade_fresh"] for s in snapshots),"fresh_books":sum(bool(s.get("book") and s["book"]["fresh"]) for s in snapshots),
             "candidates_written":len(candidates),"evaluation_checks":evaluated,
             "raw_retention_hours":raw_hours}
@@ -168,7 +168,7 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
         if mono-last_report>=60:
             elapsed=mono-last_report
             log.info("OFLAB HEALTH | fresh=%d/%d books=%d/4 queue=%d events_per_s=%.1f accepted=%d evaluations=%d mode=commissioning",
-                     health["fresh_trades"],len(markets),health["fresh_books"],queue.qsize(),received/elapsed,accepted,evaluated)
+                     health["fresh_trades"],8,health["fresh_books"],queue.qsize(),received/elapsed,accepted,evaluated)
             for snap in snapshots:
                 log.info("OFLAB MARKET | venue=%s symbol=%s fresh=%s age=%s received=%d segment=%d gaps=%d",
                          snap["venue"],snap["symbol"],snap["trade_fresh"],
@@ -219,12 +219,16 @@ async def main():
     store=None;tasks=[]
     try:
         store=await loop.run_in_executor(executor,Store,path,True)
+        checkpoint_ids=await loop.run_in_executor(executor,store.checkpoint_ids)
         specs={};markets={}
         async with httpx.AsyncClient(timeout=8) as client:
             try:specs=await load_specs(client)
             except Exception as exc:log.warning("OFLAB INITIAL SPEC FAILED | type=%s",type(exc).__name__)
             try:
-                for s,b in (await binance_buckets(client)).items():markets[("BINANCE",s)]=Market("BINANCE",s,b)
+                for s,b in (await binance_buckets(client)).items():
+                    m=Market("BINANCE",s,b)
+                    m.highest_binance_id=checkpoint_ids.get(s)
+                    markets[("BINANCE",s)]=m
             except Exception as exc:log.warning("OFLAB BINANCE PRECISION FAILED | type=%s",type(exc).__name__)
         for s,x in specs.items():markets[("BITUNIX",s)]=Market("BITUNIX",s,x["price_step"]*10)
         run_id=uuid.uuid4().hex
