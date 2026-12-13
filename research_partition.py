@@ -127,11 +127,14 @@ def list_heartbeats(bus, worker_count):
 # Distinct from every partition lock. Session-scoped: released on disconnect.
 TOPOLOGY_LOCK=734820190
 
-def acquire_topology_lock(db,config):
+def acquire_topology_lock(db,config,wait=False):
     """Single and sharded writers must not overlap during a coordinated cutover.
 
     Same-count shard workers may coexist. Different shard counts still require
     a coordinated drain/configuration change; this is not a live migration.
     """
     fn="pg_try_advisory_lock_shared" if config.sharded else "pg_try_advisory_lock"
+    if wait:
+        db.execute("SELECT "+fn.replace("pg_try_","pg_")+"(?)",(TOPOLOGY_LOCK,)).fetchone()
+        return True
     return bool(db.execute("SELECT "+fn+"(?)",(TOPOLOGY_LOCK,)).fetchone()[0])
