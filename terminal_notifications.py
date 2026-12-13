@@ -26,10 +26,10 @@ def prefs(db,owner):
     row=db.execute("SELECT payload FROM terminal_prefs WHERE owner=?",(str(owner),)).fetchone()
     saved=json.loads(row[0]) if row else {}
     return {k:bool(saved.get(k,v)) for k,v in PREFS.items()}
-def toggle(db,owner,category):
+def toggle(db,owner,category,enabled=None):
     if category not in PREFS:raise ValueError("Unknown preference")
     with db:
-        p=prefs(db,owner);p[category]=not p[category]
+        p=prefs(db,owner);p[category]=not p[category] if enabled is None else bool(enabled)
         db.execute("INSERT INTO terminal_prefs VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET payload=excluded.payload",(str(owner),json.dumps(p)))
     return p
 def stamp(ts):
@@ -71,7 +71,8 @@ def trade_card(p,kind,lab=False,now=None):
     risk=p.get("risk_estimate") if lab else p.get("planned_risk")
     leverage=p.get("leverage")
     lines.extend(["","<b>EXECUTION &amp; RISK</b>",f"Notional  {money(notional)}  ·  Margin {money(p.get('margin'))}",
-        f"Leverage  {num(leverage)}x  ·  Planned risk {money(risk)}"])
+        f"Leverage  {num(leverage)}"+("x" if leverage is not None else "")+f"  ·  Planned risk {money(risk)}"])
+    if lab and isinstance(p.get("risk_pct"),(int,float)):lines.append(f"Account risk allocation  {p['risk_pct']:.2%}")
     if entry and stop and target and entry!=stop:lines.append(f"Gross R:R  {abs(target-entry)/abs(entry-stop):.2f}R")
     fees=[p.get("entry_fee"),p.get("exit_fee")]
     if fees[0] is not None:lines.append("Recorded fees  "+money(sum(x for x in fees if x is not None)))
@@ -125,7 +126,7 @@ def incident(db,owner,kind,active,body,now=None):
         enqueue(db,owner,"critical",f"{kind}:{generation}:{active}",title("⚠ INFRASTRUCTURE INCIDENT" if active else "✓ RECOVERY OBSERVATION")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(body)+"\n"+stamp(now),priority=0,now=now,extra={"incident":kind,"generation":generation,"active":active})
 def settings_view(db,owner):
     p=prefs(db,owner)
-    return "<b>NOTIFICATION CENTRE</b>\n━━━━━━━━━━━━━━━━━━━━\nChoose your alerts. Live execution safety notices always remain enabled.",{"inline_keyboard":[[{"text":("✓ " if p[k] else "○ ")+LABELS[k],"callback_data":"t4:p:"+k}] for k in PREFS]+[[{"text":"Delivery status","callback_data":"t4:queue"},{"text":"Home","callback_data":"t4:home"}]]}
+    return "<b>NOTIFICATION CENTRE</b>\n━━━━━━━━━━━━━━━━━━━━\nChoose your alerts. Live execution safety notices always remain enabled.",{"inline_keyboard":[[{"text":("✓ " if p[k] else "○ ")+LABELS[k],"callback_data":"t4:p:"+k+":"+str(int(not p[k]))}] for k in PREFS]+[[{"text":"Delivery status","callback_data":"t4:queue"},{"text":"Home","callback_data":"t4:home"}]]}
 def queue_view(db,owner):
     rows=db.execute("SELECT state,COUNT(*) AS n FROM terminal_outbox WHERE owner=? GROUP BY state",(str(owner),)).fetchall()
     return "<b>DELIVERY JOURNAL</b>\n━━━━━━━━━━━━━━━━━━━━\n"+"\n".join(esc(r["state"].title())+": "+str(r["n"]) for r in rows)+"\n\nUncertain delivery is not automatically retried to avoid duplicate alerts."
