@@ -155,6 +155,16 @@ def view(db,owner,action):
     if action=="home":return home_view()
     if action=="chartpro":
         return title("📈 CHART PRO")+"\n━━━━━━━━━━━━━━━━━━━━\nRecorded market charts, equity and order flow.\n\n/chart BTC 15m ema rsi\n/chart MEXC:BTC 5m\n/flow BTC\n/equity strategy-ID\n/compare ID1 ID2\n/heatmap · /gainers · /losers\n\nUnqualified market symbols default to Binance. No substitute prices.",keyboard([[("BTC 15m","pro:btc"),("ETH 15m","pro:eth")],[("SOL flow","pro:solflow"),("BTC flow","pro:btcflow")],[("Heatmap","pro:heatmap"),("Gainers","pro:gainers"),("Losers","pro:losers")],[("Chart status","chartstatus"),("Settings","settings")]])
+    if action=="native":
+        if not _exists(db,"native_paper_accounts"):
+            return title("BITUNIX NATIVE PAPER")+"\nNot provisioned yet.",keyboard([[("Refresh","native")]])
+        from native_paper import summary
+        s=summary(db);lines=[title("BITUNIX NATIVE PAPER"),"Separate forward cohort · no live orders",""]
+        for i,a in enumerate(s["accounts"],1):
+            lines.append(str(i)+". "+a["id"][:12]+" · "+money(a["balance"])+" · "+format(100*(a["balance"]/a["initial_balance"]-1),"+.2f")+"%")
+            lines.append("Parent "+a["parent_id"][:12]+" · "+str(a["closed"])+" closed · "+str(a["open"])+" open")
+        lines.extend(["","Intent outcomes: "+esc(json.dumps(s["intents"])),esc(s["note"])])
+        return "\n".join(lines),keyboard([[("Refresh","native"),("System","health")]])
     if action=="chartstatus":
         from chart_pro import status
         return esc(status(db,owner)),keyboard([[("Refresh","chartstatus"),("Chart Pro","chartpro")]])

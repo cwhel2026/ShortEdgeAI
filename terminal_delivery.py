@@ -31,6 +31,9 @@ def capture_paper(db,owner,now):
             for row in db.execute(query,(start,now,suffix)).fetchall():
                 p=dict(row);definition=json.loads(p.pop("definition"))
                 p["strategy_name"]=name(definition,p["hypothesis"])
+                if p["hypothesis"].startswith("Bitunix native pilot of "):
+                    p["strategy_name"]="BITUNIX NATIVE · "+p["strategy_name"]
+                    p["native_paper"]=True
                 p["account_return_pct"]=100*(p["account_balance"]/p["initial_balance"]-1)
                 p["leverage"]=p.get("leverage") or (definition.get("execution") or {}).get("leverage")
                 event_id=p["id"]+suffix

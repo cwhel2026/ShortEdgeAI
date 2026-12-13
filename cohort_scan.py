@@ -15,8 +15,8 @@ def cohort_rows(db):
        FROM strategy_registry s JOIN research_accounts a ON a.id=s.id
        LEFT JOIN dynamic_active d ON d.id=s.id
        LEFT JOIN research_paused p ON p.id=s.id LEFT JOIN research_retired r ON r.id=s.id
-       WHERE a.initial_balance=1000 AND s.parent_id IS NOT NULL AND s.hypothesis LIKE ?
-       ORDER BY s.created_ts,s.id""",("24/7 top-5 clone of %",)).fetchall()
+       WHERE a.initial_balance=1000 AND s.parent_id IS NOT NULL AND (s.hypothesis LIKE ? OR s.hypothesis LIKE ?)
+       ORDER BY s.created_ts,s.id""",("24/7 top-5 clone of %","Bitunix native pilot of %")).fetchall()
     return [r for r in rows if is_cohort(r)]
 
 def ensure_schema(db):

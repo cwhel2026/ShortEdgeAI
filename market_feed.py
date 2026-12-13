@@ -334,7 +334,11 @@ def exposed_symbols(path):
     from storage import connect
     db=connect(path)
     try:
-        return {row[0] for row in db.execute("SELECT symbol FROM research_positions WHERE exit_ts IS NULL UNION SELECT symbol FROM paper_positions WHERE exit_ts IS NULL")}
+        result={row[0] for row in db.execute("SELECT symbol FROM research_positions WHERE exit_ts IS NULL UNION SELECT symbol FROM paper_positions WHERE exit_ts IS NULL")}
+        from assistant_queries import _exists
+        if _exists(db,"native_paper_intents"):
+            result.update(r[0] for r in db.execute("SELECT DISTINCT execution_symbol FROM native_paper_intents WHERE status=\'pending\' AND expires_ts>=?",(time.time(),)))
+        return result
     finally: db.close()
 
 async def monitor_group(venue,group,bus,entry_watchdog=None):
@@ -362,8 +366,13 @@ async def exit_monitor(bus,path):
                         if eligible_raw and symbol in json.loads(eligible_raw): continue
                     if venue=="MEXC": raw=raw[:-4]+"_USDT"
                     desired.setdefault("BITUNIX_REFERENCE" if venue=="BITUNIX" and ":" in symbol else venue,[]).append(raw)
+                from native_paper import enabled as native_enabled
+                if native_enabled():
+                    raw=await bus.get("shortedge:native_reference_symbols")
+                    refs=json.loads(raw) if raw else []
+                    desired.setdefault("BITUNIX_REFERENCE",[]).extend(refs)
                 for venue in set(tasks)|set(desired):
-                    group=tuple(sorted(desired.get(venue,[])))
+                    group=tuple(sorted(set(desired.get(venue,[]))))
                     old,workers=tasks.get(venue,((),[]))
                     if group==old and all(not t.done() for t in workers): continue
                     for t in workers: t.cancel()
@@ -496,6 +505,8 @@ async def universe_refresh(venue,universe,bus,path):
             await bus.delete("shortedge:eligible_symbols")
             raise RuntimeError("Tradable universe changed; rebuilding subscriptions")
         await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in current]),ex=420)
+        from native_paper import enabled as native_enabled
+        if native_enabled():await bus.set("shortedge:native_reference_symbols",json.dumps(sorted(set(pump_watch)|{s.replace("_","") for s in current})),ex=420)
 
 async def bitunix_reference_group(symbols,bus):
     from stream import collect
@@ -517,6 +528,8 @@ async def production():
     exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"]))
     from research_liquidity import run as sample_books
     liquidity=asyncio.create_task(sample_books(bus,os.environ["DATABASE_URL"]))
+    from native_paper import enabled as native_enabled,contract_loop,candle_loop
+    native_tasks=[asyncio.create_task(contract_loop(bus,os.environ["DATABASE_URL"])),asyncio.create_task(candle_loop(os.environ["DATABASE_URL"]))] if native_enabled() else []
     backup_tasks=[]
     try:
         while True:
@@ -540,11 +553,16 @@ async def production():
                     # Pump-watch candidates must receive native Bitunix ticks even
                     # while Binance remains the primary candle provider.
                     reference_symbols=sorted(pump_watch)
-                    if os.getenv("BITUNIX_REFERENCE_ENABLED","false").lower()=="true":
+                    if native_enabled() or os.getenv("BITUNIX_REFERENCE_ENABLED","false").lower()=="true":
                         reference_symbols=sorted(set(reference_symbols)|{s.replace("_","") for s in universe})
-                    for i in range(0,len(reference_symbols),100):
-                        tasks.append(asyncio.create_task(bitunix_reference_group(reference_symbols[i:i+100],bus)))
-                        await asyncio.sleep(.5)
+                    if native_enabled():
+                        # One subscription owner for qualified Bitunix symbols,
+                        # including open positions outside the scanner universe.
+                        await bus.set("shortedge:native_reference_symbols",json.dumps(reference_symbols),ex=420)
+                    else:
+                        for i in range(0,len(reference_symbols),100):
+                            tasks.append(asyncio.create_task(bitunix_reference_group(reference_symbols[i:i+100],bus)))
+                            await asyncio.sleep(.5)
                     if reference_symbols:
                         logging.info("BITUNIX PUMP REFERENCE | markets=%d",len(reference_symbols))
                     for i in range(0,len(universe),50):
@@ -587,7 +605,7 @@ async def production():
             await asyncio.sleep(10)
     finally:
         watchdog.arm("shutdown",45)
-        if not await cancel_tasks([exits,liquidity,*backup_tasks]): os._exit(1)
+        if not await cancel_tasks([exits,liquidity,*native_tasks,*backup_tasks]): os._exit(1)
         await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks","shortedge:entry_feed_health")
         await bus.set("shortedge:active_venue","NONE")
         watchdog.stopped.set()
