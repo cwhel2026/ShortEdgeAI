@@ -238,5 +238,7 @@ def summary(db,limit=15):
     total=db.execute("SELECT COUNT(*) FROM research_positions WHERE exit_ts IS NOT NULL").fetchone()[0]
     access=[dict(r) for r in db.execute("SELECT * FROM research_audit_access WHERE until_ts>? ORDER BY venue",(time.time(),))] if _exists(db,"research_audit_access") else []
     quality_counts={r[0]:r[1] for r in db.execute("SELECT quality,COUNT(*) FROM research_trade_quality GROUP BY quality")} if _exists(db,"research_trade_quality") else {}
-    return {"available":True,"quality_counts":quality_counts,"access_limitations":access,"fill_status_counts":counts,"recent_disputed":rows,"closed_trade_count":total,"both_observations_matched":dict(row),
+    qualified=dict(db.execute("""SELECT COUNT(*) AS closed,COALESCE(SUM(p.realized),0) AS pnl FROM research_positions p
+        JOIN research_trade_quality q ON q.trade_id=p.id AND q.quality=\'sampled_evidence_supported\' WHERE p.exit_ts IS NOT NULL""").fetchone()) if _exists(db,"research_trade_quality") else {"closed":0,"pnl":0}
+    return {"available":True,"sampled_evidence_subset":qualified,"quality_counts":quality_counts,"access_limitations":access,"fill_status_counts":counts,"recent_disputed":rows,"closed_trade_count":total,"both_observations_matched":dict(row),
         "note":"Matched observations do not validate complete tick coverage, liquidity or real fills. All original results retained; unverified and disputed trades are not represented in this subset."}
