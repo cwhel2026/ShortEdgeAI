@@ -245,10 +245,12 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                 for row in rows:
                     if row and abs(time.time()-row["ts"])<30:
                         row["collector_received_ts"]=time.time()
-                        try:await asyncio.wait_for(queue.put(row),.25)
-                        except TimeoutError:
-                            logging.error("TRADE PUBLISH QUEUE FULL | venue=%s symbol=%s possible data gap",venue,row["symbol"])
-                            raise RuntimeError("Trade publisher backlog exceeded bound")
+                        try:queue.put_nowait(row)
+                        except asyncio.QueueFull:
+                            try:await asyncio.wait_for(queue.put(row),.25)
+                            except TimeoutError:
+                                logging.error("TRADE PUBLISH QUEUE FULL | venue=%s symbol=%s possible data gap",venue,row["symbol"])
+                                raise RuntimeError("Trade publisher backlog exceeded bound")
                         last=time.monotonic()
                         received+=1
                         active.add(row["symbol"])
