@@ -132,22 +132,29 @@ def quote(book,symbol,ts,side,price):
     base=max(price,ask) if sign==1 else min(price,bid)
     return base*(1+sign*SLIPPAGE),levels
 
-def size_guard(contract,book,side,qty,fill,stop,leverage,symbol,ts,observed):
-    """Called inside account lock with actual ledger-calculated quantity."""
-    if not contract_ok(contract,symbol,leverage,ts):return None
+def size_guard(contract,book,side,qty,fill,stop,leverage,symbol,ts,observed,on_reject=None):
+    """Called inside account lock with actual ledger-calculated quantity.
+    Report the failing guard, without changing the acceptance policy.
+    """
+    def reject(reason):
+        if on_reject is not None:on_reject(reason)
+        return None
+    if not contract_ok(contract,symbol,leverage,ts):return reject("contract_unavailable_or_leverage")
     q=quote(book,symbol,ts,side,observed)
-    if q is None:return None
+    if q is None:return reject("book_not_qualified")
     qty=round_qty(qty,contract["precision"])
-    if not contract["min_qty"]<=qty<=contract["max_qty"]:return None
+    if qty<contract["min_qty"]:return reject("quantity_below_minimum")
+    if qty>contract["max_qty"]:return reject("quantity_above_maximum")
     notional=qty*fill
     tier=next((t for t in contract["tiers"] if t["lo"]<=notional<t["hi"]),None)
-    if not tier or leverage>tier["leverage"]:return None
+    if not tier:return reject("position_tier_unavailable")
+    if leverage>tier["leverage"]:return reject("position_tier_leverage")
     # Conservative maintenance margin buffer, not exact mark-price liquidation.
-    if abs(fill-stop*(1-SLIPPAGE if side=="long" else 1+SLIPPAGE))/fill+2*FEE+.001>=1/leverage-tier["maintenance"]:return None
+    if abs(fill-stop*(1-SLIPPAGE if side=="long" else 1+SLIPPAGE))/fill+2*FEE+.001>=1/leverage-tier["maintenance"]:return reject("maintenance_margin_buffer")
     v=depth_vwap(q[1],qty)
-    if v is None:return None
+    if v is None:return reject("insufficient_displayed_depth")
     sign=1 if side=="long" else -1
-    if sign*(v*(1+sign*SLIPPAGE)-fill)>fill*1e-10:return None
+    if sign*(v*(1+sign*SLIPPAGE)-fill)>fill*1e-10:return reject("depth_vwap_exceeds_fill")
     return qty
 
 def fill(worker,p,meta,spec,symbol,ts,price,fresh,trade_id):
@@ -176,6 +183,8 @@ def fill(worker,p,meta,spec,symbol,ts,price,fresh,trade_id):
         ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"),
         price_evidence={"symbol":symbol,"ts":ts,"price":price,"book":book,"native_contract":contract,"native_policy":True,
                         "local_event_id":trade_id,"signal_symbol":meta["signal_symbol"]})
+    if not opened:
+        log.info("NATIVE PAPER LEDGER REJECT | id=%s strategy=%s symbol=%s reason=%s",p["id"][:12],p["account_id"][:12],symbol,getattr(worker.ledger,"last_entry_rejection",None) or "unspecified")
     return "filled" if opened else "ledger_rejected"
 
 def summary(db):
