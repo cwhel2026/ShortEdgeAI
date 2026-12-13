@@ -144,9 +144,15 @@ def stop_metrics(p,evidence,as_of):
         result["model_slippage_pct"]=100*sign*(obs-fill)/obs
         if "stop_overrun_pct" in result:result["trigger_overrun_pct"]=100*sign*(stop-obs)/stop
     return result
+def current_mark(p,as_of):
+    s=p.get("chart_snapshot") or {}
+    t,v=s.get("mark_ts"),s.get("mark_price")
+    if closed_at(p,as_of) or s.get("mark_status")!="fresh" or not positive(v) or not finite(t) or not p["entry_ts"]<=t<=as_of or as_of-t>30:return None
+    return v
 def level_labels(d,p,as_of,y):
     levels=[("ENTRY",p.get("entry"),TEXT),("SL",p.get("stop"),RED),("TP",p.get("target"),GREEN)]
     if closed_at(p,as_of):levels.append(("EXIT",p.get("exit_price"),BLUE))
+    elif current_mark(p,as_of) is not None:levels.append(("CURRENT",current_mark(p,as_of),GOLD))
     levels=sorted(((y(v),name,v,col) for name,v,col in levels if positive(v)),key=lambda a:a[0])
     ys=[]
     for yy,*_ in levels:ys.append(max(TOP+20,yy,ys[-1]+64 if ys else TOP+20))
@@ -169,41 +175,66 @@ def trade_footer(d,p,evidence,as_of,coverage):
     pnl=p.get("realized",p.get("net_pnl")) if closed else None
     col=GREEN if finite(pnl) and pnl>0 else RED if finite(pnl) and pnl<0 else TEXT
     d.rounded_rectangle((28,860,W-28,1280),radius=18,fill=PANEL)
-    label(d,(48,879),("CLOSED  ·  "+reason+"  ·  "+usd(pnl)) if closed else "PAPER ENTRY  ·  EVENT SNAPSHOT",W-96,38,col,True)
+    snapshot=p.get("chart_snapshot") if not closed else None
+    label(d,(48,879),("CLOSED  ·  "+reason+"  ·  "+usd(pnl)) if closed else "OPEN PAPER TRADE · REQUEST SNAPSHOT" if snapshot is not None else "PAPER ENTRY · EVENT SNAPSHOT",W-96,38,col,True)
     end=p["exit_ts"] if closed else None
-    elapsed=int(max(0,end-p["entry_ts"])) if closed else None
+    elapsed=int(max(0,(end if closed else as_of)-p["entry_ts"])) if closed or snapshot is not None else None
     duration=f"{elapsed//3600}h {elapsed%3600//60}m {elapsed%60}s" if elapsed is not None else "N/A"
     lines=[
       "Entry: "+uk(p["entry_ts"],"%d %b %H:%M:%S")+" UK   |   Exit: "+(uk(end,"%d %b %H:%M:%S")+" UK" if closed else "not shown"),
       "Holding: "+duration+"   |   Fees: "+usd(sum(p[k] for k in (("entry_fee","exit_fee") if closed else ("entry_fee",)) if finite(p.get(k)))) if finite(p.get("entry_fee")) and (not closed or finite(p.get("exit_fee"))) else "Holding: "+duration+"   |   Fees: unavailable",
     ]
+    if snapshot is not None:
+        mark=current_mark(p,as_of)
+        if mark is not None:
+            lines.append("Current "+price(mark)+" · observed "+uk(snapshot["mark_ts"],"%H:%M:%S")+" UK · est. P&L "+usd(snapshot.get("unrealized_estimate")))
+            sign=1 if p["side"]=="long" else -1
+            risk=abs(p["entry"]-p["stop"])
+            rr=sign*(mark-p["entry"])/risk if risk else 0
+            lines.append(f"Gross R {rr:+.2f} · Distance to TP {100*sign*(p['target']-mark)/mark:+.2f}% · SL {100*sign*(mark-p['stop'])/mark:+.2f}%")
+        else:lines.append("Current price / estimated P&L unavailable: "+str(snapshot.get("mark_status","missing")))
+        lines.append("Tick coverage: "+str(snapshot.get("coverage","unverified")).replace("_"," "))
     m=stop_metrics(p,evidence,as_of)
     if "stop_overrun_pct" in m:lines.append(f"Stop-to-fill adverse difference: {m['stop_overrun_pct']:+.3f}%")
     if "observed" in m:
         lines.append("Observed exit: "+price(m["observed"])+f"   |   Model slippage (adverse): {m['model_slippage_pct']:+.3f}%")
     elif closed:lines.append("Observed exit evidence unavailable; model slippage not inferred.")
-    if evidence:lines.append("Gold diamond = recorded market observation; blue = simulated exit")
+    if evidence and snapshot is None:lines.append("Gold diamond = recorded market observation; blue = simulated exit")
     lines.append(coverage)
     for i,line in enumerate(lines[:6]):label(d,(50,947+i*52),line,W-100,26,MUTED)
 def markers(d,p,as_of,t0,t1,x,y):
     if not p:return
-    for label_,t,v,col in (("ENTRY",p.get("entry_ts"),p.get("entry"),TEXT),("EXIT",p.get("exit_ts"),p.get("exit_price"),BLUE)):
+    mark=current_mark(p,as_of)
+    if mark is not None:
+        d.line((LEFT,y(mark),RIGHT,y(mark)),fill=GOLD,width=2)
+    for leg,t,v,col in (("entry",p.get("entry_ts"),p.get("entry"),GREEN if p["side"]=="long" else RED),("exit",p.get("exit_ts"),p.get("exit_price"),BLUE)):
         if finite(t) and positive(v) and t0<=t<=min(t1,as_of):
-            if label_=="EXIT":d.line((LEFT,y(v),RIGHT,y(v)),fill=BLUE,width=2)
-            xx,yy=x(t),y(v);d.line((xx,TOP,xx,BOTTOM),fill=col,width=2)
-            d.ellipse((xx-8,yy-8,xx+8,yy+8),fill=col,outline=BG,width=3)
-            text(d,(xx,TOP+(4 if label_=="ENTRY" else 34)),label_,20,col,True,anchor="ma")
+            xx,yy=x(t),y(v)
+            if leg=="exit":d.line((LEFT,yy,RIGHT,yy),fill=BLUE,width=2)
+            d.line((xx,TOP,xx,BOTTOM),fill=col,width=3)
+            # Ring remains visible even when observed-price diamond overlaps.
+            d.ellipse((xx-15,yy-15,xx+15,yy+15),outline=col,width=5)
+            name=("BUY" if p["side"]=="long" else "SELL") if leg=="entry" else "EXIT · "+str(p.get("reason") or "recorded").upper()[:14]
+            bw,bh=290,76
+            bx=max(LEFT+8,min(RIGHT-bw-8,xx-bw-25 if xx>LEFT+bw+30 else xx+25))
+            by=max(TOP+8,min(BOTTOM-bh-8,yy-100 if leg=="entry" else yy+26))
+            d.line((xx,yy,bx+bw if bx<xx else bx,by+bh/2),fill=col,width=3)
+            d.rounded_rectangle((bx,by,bx+bw,by+bh),radius=8,fill=BG,outline=col,width=2)
+            label(d,(bx+10,by+6),name+" "+price(v),bw-20,24,col,True)
+            text(d,(bx+10,by+40),uk(t,"%H:%M:%S")+" UK · paper fill",20,TEXT)
 def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
     rows=read_candles(db,symbol,frame,as_of)
     if len(rows)<3 or as_of-(rows[-1]["ts"]+frame)>2*frame:return None
     if p and (not finite(p.get("entry_ts")) or p["entry_ts"]>as_of):return None
     t0=rows[0]["ts"];t1=max(rows[-1]["ts"]+frame,as_of)
+    if p and p["entry_ts"]<t0:return None
     evidence=execution_evidence(db,p,as_of) if p else {}
     vals=[r[k] for r in rows for k in ("low","high")]
     if p:
         vals.extend(p[k] for k in ("entry","stop","target") if positive(p.get(k)))
         if positive(p.get("exit_price")) and finite(p.get("exit_ts")) and p["exit_ts"]<=as_of:vals.append(p["exit_price"])
     vals.extend(r["observed_price"] for r in evidence.values())
+    if p and current_mark(p,as_of) is not None:vals.append(current_mark(p,as_of))
     tf=next((k for k,v in FRAMES.items() if v==frame),str(frame)+"s")
     ema=ema_points(rows,frame) if "ema" in indicators else []
     rsi=rsi_points(rows,frame) if "rsi" in indicators else []
@@ -245,7 +276,7 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
         else:lines.append("Paper execution  |  "+str(p.get("account_id",""))[:12]+"  |  no future candles")
     else:lines.extend(["Market chart · completed bars only","No exchange substitution · no trade simulated"])
     lines.append(f"{len(rows)} candles  |  {gaps} discontinuities  |  UK timestamps")
-    if p:trade_footer(d,p,evidence,as_of,f"{len(rows)} completed {tf} candles | {gaps} gaps | final partial candle excluded")
+    if p:trade_footer(d,p,evidence,as_of,f"{len(rows)} completed {tf} candles | {gaps} missing bar intervals | partial candle excluded")
     else:footer(d,lines)
     return png(im)
 def lab_image(db,symbol,as_of,p=None):
@@ -299,12 +330,13 @@ def execution_only(db,p,as_of,lab=False):
     vals=[p[k] for k in ("entry","stop","target")]
     if closed_at(p,as_of) and positive(p.get("exit_price")):vals.append(p["exit_price"])
     vals.extend(r["observed_price"] for r in evidence.values())
+    if current_mark(p,as_of) is not None:vals.append(current_mark(p,as_of))
     t0=min([p["entry_ts"]]+[r["observed_ts"] for r in evidence.values()])-30
     t1=max(as_of,t0+60)
     im,d=canvas(p["symbol"]+"  ·  "+str(p["side"]).upper(),"EXECUTION RECORD ONLY · market candles unavailable","No market path inferred or other exchange substituted",trade=True)
     x,y=axis(d,vals,t0,t1,trade=True)
-    markers(d,p,as_of,t0,t1,x,y)
     for k,col in (("entry",TEXT),("stop",RED),("target",GREEN)):d.line((LEFT,y(p[k]),RIGHT,y(p[k])),fill=col,width=2)
+    markers(d,p,as_of,t0,t1,x,y)
     evidence_markers(d,p,evidence,as_of,t0,t1,x,y);level_labels(d,p,as_of,y)
     text(d,(LEFT,760),"Recorded execution points and planned levels only",28,MUTED,True)
     trade_footer(d,p,evidence,as_of,"No sufficient matching market history at cutoff · no candles drawn")

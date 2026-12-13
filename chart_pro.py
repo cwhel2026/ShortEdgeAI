@@ -67,6 +67,8 @@ def request_trade(db,owner,identifier,p,now=None):
     now=time.time() if now is None else now
     check_capacity(db,owner,now)
     trade=dict(p["trade"])
+    confirmed_open=False
+    trade.pop("chart_snapshot",None)
     # Refresh the original entry notification from the authoritative ledger.
     # If the trade has since closed, show its complete recorded lifecycle.
     from assistant_queries import _exists
@@ -80,10 +82,25 @@ def request_trade(db,owner,identifier,p,now=None):
                     p={**p,"kind":"closed"}
         elif not p.get("lab") and _exists(db,"research_positions"):
             row=db.execute("SELECT * FROM research_positions WHERE id=?",(trade["id"],)).fetchone()
-            if row and row["symbol"]==trade["symbol"] and row["exit_ts"] is not None and row["exit_ts"]<=now:
-                trade.update(dict(row))
-                p={**p,"kind":"closed"}
+            if row and row["symbol"]==trade["symbol"]:
+                if row["exit_ts"] is not None and row["exit_ts"]<=now:
+                    trade.update(dict(row))
+                    p={**p,"kind":"closed"}
+                elif row["exit_ts"] is None and p["kind"]=="entry":
+                    trade.update(dict(row))
+                    confirmed_open=True
+                    from price_integrity import mark_details
+                    mark=db.execute("SELECT ts,price FROM research_prices WHERE symbol=?",(trade["symbol"],)).fetchone() if _exists(db,"research_prices") else None
+                    # Freeze request-time mark; never borrow another venue or
+                    # claim the latest candle close is a live executable quote.
+                    if all(isinstance(trade.get(k),(int,float)) for k in ("qty","entry_fee","entry","stop","target")):
+                        trade["chart_snapshot"]=mark_details(trade,mark,now)
+                    else:trade["chart_snapshot"]={"mark_status":"missing"}
+                    if _exists(db,"research_fill_origin") and _exists(db,"research_sequence_intervals"):
+                        from research_continuity import report_open
+                        trade["chart_snapshot"]["coverage"]=report_open(db,trade)["status"]
     cutoff=trade.get("exit_ts") if p["kind"]=="closed" else trade["entry_ts"]
+    if confirmed_open:cutoff=now
     with db:return enqueue(db,owner,"manual_chart",identifier+":"+str(int(now//5)),"",priority=1,
         extra={"trade":trade,"lab":p.get("lab",False),"as_of":cutoff,"reply_to":p.get("reply_to")},now=now)
 
@@ -111,7 +128,7 @@ def cache_key(p):
     else:
         trade=p["trade"]
         value={"type":"trade","lab":p.get("lab",False),"as_of":p.get("as_of"),
-               "trade":{k:trade.get(k) for k in ("id","symbol","side","entry","stop","target","entry_ts","exit_ts","exit_price","realized","net_pnl","reason","entry_fee","exit_fee","strategy_name","name","account_id")}}
+               "trade":{k:trade.get(k) for k in ("id","symbol","side","entry","stop","target","entry_ts","exit_ts","exit_price","realized","net_pnl","reason","entry_fee","exit_fee","qty","chart_snapshot","strategy_name","name","account_id")}}
     return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
 
 def render(db,p):
