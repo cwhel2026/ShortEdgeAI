@@ -4,12 +4,20 @@ SORTS={"return":"Return %","balance":"Balance","win":"Win rate","pf":"Profit fac
 METRICS={"win":"win_rate","pf":"profit_factor","pnl":"net_pnl_before_funding","expectancy":"expectancy_usd","closed":"closed","open":"open","drawdown":"closed_pnl_drawdown","today":"pnl_today","week":"pnl_7d","month":"pnl_30d"}
 SCOPES=("all","long","short","reverse","24/7","pump","scalp","swing","intraday")
 
-def rank_rows(rows,sort="return",order="desc",minimum=0,scope="all",status="current"):
+OUTCOMES=("profitable","losing","all")
+
+def rank_rows(rows,sort="return",order="desc",minimum=0,scope="all",status="current",outcome="all"):
     if sort not in SORTS or order not in ("asc","desc") or minimum not in (0,10,25,50,100) or scope not in SCOPES or status not in ("current","all","legacy","retired"):
         raise ValueError("Invalid leaderboard options")
+    if outcome not in OUTCOMES: raise ValueError("Invalid outcome filter")
     def included(r):
         a=r.get("account") or {}; m=r.get("metrics") or {}
         if m.get("closed",0)<minimum: return False
+        if outcome!="all":
+            v=r.get("account_return_pct")
+            if not isinstance(v,(int,float)) or not math.isfinite(v) or m.get("closed",0)<1: return False
+            if outcome=="profitable" and v<=0: return False
+            if outcome=="losing" and v>=0: return False
         if status=="current" and (a.get("initial_balance")!=1000 or r.get("retirement")): return False
         if status=="legacy" and a.get("initial_balance") in (None,1000): return False
         if status=="retired" and not r.get("retirement"): return False
