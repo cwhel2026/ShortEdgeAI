@@ -95,8 +95,9 @@ def finish(db,id,status):
 
 def expire(db,now):
     with db:
-        db.execute("DELETE FROM dynamic_pending WHERE id IN (SELECT id FROM native_paper_intents WHERE status='pending' AND expires_ts<?)",(now,))
-        return db.execute("UPDATE native_paper_intents SET status='expired_no_native_evidence' WHERE status='pending' AND expires_ts<?",(now,)).rowcount
+        count=db.execute("UPDATE native_paper_intents SET status='expired_no_native_evidence' WHERE status='pending' AND expires_ts<?",(now,)).rowcount
+        db.execute("DELETE FROM dynamic_pending WHERE id IN (SELECT id FROM native_paper_intents WHERE status<>'pending')")
+        return count
 
 def positive(x):
     return isinstance(x,(int,float)) and math.isfinite(x) and x>0
