@@ -12,7 +12,7 @@ import os
 import time
 from collections import defaultdict
 
-from execution_metrics import LatencyWindow
+from execution_metrics import LatencyWindow,transport_timings
 
 STREAM = "shortedge:paper_position_shadow:v1"
 MIRROR_ERRORS = STREAM + ":errors"
@@ -99,7 +99,7 @@ class PositionObserver:
         self.last_ids = {s:i for s,i in self.last_ids.items() if s in grouped}
         return disappeared
 
-    def observe(self, row, received_at):
+    def observe(self, row, received_at, stream_id=None):
         try:
             symbol, event_id = row["symbol"], str(row["id"])
             ts, price = float(row["ts"]), float(row["price"])
@@ -132,6 +132,7 @@ class PositionObserver:
                 return []
         self.last_ts[symbol] = ts
         self.counts["exposed_ticks"] += 1
+        if stream_id is not None and row.get("recovered")!="1":transport_timings(self.latency,row,stream_id,received_at)
         self.latency.observe("exposed_exchange_to_shadow_ms", (received_at-ts)*1000)
         found = []
         for p in self.by_symbol[symbol]:
@@ -189,7 +190,20 @@ class PositionObserver:
             else:
                 status = "different_observation"
             self.counts[status] += 1
-            result.append({"id":key,"status":status,"candidate":candidate,
+            evidence="missing"
+            if p and candidate and p.get("observed_price") is not None:
+                try:
+                    origin=json.loads(p.get("origin") or "{}")
+                    event_id=origin.get("local_event_id") or origin.get("exchange_trade_id")
+                    same_price=math.isclose(candidate["price"],float(p["observed_price"]),rel_tol=1e-12,abs_tol=0.)
+                    same_tick=(status=="same_observation" and same_price and candidate["symbol"]==p["source_symbol"]
+                               and abs(candidate["ts"]-p["observed_ts"])<.001)
+                    evidence=("exact_tick_match" if same_tick and event_id is not None and str(event_id)==candidate["event_id"]
+                              else "price_time_match_id_missing" if same_tick and event_id is None
+                              else "evidence_mismatch")
+                except (ValueError,TypeError,KeyError,AttributeError):evidence="invalid_evidence"
+            self.counts["evidence_"+evidence]+=1
+            result.append({"id":key,"status":status,"evidence_status":evidence,"candidate":candidate,
                            "first_seen":first_seen,
                            "ledger_exit_ts":p["exit_ts"] if p else None,
                            "ledger_reason":p["reason"] if p else None})
@@ -208,7 +222,9 @@ def read_closed(db, ids):
     for i in range(0, len(ids), 200):
         chunk = ids[i:i+200]
         result.extend(dict(r) for r in db.execute(
-            "SELECT id,exit_ts,reason FROM research_positions WHERE id IN ("+
+            """SELECT p.id,p.exit_ts,p.reason,e.source_symbol,e.observed_ts,e.observed_price,o.payload AS origin
+            FROM research_positions p LEFT JOIN research_fill_evidence e ON e.trade_id=p.id AND e.leg='exit'
+            LEFT JOIN research_fill_origin o ON o.trade_id=p.id AND o.leg='exit' WHERE p.id IN ("""+
             ",".join("?" for _ in chunk)+")", tuple(chunk)))
     return result
 
@@ -252,7 +268,7 @@ def run():
             incoming = bus.xread({STREAM:cursor}, count=256, block=100)
             for _, rows in incoming:
                 for event, row in rows:
-                    for candidate in observer.observe(row, time.time()):
+                    for candidate in observer.observe(row, time.time(),event):
                         log.info("PAPER SHADOW TRIGGER | %s", json.dumps(candidate, separators=(",",":")))
                     cursor = event
             for result in observer.drain_reconciliation(time.monotonic()):
