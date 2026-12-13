@@ -105,3 +105,24 @@ def test_independent_concurrent_same_tick_closes_exactly_once():
         assert l.db.execute("SELECT closed FROM research_forward_stats WHERE account_id=?",(account,)).fetchone()[0]==1
         assert l.db.execute("SELECT aggregate_id FROM research_independent_progress WHERE position_id=?",(pid,)).fetchone()[0]==101
     finally:l.db.close()
+
+
+def test_different_shard_counts_cannot_overlap_and_release_on_disconnect():
+    from storage import connect
+    from research_partition import WorkerShardConfig,acquire_topology_lock
+    two=WorkerShardConfig("shard",0,2)
+    two_other=WorkerShardConfig("shard",1,2)
+    four=WorkerShardConfig("shard",0,4)
+    a,b,c=connect(URL),connect(URL),connect(URL)
+    try:
+        assert acquire_topology_lock(a,two)
+        assert not acquire_topology_lock(b,four)
+        assert acquire_topology_lock(c,two_other)
+        a.close()
+        assert not acquire_topology_lock(b,four)
+        c.close()
+        assert acquire_topology_lock(b,four)
+        a=connect(URL)
+        assert not acquire_topology_lock(a,two)
+    finally:
+        a.close();b.close();c.close()
