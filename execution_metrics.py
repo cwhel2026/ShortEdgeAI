@@ -103,3 +103,17 @@ def read_shard_metrics(bus,worker_count,now=None):
             missing.append(i)
     return {"workers":healthy,"missing":missing,"expected":worker_count,"complete":not missing,
             "throughput_eps":round(sum(x.get("throughput_eps",0) for x in healthy),2)}
+
+
+def transport_timings(window,row,event_id,received_at):
+    """Split clock-based transport measurements; missing/invalid clocks stay unknown."""
+    try:
+        ts=float(row["ts"])
+        published=int(event_id.split("-",1)[0])/1000
+        window.observe("redis_to_reader",(received_at-published)*1000)
+        if row.get("collector_received_ts") is not None and row.get("recovered")!="1":
+            collector=float(row["collector_received_ts"])
+            window.observe("exchange_to_collector",(collector-ts)*1000)
+            window.observe("collector_to_redis",(published-collector)*1000)
+    except (KeyError,TypeError,ValueError,OverflowError,AttributeError):
+        return

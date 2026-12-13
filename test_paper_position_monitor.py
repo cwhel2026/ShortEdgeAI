@@ -91,3 +91,22 @@ def test_retention_gap_and_optional_mirror(monkeypatch):
     assert stream_gap("100-0","101-0")
     assert not stream_gap("101-0","100-0")
     assert not stream_gap("0-0","101-0")
+
+
+def test_reconciliation_checks_actual_tick_identity_and_price():
+    import json
+    obs=PositionObserver()
+    obs.replace_positions([position()],101)
+    obs.observe(tick(102,94,"event-a"),102.1)
+    gone=obs.replace_positions([],103)
+    record={"id":"p","exit_ts":102,"reason":"stop","source_symbol":"BITUNIX:BTCUSDT",
+            "observed_ts":102,"observed_price":94,"origin":json.dumps({"local_event_id":"event-a"})}
+    obs.defer_reconciliation([record],gone,103)
+    result=obs.drain_reconciliation(105)[0]
+    assert result["status"]=="same_observation" and result["evidence_status"]=="exact_tick_match"
+    obs=PositionObserver()
+    obs.replace_positions([position()],101)
+    obs.observe(tick(102,94,"event-a"),102.1)
+    gone=obs.replace_positions([],103)
+    obs.defer_reconciliation([{**record,"observed_price":93}],gone,103)
+    assert obs.drain_reconciliation(105)[0]["evidence_status"]=="evidence_mismatch"

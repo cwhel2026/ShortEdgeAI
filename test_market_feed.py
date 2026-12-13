@@ -67,3 +67,14 @@ def test_radar_admission_is_bounded_balanced_and_fails_closed():
     assert radar_admissions(radar,eligible,baseline,191,2)==baseline
     assert radar_admissions({**radar,"missing":["CUSDT"]},eligible,baseline,101,2)==baseline
     assert radar_admissions(radar,eligible,baseline,99,2)==baseline
+
+
+def test_stable_exit_subscription_groups_preserve_unaffected_sockets():
+    from market_feed import stable_subscription_groups
+    old={("A","B"),("C","D")}
+    assert stable_subscription_groups(old,{"A","B","C","D","E"})==old|{("E",)}
+    assert stable_subscription_groups(old,{"A","C","D"})=={("A",),("C","D")}
+    result=stable_subscription_groups({(str(i),) for i in range(12)},set(map(str,range(13))))
+    assert len(result)<=4
+    assert {s for g in result for s in g}==set(map(str,range(13)))
+    assert stable_subscription_groups(old,set())==set()

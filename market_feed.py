@@ -128,6 +128,7 @@ async def recover_binance_gap(client,symbol,previous,next_id):
     for x in payload:
         row=trade("BINANCE",symbol,x["a"],x["T"]/1000,x["p"],x["q"],"sell" if x["m"] else "buy")
         row["recovered"]="1"
+        row["collector_received_ts"]=time.time()
         result.append(row)
     if any(a["ts"]>b["ts"] for a,b in zip(result,result[1:])): return []
     return result
@@ -215,6 +216,7 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                 rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
                 for row in rows:
                     if row and abs(time.time()-row["ts"])<30:
+                        row["collector_received_ts"]=time.time()
                         pending.append(row)
                         last=time.monotonic()
                         received+=1
@@ -358,6 +360,27 @@ async def monitor_group(venue,group,bus,entry_watchdog=None):
             logging.warning("%s FEED RETRY | venue=%s reason=%s","ENTRY" if entry_watchdog else "EXIT",venue,str(exc))
             await asyncio.sleep(5)
 
+def stable_subscription_groups(previous,desired,limit=50):
+    """Keep unchanged sockets alive; only restart groups whose members leave.
+    New members form separate groups, with a bounded fragmentation budget.
+    """
+    import math
+    remaining=set(desired)
+    groups=[]
+    for old in sorted(previous):
+        kept=tuple(s for s in old if s in remaining)
+        if kept:
+            groups.append(kept)
+            remaining.difference_update(kept)
+    additions=sorted(remaining)
+    groups.extend(tuple(additions[i:i+limit]) for i in range(0,len(additions),limit))
+    # Prevent a long-lived process accumulating unbounded tiny connections.
+    max_groups=max(4,math.ceil(len(desired)/limit)+2)
+    if len(groups)>max_groups:
+        ordered=sorted(set(desired))
+        groups=[tuple(ordered[i:i+limit]) for i in range(0,len(ordered),limit)]
+    return set(groups)
+
 async def exit_monitor(bus,path):
     from stream import collect
     tasks={}
@@ -381,23 +404,29 @@ async def exit_monitor(bus,path):
                     refs=json.loads(raw) if raw else []
                     desired.setdefault("BITUNIX_REFERENCE",[]).extend(refs)
                 for venue in set(tasks)|set(desired):
-                    group=tuple(sorted(set(desired.get(venue,[]))))
-                    old,workers=tasks.get(venue,((),[]))
-                    if group==old and all(not t.done() for t in workers): continue
-                    for t in workers: t.cancel()
-                    await asyncio.gather(*workers,return_exceptions=True)
-                    if not group:
-                        tasks.pop(venue,None)
-                        continue
-                    if venue=="MEXC": await discover(venue)
-                    workers=[asyncio.create_task(collect(list(group[i:i+50]),None,None,None,None,bus) if venue=="BITUNIX" else collect(list(group[i:i+50]),None,None,None,None,bus,reference_only=True) if venue=="BITUNIX_REFERENCE" else monitor_group(venue,list(group[i:i+50]),bus)) for i in range(0,len(group),50)]
-                    tasks[venue]=(group,workers)
-                    logging.info("EXIT MONITOR | venue=%s markets=%d",venue,len(group))
+                    members=set(desired.get(venue,[]))
+                    old=tasks.get(venue,{})
+                    planned=stable_subscription_groups(old,members)
+                    stopped=[t for group,t in old.items() if group not in planned or t.done()]
+                    changed=bool(stopped or planned-set(old))
+                    for t in stopped:t.cancel()
+                    if stopped:await asyncio.gather(*stopped,return_exceptions=True)
+                    retained={group:t for group,t in old.items() if group in planned and not t.done()}
+                    new=planned-set(retained)
+                    if venue=="MEXC" and new:await discover(venue)
+                    for group in sorted(new):
+                        coro=(collect(list(group),None,None,None,None,bus) if venue=="BITUNIX" else
+                              collect(list(group),None,None,None,None,bus,reference_only=True) if venue=="BITUNIX_REFERENCE" else
+                              monitor_group(venue,list(group),bus))
+                        retained[group]=asyncio.create_task(coro)
+                    if retained:tasks[venue]=retained
+                    else:tasks.pop(venue,None)
+                    if changed:logging.info("EXIT MONITOR | venue=%s markets=%d retained_groups=%d started_groups=%d stopped_groups=%d",venue,len(members),len(retained)-len(new),len(new),len(stopped))
             except Exception:
                 logging.exception("EXIT MONITOR refresh failed")
             await asyncio.sleep(5)
     finally:
-        workers=[t for _,group in tasks.values() for t in group]
+        workers=[t for group in tasks.values() for t in group.values()]
         for t in workers: t.cancel()
         await asyncio.gather(*workers,return_exceptions=True)
 
@@ -572,6 +601,9 @@ async def expanded_universe(bus,eligible,base):
         return radar_admissions(json.loads(raw) if raw else None,eligible,base,time.time(),limit)
     except (TypeError,ValueError):return set(base)
 
+class UniverseChanged(RuntimeError):
+    """Expected membership rotation, not a venue outage."""
+
 async def universe_refresh(venue,universe,bus,path):
     while True:
         await asyncio.sleep(300)
@@ -582,7 +614,7 @@ async def universe_refresh(venue,universe,bus,path):
         current=intersect_universe(venue,await discover(venue),selected)
         if current!=universe:
             await bus.delete("shortedge:eligible_symbols")
-            raise RuntimeError("Tradable universe changed; rebuilding subscriptions")
+            raise UniverseChanged("Tradable universe changed; rebuilding subscriptions")
         await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in current]),ex=420)
         from native_paper import enabled as native_enabled
         if native_enabled():await bus.set("shortedge:native_reference_symbols",json.dumps(sorted(set(pump_watch)|{s.replace("_","") for s in current})),ex=420)
@@ -611,9 +643,14 @@ async def production():
     native_tasks=[asyncio.create_task(contract_loop(bus,os.environ["DATABASE_URL"])),asyncio.create_task(candle_loop(os.environ["DATABASE_URL"]))] if native_enabled() else []
     native_tasks.append(asyncio.create_task(bitunix_radar_loop(bus)))
     backup_tasks=[]
+    preferred="BINANCE"
     try:
         while True:
-            for venue in ("BINANCE","MEXC"):
+            # Membership rotations retry the healthy venue instead of
+            # needlessly forcing a cross-exchange failover.
+            venue_order=(preferred,"MEXC" if preferred=="BINANCE" else "BINANCE")
+            retry_same=False
+            for venue in venue_order:
                 tasks=[]
                 watchdog.last_tick=None
                 watchdog.arm("subscription_startup",180)
@@ -673,7 +710,12 @@ async def production():
                     if venue=="MEXC": tasks.append(asyncio.create_task(primary_recovery()))
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done: task.result()
+                except UniverseChanged as exc:
+                    preferred=venue
+                    retry_same=True
+                    logging.info("FEED MEMBERSHIP ROTATION | venue=%s reason=%s",venue,str(exc))
                 except Exception as exc:
+                    preferred="BINANCE"
                     logging.warning("FEED FAILED | venue=%s reason=%s",venue,str(exc))
                 finally:
                     watchdog.arm("subscription_teardown",45)
@@ -683,7 +725,8 @@ async def production():
                         logging.critical("ENTRY TEARDOWN TIMEOUT | venue=%s; restarting collector",venue)
                         os._exit(1)
                     watchdog.arm("between_sessions",180)
-            await asyncio.sleep(10)
+                if retry_same:break
+            await asyncio.sleep(.5 if retry_same else 10)
     finally:
         watchdog.arm("shutdown",45)
         if not await cancel_tasks([exits,liquidity,*native_tasks,*backup_tasks]): os._exit(1)
