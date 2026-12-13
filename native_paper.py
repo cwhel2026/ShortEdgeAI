@@ -79,7 +79,7 @@ def geometry(spec,features,ts):
 def prepare(db,id,account,symbol,side,ts,spec,features,now):
     from factory import canonical
     g=geometry(spec,features,ts)
-    if not g or symbol.startswith("BITUNIX:") or not 0<=now-ts<=5:return False
+    if not g or not symbol.startswith(("BINANCE:","MEXC:")) or not 0<=now-ts<=5:return False
     deadline=ts+min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1))
     if deadline<=now:return False
     native=native_symbol(symbol)
@@ -180,3 +180,52 @@ def summary(db):
         FROM native_paper_accounts n JOIN research_accounts a ON a.id=n.id ORDER BY a.balance DESC,n.id""")]
     counts={r[0]:r[1] for r in db.execute("SELECT status,count(*) FROM native_paper_intents GROUP BY status")}
     return {"accounts":rows,"intents":counts,"note":"Native public tick + sampled depth paper model; funding and exact mark liquidation not yet modelled. No live activation."}
+
+
+def parse_contract(row,tiers,now):
+    symbol="BITUNIX:"+row["symbol"]
+    p=int(row["basePrecision"]);minq=float(row["minTradeVolume"]);maxq=float(row["maxMarketOrderVolume"])
+    if row["quote"]!="USDT" or not 0<=p<=12 or not positive(minq) or not positive(maxq) or minq>maxq:raise ValueError("Invalid contract")
+    parsed=[]
+    for t in tiers:
+        if t["symbol"]!=row["symbol"]:raise ValueError("Wrong tier")
+        lo,hi,mm=float(t["startValue"]),float(t["endValue"]),float(t["maintenanceMarginRate"])
+        if not math.isfinite(lo) or not positive(hi) or not 0<=lo<hi or not 0<mm<1:raise ValueError("Invalid tier")
+        parsed.append({"lo":lo,"hi":hi,"maintenance":mm,"leverage":int(t["leverage"])})
+    parsed.sort(key=lambda t:t["lo"])
+    if not parsed or parsed[0]["lo"]!=0 or any(a["hi"]!=b["lo"] for a,b in zip(parsed,parsed[1:])):raise ValueError("Missing tiers")
+    return {"symbol":symbol,"ts":now,"precision":p,"min_qty":minq,"max_qty":maxq,"open":row["symbolStatus"]=="OPEN",
+            "api_supported":row["isApiSupported"] is True,"min_leverage":int(row["minLeverage"]),"max_leverage":int(row["maxLeverage"]),"tiers":parsed}
+
+async def contract_loop(bus,path):
+    import asyncio
+    import httpx
+    from market_feed import exposed_symbols
+    base="https://fapi.bitunix.com/api/v1/futures/"
+    cache={};last_pairs=0;rows={};last_report=0
+    async with httpx.AsyncClient(timeout=4) as client:
+        while True:
+            try:
+                now=time.time()
+                if now-last_pairs>=120:
+                    r=await client.get(base+"market/trading_pairs");r.raise_for_status();p=r.json()
+                    if str(p["code"])!="0":raise ValueError("Trading pairs unavailable")
+                    rows={x["symbol"]:x for x in p["data"] if x.get("quote")=="USDT"};last_pairs=now
+                raw=await bus.get("shortedge:eligible_symbols");active=set(json.loads(raw)) if raw else set()
+                exposed=await asyncio.to_thread(exposed_symbols,path)
+                symbols={native_symbol(s).split(":")[1] for s in active|exposed}
+                needed=sorted((s for s in symbols if s in rows and now-cache.get(s,0)>300),key=lambda s:(cache.get(s,0),s))[:3]
+                for s in needed:
+                    try:
+                        r=await client.get(base+"position/get_position_tiers",params={"symbol":s});r.raise_for_status();p=r.json()
+                        if str(p["code"])!="0":raise ValueError("Position tiers unavailable")
+                        contract=parse_contract(rows[s],p["data"],time.time())
+                        await bus.set("shortedge:native_contract:"+contract["symbol"],json.dumps(contract),ex=600)
+                        cache[s]=time.time()
+                    except (httpx.HTTPError,ValueError,KeyError,TypeError) as exc:log.warning("NATIVE CONTRACT UNAVAILABLE | symbol=%s type=%s",s,type(exc).__name__)
+                    await asyncio.sleep(.3)
+                if now-last_report>=60:
+                    log.info("NATIVE CONTRACTS | wanted=%d fresh=%d",len(symbols),sum(now-cache.get(s,0)<600 for s in symbols));last_report=now
+            except asyncio.CancelledError:raise
+            except Exception:log.warning("NATIVE CONTRACT REFRESH unavailable",exc_info=True)
+            await asyncio.sleep(2)
