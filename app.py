@@ -97,6 +97,7 @@ def research_infrastructure_status():
     shard_metrics={"workers":[],"missing":list(range(worker_count)),"expected":worker_count,"complete":False,"throughput_eps":0}
     radar={"status":"missing"}
     native_marks={"status":"missing"}
+    funding_health={"status":"missing"}
     position_shadow={"status":"missing","mode":"read_only_shadow"}
     redis_url = os.environ.get("REDIS_URL")
     if redis_url:
@@ -121,6 +122,11 @@ def research_infrastructure_status():
             if mark_raw:
                 sample=json.loads(mark_raw)
                 native_marks={**sample,"status":"fresh" if 0<=time.time()-sample["as_of"]<=15 else "stale"}
+            from native_funding_evidence import KEY as settlement_key
+            settlement_raw=bus.get(settlement_key)
+            if settlement_raw:
+                sample=json.loads(settlement_raw)
+                funding_health={**sample,"status":"fresh" if 0<=time.time()-sample["as_of"]<=90 else "stale"}
             raw=bus.get("shortedge:bitunix_full_radar")
             if raw:
                 import json
@@ -141,6 +147,11 @@ def research_infrastructure_status():
             for pid in range(max(1, worker_count))
         ]
         from research_ops import ops_snapshot
+        from native_funding_evidence import read_summary as read_funding
+        try:
+            funding_summary=read_funding(account.db)
+        except Exception:
+            funding_summary={"status":"unavailable","ledger_applied":False}
         from exit_handoff_readiness import inspect_positions
         try:
             handoff=inspect_positions(account.db)
@@ -154,6 +165,7 @@ def research_infrastructure_status():
             "shard_metrics":shard_metrics,
             "bitunix_market_radar":radar,
             "native_mark_evidence":native_marks,
+            "native_funding_evidence":{"health":funding_health,"summary":funding_summary},
             "paper_position_shadow":position_shadow,
             "paper_exit_handoff":handoff,
             "partition_leases": [l for l in leases if l],

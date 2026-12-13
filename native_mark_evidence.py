@@ -48,7 +48,7 @@ def open_symbols(path):
         if not _exists(db,"native_paper_accounts"):return set()
         return {r[0].split(":",1)[1] for r in db.execute("""SELECT DISTINCT p.symbol FROM research_positions p
              JOIN native_paper_accounts n ON n.id=p.account_id
-             WHERE p.exit_ts IS NULL AND p.symbol LIKE 'BITUNIX:%'""")}
+             WHERE p.exit_ts IS NULL AND p.symbol LIKE ?""",("BITUNIX:%",))}
     finally:db.close()
 
 async def get_rows(client,endpoint,params=None):
