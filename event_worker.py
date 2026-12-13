@@ -260,8 +260,8 @@ def main():
     guard=connect(path)
     from research_partition import advisory_lock_key,acquire_topology_lock
     if not acquire_topology_lock(guard,shard):
-        guard.close()
-        raise RuntimeError("Incompatible paper writer topology still active; coordinated drain required")
+        log.warning("Paper writer topology lock busy; waiting for prior worker to release")
+        acquire_topology_lock(guard,shard,wait=True)
     lock_key=advisory_lock_key(shard)
     if not guard.execute("SELECT pg_try_advisory_lock(?)", (lock_key,)).fetchone()[0]:
         log.warning("Another execution worker holds partition lock %s; waiting", lock_key)
