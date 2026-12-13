@@ -59,7 +59,7 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
     while True:
         try:
             async with connect(URL, ping_interval=20, max_queue=128) as ws:
-                book_history={s:deque(maxlen=24) for s in group};book_published={}
+                book_history={s:deque(maxlen=8) for s in group};book_published={}
                 if use_books:
                     await bus.delete(*["shortedge:native_book:BITUNIX:"+s for s in group])
                 for start in range(0, len(group), 50):
@@ -88,7 +88,7 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                     message = json.loads(raw)
                     if use_books and message.get("ch")=="depth_book15":
                         s=message.get("symbol");now=time.time()
-                        if s in book_history and now-book_published.get(s,0)>=.25:
+                        if s in book_history and now-book_published.get(s,0)>=.5:
                             try:
                                 from research_liquidity import normalise
                                 data=message["data"]
