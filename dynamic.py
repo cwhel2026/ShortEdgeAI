@@ -411,30 +411,10 @@ class DynamicWorker:
                 self.dirty_excursions[p["id"]]=tuple(max(a,b) for a,b in zip(previous,excursion))
                 if not self.buffered:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions.pop(p["id"])})
-            stop_hit = low<=p["stop"] if long else high>=p["stop"]
-            target_hit = high>=p["target"] if long else low<=p["target"]
-            # If both levels occur in one OHLC range, choose the stop first;
-            # without tick ordering this is the conservative, non-optimistic
-            # assumption for paper performance.
-            reason="stop" if stop_hit else "target" if target_hit else "expiry" if ts>=p["expires"] else None
-            from universal import simulated_liquidation_price
-            if p["risk_leverage"] is not None:
-                boundary=simulated_liquidation_price(p["entry"],p["side"],p["risk_leverage"])
-                if (low<=boundary if long else high>=boundary): reason="simulated_liquidation"
-            if reason:
-                if reason=="stop": trigger=p["stop"]
-                elif reason=="target": trigger=p["target"]
-                elif reason=="simulated_liquidation": trigger=boundary
-                else: trigger=price
-                level=trigger
-                # Preserve adverse gaps while avoiding an optimistic fill when
-                # a range touched a level and the last tick moved back.
-                if long:
-                    trigger=min(trigger,price) if reason in ("stop","simulated_liquidation") else min(trigger,price) if reason=="target" else price
-                    fill=trigger*.9995
-                else:
-                    trigger=max(trigger,price) if reason in ("stop","simulated_liquidation") else max(trigger,price) if reason=="target" else price
-                    fill=trigger*1.0005
+            from paper_exit_policy import evaluate_exit
+            decision=evaluate_exit(p,ts,price,bar_high,bar_low)
+            if decision:
+                reason,level,fill=decision.reason,decision.trigger,decision.fill
                 if p["id"] in self.dirty_excursions:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
                     self.dirty_excursions.pop(p["id"])
