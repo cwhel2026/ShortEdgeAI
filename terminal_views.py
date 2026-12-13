@@ -112,7 +112,7 @@ def rankings(db,period="lifetime",outcome="profitable",minimum=0):
         lines.extend([title(f"{i:02d}  {name(r['definition'],r['hypothesis'])}"),score+f"  ·  {r['closed']} closed",("Limited evidence" if r["closed"]<50 else "Observed 50+ closes"),""])
         buttons.append((f"{i:02d} · {name(r['definition'],r['hypothesis'])[:30]}","profile:"+r["id"][:24]))
     if not rows:lines.append("No strategies meet these filters.")
-    lines.append("Paper only · fees included in realised P&L · funding not modelled.")
+    lines.append("Recorded paper ledger, not independently verified performance. Fees included; funding not modelled.")
     filters=[[("Today","rank:today:"+outcome+":0"),("Yesterday","rank:yesterday:"+outcome+":0"),("7 days","rank:week:"+outcome+":0")],
       [("Lifetime","rank:lifetime:"+outcome+":0"),("50+ trades","rank:"+period+":"+outcome+":50")],
       [("Profitable","rank:"+period+":profitable:"+str(minimum)),("Losing","rank:"+period+":losing:"+str(minimum)),("All","rank:"+period+":all:"+str(minimum))]]
@@ -141,6 +141,10 @@ def health_view(db,owner):
             lines.extend(["",title("PAPER OBSERVATION INTEGRITY"),"Matched observations: "+str(counts.get("matched_observation",0))+" · Disputed: "+str(counts.get("disputed",0)),
                 "Both legs matched: "+str(matched["closed"])+"/"+str(q["closed_trade_count"])+" closed trades",
                 "Observation matches do not establish executable liquidity. Original results retained."])
+            if q.get("quality_counts"):
+                lines.append("Combined evidence: "+esc(json.dumps(q["quality_counts"])))
+                lines.append("Sampled-evidence subset: "+str(q["sampled_evidence_subset"]["closed"])+" closes")
+            for blocked in q.get("access_limitations",[]):lines.append(esc(blocked["venue"]+" verification unavailable: "+blocked["reason"]))
         else:lines.append("Independent paper reconciliation not yet available.")
     except Exception:lines.append("Paper integrity summary unavailable.")
     incidents=db.execute("SELECT kind,active,updated_ts FROM terminal_incidents WHERE owner=? ORDER BY active DESC,updated_ts DESC LIMIT 10",(str(owner),)).fetchall()
