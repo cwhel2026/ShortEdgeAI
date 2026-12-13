@@ -125,9 +125,13 @@ def ingest(path,symbol,rows,after,now):
     try:return record_settlements(db,symbol,rows,after,now)
     finally:db.close()
 
+def due_symbols(symbols,attempted,now,limit=4):
+    return sorted((s for s in symbols if now-attempted.get(s,0)>=60),
+                  key=lambda s:(attempted.get(s,0),s))[:limit]
+
 async def run(bus,path):
     cutoff=await asyncio.to_thread(initialize,path)
-    scanned={}
+    scanned={};attempted={}
     async with httpx.AsyncClient(timeout=4) as client:
         while True:
             try:
@@ -135,9 +139,11 @@ async def run(bus,path):
                 after=max(cutoff,now-WINDOW)
                 symbols=await asyncio.to_thread(discover,path,after)
                 scanned={s:t for s,t in scanned.items() if s in symbols}
-                due=sorted((s for s in symbols if now-scanned.get(s,0)>=60),key=lambda s:(scanned.get(s,0),s))[:4]
+                attempted={s:t for s,t in attempted.items() if s in symbols}
+                due=due_symbols(symbols,attempted,now)
                 counts={"settlements":0,"inserted":0,"conflicts":0,"ambiguous_boundaries":0,"failed":0}
                 for s in due:
+                    attempted[s]=now
                     try:
                         rows=await fetch_recent_settlements(client,s)
                         result=await asyncio.to_thread(ingest,path,s,rows,after,now)
@@ -146,10 +152,12 @@ async def run(bus,path):
                     except asyncio.CancelledError:raise
                     except Exception as exc:
                         counts["failed"]+=1
-                        log.warning("NATIVE FUNDING SAMPLE FAILED | symbol=%s type=%s reason=%s",s,type(exc).__name__,str(exc)[:200])
+                        reason=str(exc)[:200] if isinstance(exc,(ValueError,httpx.HTTPStatusError)) else "internal or transport error"
+                        log.warning("NATIVE FUNDING SAMPLE FAILED | symbol=%s type=%s reason=%s",s,type(exc).__name__,reason)
                     await asyncio.sleep(.3)
                 payload={"as_of":time.time(),"activated_ts":cutoff,"symbols":len(symbols),
-                         "recently_polled":sum(now-t<=120 for t in scanned.values()),**counts,
+                         "recently_polled":sum(now-t<=120 for t in scanned.values()),
+                         "recently_attempted":sum(now-t<=120 for t in attempted.values()),**counts,
                          "ledger_applied":False,"window_seconds":WINDOW}
                 await bus.set(KEY,json.dumps(payload),ex=90)
                 log.info("NATIVE FUNDING SETTLEMENTS | %s",json.dumps(payload))
