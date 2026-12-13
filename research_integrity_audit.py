@@ -18,6 +18,8 @@ def ensure(db):
       PRIMARY KEY(trade_id,leg))""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_fill_audit_status_checked ON research_fill_audit(status,checked_ts)")
     db.execute("CREATE TABLE IF NOT EXISTS research_audit_access(venue TEXT PRIMARY KEY,until_ts REAL NOT NULL,reason TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS research_trade_quality(trade_id TEXT PRIMARY KEY,checked_ts REAL NOT NULL,continuity TEXT NOT NULL,entry_liquidity TEXT NOT NULL,exit_liquidity TEXT NOT NULL,quality TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_trade_quality_status ON research_trade_quality(quality,checked_ts)")
     db.commit()
 
 def finite(v):return isinstance(v,(int,float)) and math.isfinite(v)
@@ -181,6 +183,7 @@ def run(path,now=None,limit=24,budget=30):
                         (e["trade_id"],e["leg"],status,now,e["audit_attempts"]+1,json.dumps(payload,separators=(",",":"))))
                 counts[status]+=1
                 if status=="disputed":log.warning("PAPER INTEGRITY DISPUTED | trade=%s symbol=%s leg=%s reason=%s",e["trade_id"][:12],e["source_symbol"],e["leg"],payload["reason"])
+        counts["quality_reviews"]=review_closed(db,now,limit=60)
         return dict(counts)
     finally:db.close()
 
@@ -191,6 +194,29 @@ def execution_quality(db,p):
     if _exists(db,"research_fill_origin"):
         origins={r["leg"]:json.loads(r["payload"]) for r in db.execute("SELECT leg,payload FROM research_fill_origin WHERE trade_id=?",(p["id"],))}
     return {"continuity":report(db,p),"liquidity":{leg:origins.get(leg,{}).get("liquidity",{"status":"not_recorded"}) for leg in ("entry","exit")}}
+
+def review_closed(db,now,limit=60):
+    # Revisit newly reconciled observations without scanning the entire ledger.
+    rows=db.execute("""SELECT p.id,p.symbol,p.exit_ts FROM research_positions p
+        LEFT JOIN research_trade_quality q ON q.trade_id=p.id
+        WHERE p.exit_ts IS NOT NULL AND p.exit_ts>=? AND p.exit_ts<=?
+        AND (q.trade_id IS NULL OR EXISTS (SELECT 1 FROM research_fill_audit a WHERE a.trade_id=p.id AND a.checked_ts>q.checked_ts))
+        ORDER BY p.exit_ts DESC,p.id LIMIT ?""",(now-36*3600,now-90,limit)).fetchall()
+    for p in rows:
+        quality=execution_quality(db,p);cov=quality["continuity"]["status"];liquidity=quality["liquidity"]
+        a,b=(liquidity[k]["status"] for k in ("entry","exit"))
+        audits={r["leg"]:r["status"] for r in trade_report(db,p["id"])}
+        if "disputed" in audits.values() or cov=="gap_detected" or any(s in ("more_adverse_snapshot","insufficient_displayed_depth","wrong_venue") for s in (a,b)):
+            status="review_required"
+        elif cov=="contiguous_observed_ids" and a==b=="snapshot_price_supported" and not any(l.get("provisional_units",True) for l in liquidity.values()) and all(audits.get(k)=="matched_observation" for k in ("entry","exit")):
+            status="sampled_evidence_supported"
+        else:status="incomplete_evidence"
+        with db:
+            db.execute("""INSERT INTO research_trade_quality VALUES(?,?,?,?,?,?) ON CONFLICT(trade_id) DO UPDATE SET
+                checked_ts=excluded.checked_ts,continuity=excluded.continuity,entry_liquidity=excluded.entry_liquidity,
+                exit_liquidity=excluded.exit_liquidity,quality=excluded.quality""",(p["id"],now,cov,a,b,status))
+        if status=="review_required":log.warning("PAPER QUALITY REVIEW | trade=%s symbol=%s coverage=%s entry=%s exit=%s",p["id"][:12],p["symbol"],cov,a,b)
+    return len(rows)
 
 def trade_report(db,id):
     from assistant_queries import _exists
@@ -211,5 +237,6 @@ def summary(db,limit=15):
         WHERE p.exit_ts IS NOT NULL""").fetchone()
     total=db.execute("SELECT COUNT(*) FROM research_positions WHERE exit_ts IS NOT NULL").fetchone()[0]
     access=[dict(r) for r in db.execute("SELECT * FROM research_audit_access WHERE until_ts>? ORDER BY venue",(time.time(),))] if _exists(db,"research_audit_access") else []
-    return {"available":True,"access_limitations":access,"fill_status_counts":counts,"recent_disputed":rows,"closed_trade_count":total,"both_observations_matched":dict(row),
+    quality_counts={r[0]:r[1] for r in db.execute("SELECT quality,COUNT(*) FROM research_trade_quality GROUP BY quality")} if _exists(db,"research_trade_quality") else {}
+    return {"available":True,"quality_counts":quality_counts,"access_limitations":access,"fill_status_counts":counts,"recent_disputed":rows,"closed_trade_count":total,"both_observations_matched":dict(row),
         "note":"Matched observations do not validate complete tick coverage, liquidity or real fills. All original results retained; unverified and disputed trades are not represented in this subset."}
