@@ -101,6 +101,9 @@ class Profile:
             # Restrict payload only; summaries above use every level.
             selected=sorted(sorted(keys,key=lambda k:(-vol[k],k))[:400])
             result["levels"]=[[self.price(k),*self.levels[k]] for k in selected]
+            mean=self.volume/len(keys)
+            result["hvn"]=[self.price(k) for k in sorted(keys,key=lambda k:-vol[k])[:10] if vol[k]>=1.5*mean]
+            result["lvn"]=[self.price(k) for k in sorted(keys,key=lambda k:vol[k])[:10] if vol[k]<=.5*mean]
             result["levels_total"]=len(keys)
             result["levels_truncated"]=len(selected)<len(keys)
         return result
@@ -129,6 +132,7 @@ class Market:
         self.venue=venue;self.symbol=symbol;self.bucket=bucket
         self.segment=0;self.last=None;self.last_id=None;self.seen=OrderedDict()
         self.book=None;self.gaps=0;self.duplicates=0;self.total=0;self.latency=None
+        self.highest_binance_id=None
         self.completed=deque(maxlen=96);self.previous_day=None;self.reset("startup")
     def reset(self,reason):
         self.segment+=1;self.gaps+=int(reason!="startup")
@@ -151,6 +155,8 @@ class Market:
             self.book={"ts":t,"bids":bids,"asks":asks}
             return True
         i=event["id"]
+        if self.venue=="BINANCE" and self.highest_binance_id is not None and int(i)<=self.highest_binance_id:
+            self.duplicates+=1;return False
         if i is not None and i in self.seen:
             self.duplicates+=1;return False
         if self.last is not None and t<self.last:
@@ -161,6 +167,7 @@ class Market:
             self.seen[i]=None
             if len(self.seen)>20000: self.seen.popitem(last=False)
         self.last_id=i
+        if self.venue=="BINANCE":self.highest_binance_id=int(i)
         self.last=t;self.started=t if self.started is None else self.started
         self.latency=max(0,received-t);self.total+=1
         p,q,side=event["price"],event["qty"],event["side"]
@@ -198,7 +205,7 @@ class Market:
         ready=self.last is not None and 0<=now-self.last<=10
         return {"venue":self.venue,"symbol":self.symbol,"segment":self.segment,"segment_started":self.started,
             "last_trade":self.last,"trade_fresh":ready,"latency_s":self.latency,"received_trades":self.total,
-            "gaps":self.gaps,"duplicates":self.duplicates,"last_reset":self.reason,"sessions":sessions(now),
+            "gaps":self.gaps,"duplicates":self.duplicates,"last_binance_id":self.highest_binance_id,"last_reset":self.reason,"sessions":sessions(now),
             "cvd_reported_side":self.cvd,"daily":self.daily.summary(True) if self.daily else None,
             "weekly":self.weekly.summary() if self.weekly else None,"session":self.session_profile.summary() if self.session_profile else None,
             "previous_day":self.previous_day,"book":book,"footprints":[{"frame":f,"start":b[0],**b[1].footprint()} for f,b in self.bars.items()],
