@@ -139,11 +139,15 @@ def orderflow(db):
 def format_orderflow(data):
     if not data["available"]:return "🌊 ORDER FLOW LAB\n\nUnavailable: "+data["reason"]
     w=data.get("worker") or {};rows=data["markets"];a=data.get("paper",{}).get("accounts",[])
+    active=[r for r in a if r.get("entry_enabled",False)]
+    degraded=not data["worker_fresh"] or sum(r["trade_fresh"] for r in rows)!=8 or sum(r["book_fresh"] for r in rows if r["venue"]=="BITUNIX")!=4 or sum(r["mark_fresh"] for r in rows if r["venue"]=="BITUNIX")!=4 or (w.get("queue_depth") or 0)>=500
     return "\n".join(["🌊 EDGE AI | ORDER FLOW LAB",
+        "Status: "+("DEGRADED / data unavailable" if degraded else "Feeds fresh; execution readiness separate"),
         "Worker: "+("fresh" if data["worker_fresh"] else "STALE / unavailable"),
         f"Fresh trades {sum(r['trade_fresh'] for r in rows)}/8 · books {sum(r['book_fresh'] for r in rows if r['venue']=='BITUNIX')}/4 · marks {sum(r['mark_fresh'] for r in rows if r['venue']=='BITUNIX')}/4",
         f"Mode: {w.get('mode','unknown')} · queue: {w.get('queue_depth','unknown')}",
-        f"Recorded accounts {len(a)} · open {sum(r['open'] for r in a)} · closed {sum(r['closed'] for r in a)} · uncertain {sum(r['uncertain'] for r in a)}",""]+
+        f"Configured paper risk: {100*w['paper_risk_pct']:.1f}%" if isinstance(w.get("paper_risk_pct"),(int,float)) else "Configured risk: unverified",
+        f"Active entry accounts {len(active)} · recorded {len(a)} · open {sum(r['open'] for r in a)} · closed {sum(r['closed'] for r in a)} · uncertain {sum(r['uncertain'] for r in a)}",""]+
         [f"{r['symbol']} · {'fresh' if r['trade_fresh'] else 'STALE'} · {r['regime'] or 'unready'}" for r in rows if r["venue"]=="BITUNIX"]+
         ["",data["note"]])
 
