@@ -15,12 +15,15 @@ def ensure_schema(db):
     db.commit()
 
 
-def record_close(db, account_id, realized, now=None):
-    ensure_schema(db)
-    now = now or time.time()
+def record_close(db, account_id, realized, now=None, initialize=True):
+    if initialize:
+        ensure_schema(db)
+        with db:
+            return record_close(db,account_id,realized,now,initialize=False)
+    # Caller owns the transaction. No DDL, nested context or commit here.
+    now = time.time() if now is None else now
     win = 1 if realized > 0 else 0
-    with db:
-        db.execute(
+    db.execute(
             """INSERT INTO research_forward_stats VALUES(?,1,?,?,?)
                ON CONFLICT(account_id) DO UPDATE SET
                  closed=research_forward_stats.closed+1,

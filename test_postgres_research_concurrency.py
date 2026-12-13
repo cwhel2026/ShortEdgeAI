@@ -52,3 +52,35 @@ def test_single_and_sharded_topologies_cannot_overlap():
         assert not acquire_topology_lock(a,single)
     finally:
         a.close();b.close();c.close()
+
+
+def test_parallel_close_once_and_atomic_rollback(monkeypatch):
+    import research_evolution
+    account="ci-close-"+uuid.uuid4().hex
+    ledger=UniversalLedger(URL)
+    ledger.account(account)
+    trade_id=account+"-p"
+    assert ledger.open(trade_id,account,"BINANCE:CLOSEUSDT","long",100,100,1,.06,95,110,200)
+    before=ledger.db.execute("SELECT balance FROM research_accounts WHERE id=?",(account,)).fetchone()[0]
+    evidence={"symbol":"BINANCE:CLOSEUSDT","ts":150.,"price":110.,"exchange_trade_id":"123"}
+    def fail(*args,**kwargs):raise RuntimeError("injected rollback")
+    with monkeypatch.context() as m:
+        m.setattr(research_evolution,"enqueue_profile",fail)
+        with pytest.raises(RuntimeError,match="injected rollback"):
+            ledger.close(trade_id,150,110,.06,0,"target",price_evidence=evidence)
+    assert ledger.db.execute("SELECT exit_ts FROM research_positions WHERE id=?",(trade_id,)).fetchone()[0] is None
+    assert ledger.db.execute("SELECT balance FROM research_accounts WHERE id=?",(account,)).fetchone()[0]==before
+    assert ledger.db.execute("SELECT count(*) FROM research_forward_stats WHERE account_id=?",(account,)).fetchone()[0]==0
+    assert ledger.db.execute("SELECT count(*) FROM research_fill_evidence WHERE trade_id=? AND leg='exit'",(trade_id,)).fetchone()[0]==0
+    ledger.db.close()
+    def attempt(i):
+        l=UniversalLedger(URL)
+        try:return l.close(trade_id,150,110,.06,0,"target",price_evidence=evidence)
+        finally:l.db.close()
+    with ThreadPoolExecutor(max_workers=4) as pool:results=list(pool.map(attempt,range(8)))
+    assert sum(results)==1
+    ledger=UniversalLedger(URL)
+    try:
+        assert ledger.db.execute("SELECT closed FROM research_forward_stats WHERE account_id=?",(account,)).fetchone()[0]==1
+        assert ledger.db.execute("SELECT revision FROM research_evolution_pending WHERE strategy_id=?",(account,)).fetchone()[0]==1
+    finally:ledger.db.close()

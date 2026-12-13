@@ -32,3 +32,38 @@ def test_reject_unsafe_stop_and_legacy_account(tmp_path):
     assert not l.open("wide","new","ABC","long",1,100,1,0,90,120,100)
     assert not l.open("legacy","old","ABC","long",1,100,1,0,95,120,100)
     l.db.close()
+
+
+def test_close_rolls_back_every_ledger_mutation_on_analytics_enqueue_failure(tmp_path,monkeypatch):
+    import research_evolution
+    ledger=UniversalLedger(tmp_path/"atomic.db")
+    ledger.account("a")
+    assert ledger.open("p","a","BINANCE:BTCUSDT","long",100,100,1,.06,95,110,200)
+    before=ledger.db.execute("SELECT balance FROM research_accounts WHERE id='a'").fetchone()[0]
+    evidence={"symbol":"BINANCE:BTCUSDT","ts":150.,"price":110.,"exchange_trade_id":"123"}
+    def fail(*args,**kwargs):raise RuntimeError("injected outbox failure")
+    with monkeypatch.context() as m:
+        m.setattr(research_evolution,"enqueue_profile",fail)
+        with pytest.raises(RuntimeError,match="injected outbox"):
+            ledger.close("p",150,110,.06,0,"target",price_evidence=evidence)
+    assert ledger.db.execute("SELECT exit_ts FROM research_positions WHERE id='p'").fetchone()[0] is None
+    assert ledger.db.execute("SELECT balance FROM research_accounts WHERE id='a'").fetchone()[0]==before
+    assert ledger.db.execute("SELECT count(*) FROM research_fill_evidence WHERE trade_id='p' AND leg='exit'").fetchone()[0]==0
+    assert ledger.db.execute("SELECT count(*) FROM research_forward_stats WHERE account_id='a'").fetchone()[0]==0
+    assert ledger.close("p",150,110,.06,0,"target",price_evidence=evidence)
+    assert not ledger.close("p",150,110,.06,0,"target",price_evidence=evidence)
+    assert ledger.db.execute("SELECT closed FROM research_forward_stats WHERE account_id='a'").fetchone()[0]==1
+    assert ledger.db.execute("SELECT revision FROM research_evolution_pending WHERE strategy_id='a'").fetchone()[0]==1
+    ledger.db.close()
+
+def test_close_rejects_stale_protection_snapshot(tmp_path):
+    ledger=UniversalLedger(tmp_path/"stale.db")
+    ledger.account("a")
+    assert ledger.open("p","a","BINANCE:BTCUSDT","long",100,100,1,.06,95,110,200)
+    old=dict(ledger.db.execute("SELECT * FROM research_positions WHERE id='p'").fetchone())
+    with ledger.db:ledger.db.execute("UPDATE research_positions SET stop=98 WHERE id='p'")
+    assert not ledger.close("p",150,94,.06,0,"stop",expected_position=old)
+    assert ledger.db.execute("SELECT exit_ts FROM research_positions WHERE id='p'").fetchone()[0] is None
+    current=dict(ledger.db.execute("SELECT * FROM research_positions WHERE id='p'").fetchone())
+    assert ledger.close("p",150,94,.06,0,"stop",expected_position=current)
+    ledger.db.close()
