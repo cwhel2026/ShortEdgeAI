@@ -34,6 +34,11 @@ class Store:
                 self.db.execute("SET lock_timeout TO '2s'")
             if writer:
                 for sql in DDL: self.db.execute(sql)
+                from orderflow_paper import ensure_schema,seed,recover
+                ensure_schema(self.db)
+                with self.db:
+                    seed(self.db,time.time())
+                    recover(self.db,time.time())
                 self.db.commit()
         except BaseException:
             self.db.close()
@@ -42,10 +47,14 @@ class Store:
     def close(self): self.db.close()
     def checkpoint_ids(self):
         return {r[0]:json.loads(r[1]).get("last_binance_id") for r in self.db.execute("SELECT symbol,payload FROM oflab_market WHERE venue='BINANCE'")}
-    def write(self,snapshots,events,candidates,profiles,health,history=False):
+    def write(self,snapshots,events,candidates,profiles,health,history=False,paper_observations=(),paper_candidates=()):
         if not self.writer: raise RuntimeError("Read only")
         now=health["ts"]
         with self.db:
+            from orderflow_paper import advance,queue_signals
+            enabled=health.get("paper_orders_enabled",False)
+            advance(self.db,paper_observations,now,enabled)
+            if enabled:queue_signals(self.db,paper_candidates,now)
             for s in snapshots:
                 body=encode(s)
                 self.db.execute("""INSERT INTO oflab_market VALUES(?,?,?,?) ON CONFLICT(venue,symbol) DO UPDATE
@@ -97,6 +106,14 @@ class Store:
         fresh=bool(worker and 0<=now-worker["updated_at"]<=20)
         return {"state":"observing" if fresh else "stale","paper_only":True,"markets":data,
             "worker":json.loads(worker["payload"]) if worker else None,"candidates":candidates}
+    def paper(self,limit=100):
+        from orderflow_paper import summary
+        if hasattr(self.db,"conn"):
+            exists=self.db.execute("SELECT to_regclass('oflab_paper_accounts')").fetchone()[0]
+        else:
+            exists=self.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='oflab_paper_accounts'").fetchone()
+        if not exists:return {"accounts":[],"orders":[],"mode":"not_started","real_orders_enabled":False}
+        return summary(self.db,limit)
     def history(self,symbol,venue,limit=240):
         rows=self.db.execute("SELECT ts,payload FROM oflab_history WHERE symbol=? AND venue=? ORDER BY ts DESC LIMIT ?",(symbol,venue,min(1000,max(1,limit)))).fetchall()
         return [{"ts":r["ts"],**json.loads(r["payload"])} for r in reversed(rows)]
