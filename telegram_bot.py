@@ -555,6 +555,10 @@ def poll():
                         tg("sendMessage",{"chat_id":owner,"text":"SHORT EDGE AI · private terminal","reply_markup":{"remove_keyboard":True}})
                         terminal_response(owner,"settings" if raw in ("/notifications","⚙ Notification settings") else "home")
                         continue
+                    if owner==chat and raw.split("@")[0] in ("/today","📌 Today","/status","🛠 System","/leaderboard","📈 Strategies"):
+                        assistant_mode.discard(owner)
+                        terminal_response(owner,"briefing" if raw in ("/today","📌 Today") or raw.startswith("/today@") else "health" if raw in ("/status","🛠 System") or raw.startswith("/status@") else "performance")
+                        continue
                     lab_modes={"📡 OF Market radar":"radar","🔎 OF Setups":"setups","⚙️ OF Risk":"risk","🛠 OF Health":"health","/oflab":"radar","📂 OF Paper trades":"trades","🏆 OF Rankings":"rankings"}
                     if raw=="🌊 Order Flow Lab" or raw in lab_modes:
                         if owner!=chat:
