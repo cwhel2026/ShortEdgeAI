@@ -39,6 +39,13 @@ def parse(venue,msg):
                     "price":number(r["p"]),"qty":number(r["v"]),"side":side,
                     "id":str(r["id"]) if r.get("id") is not None else None,"published_ts":timestamp(msg["ts"])})
             return rows
+        if ch=="price":
+            r=msg["data"]
+            rate=float(r["fr"])
+            if not math.isfinite(rate):raise ValueError("Invalid funding rate")
+            return [{"kind":"stream_price","venue":venue,"symbol":symbol,"ts":timestamp(msg["ts"]),
+                "reported_market_price":number(r["mp"]),"index_price":number(r["ip"]),"funding_rate":rate,
+                "next_funding_ts":timestamp(r["nft"])}]
         if ch=="depth_book15":
             return [{"kind":"book","venue":venue,"symbol":symbol,"ts":timestamp(msg["ts"]),
                 "bids":msg["data"]["b"],"asks":msg["data"]["a"]}]
@@ -133,11 +140,13 @@ class Market:
         self.segment=0;self.last=None;self.last_id=None;self.seen=OrderedDict()
         self.book=None;self.gaps=0;self.duplicates=0;self.total=0;self.latency=None
         self.highest_binance_id=None
+        self.side_checks={"agree":0,"disagree":0,"ambiguous":0}
         self.completed=deque(maxlen=96);self.previous_day=None;self.reset("startup")
     def reset(self,reason):
         self.segment+=1;self.gaps+=int(reason!="startup")
         self.reason=reason;self.started=None;self.last=None;self.last_id=None;self.seen.clear()
         self.book=None;self.daily=None;self.day=None;self.previous_day=None;self.cvd=0.
+        self.side_checks={"agree":0,"disagree":0,"ambiguous":0}
         self.session_key=None;self.session_profile=None;self.week=None;self.weekly=None
         self.bars={};self.completed.clear()
     def ingest(self,event,received):
@@ -152,7 +161,7 @@ class Market:
             asks=sorted([(number(p),number(q)) for p,q in event["asks"]])[:15]
             if not bids or not asks or bids[0][0]>=asks[0][0]: self.book=None;return False
             if len({p for p,q in bids})!=len(bids) or len({p for p,q in asks})!=len(asks): self.book=None;return False
-            self.book={"ts":t,"bids":bids,"asks":asks}
+            self.book={"ts":t,"received_ts":received,"bids":bids,"asks":asks}
             return True
         i=event["id"]
         if self.venue=="BINANCE" and self.highest_binance_id is not None and int(i)<=self.highest_binance_id:
@@ -171,6 +180,13 @@ class Market:
         self.last=t;self.started=t if self.started is None else self.started
         self.latency=max(0,received-t);self.total+=1
         p,q,side=event["price"],event["qty"],event["side"]
+        # Corroboration only: a previous quote is not proof of aggressor side.
+        if self.venue=="BITUNIX" and self.book and event.get("published_ts") is not None:
+            age=event["published_ts"]-self.book["ts"]
+            if 0<=age<=.25 and self.book["received_ts"]<=received:
+                expected="buy" if p>=self.book["asks"][0][0] else "sell" if p<=self.book["bids"][0][0] else None
+                if expected:self.side_checks["agree" if expected==side else "disagree"]+=1
+                else:self.side_checks["ambiguous"]+=1
         day=int(t//86400);week=(day+3)//7
         if self.day!=day:
             self.previous_day=self.daily.summary(True) if self.daily else None
@@ -211,4 +227,4 @@ class Market:
             "previous_day":self.previous_day,"book":book,"footprints":[{"frame":f,"start":b[0],**b[1].footprint()} for f,b in self.bars.items()],
             "closed_bars":list(self.completed)[-36:],
             "coverage":"observed_segment_only","trade_id_available":self.venue=="BINANCE",
-            "aggressor_verified":self.venue=="BINANCE"}
+            "side_consistency":dict(self.side_checks),"aggressor_verified":self.venue=="BINANCE"}

@@ -30,6 +30,22 @@ async def get_data(client,path,params):
     if str(body.get("code"))!="0" or not isinstance(body.get("data"),list):raise ValueError("Bitunix public response invalid")
     return body["data"]
 
+async def funding_observation(client,symbol):
+    r=await client.get(BASE+"/market/funding_rate",params={"symbol":symbol})
+    r.raise_for_status()
+    body=r.json()
+    if str(body.get("code"))!="0": raise ValueError("Funding endpoint rejected public request")
+    rows=body.get("data")
+    if isinstance(rows,dict): rows=[rows]
+    if not isinstance(rows,list): raise ValueError("Unexpected funding response")
+    row=next(x for x in rows if x.get("symbol")==symbol)
+    mark={k:float(row[k]) for k in ("markPrice","indexPrice","fundingRate")}
+    from orderflow_core import timestamp
+    mark["nextFundingTime"]=timestamp(row["nextFundingTime"])*1000
+    if not all(math.isfinite(v) for v in mark.values()) or min(mark["markPrice"],mark["indexPrice"])<=0:
+        raise ValueError("Invalid funding values")
+    return {**mark,"observed_ts":time.time(),"source":"BITUNIX_FUNDING_REST"}
+
 async def load_specs(client):
     rows=await get_data(client,"/market/trading_pairs",{"symbols":",".join(MARKETS)})
     results={}
@@ -71,7 +87,7 @@ async def feed(venue,queue,stop):
         try:
             async with connect(url,open_timeout=15,close_timeout=5,max_queue=128,ping_interval=20) as ws:
                 if venue=="BITUNIX":
-                    await ws.send(json.dumps({"op":"subscribe","args":[{"symbol":s,"ch":ch} for s in MARKETS for ch in ("trade","depth_book15")]}))
+                    await ws.send(json.dumps({"op":"subscribe","args":[{"symbol":s,"ch":ch} for s in MARKETS for ch in ("trade","depth_book15","price")]}))
                 last_trade=time.monotonic();ping=last_trade;connected=last_trade
                 log.info("OFLAB CONNECT | venue=%s markets=%d",venue,len(MARKETS))
                 while not stop.is_set():
@@ -82,7 +98,14 @@ async def feed(venue,queue,stop):
                     except TimeoutError:continue
                     received=time.time()
                     msg=json.loads(raw)
-                    events=parse(venue,msg)
+                    try: events=parse(venue,msg)
+                    except (ValueError,KeyError,TypeError,OverflowError):
+                        symbol=msg.get("symbol") or msg.get("data",{}).get("s") if isinstance(msg.get("data"),dict) else msg.get("symbol")
+                        if symbol in MARKETS:
+                            await put(queue,{"kind":"invalid_channel","venue":venue,"symbol":symbol,"channel":msg.get("ch","trade")})
+                        else:
+                            await put(queue,{"kind":"reset","venue":venue,"reason":"unidentified_invalid_message"})
+                        continue
                     for event in events:
                         serial+=1
                         event.update(received=received,connection=connection,occurrence=serial)
@@ -105,24 +128,25 @@ async def metadata(queue,stop):
                 await put(queue,{"kind":"specs","data":specs})
                 log.info("OFLAB CONTRACTS | markets=%d support=%s",len(specs),{s:x.get("requested_supported",False) for s,x in specs.items()})
             except Exception as exc:log.warning("OFLAB CONTRACTS FAILED | type=%s",type(exc).__name__)
+            try:
+                await put(queue,{"kind":"binance_specs","data":await binance_buckets(client)})
+            except Exception as exc:
+                log.warning("OFLAB BINANCE PRECISION FAILED | type=%s",type(exc).__name__)
             # Mark/index/funding from official public endpoint. Observation age
             # explicitly included; not treated as a tick-level liquidation feed.
             for _ in range(12):
                 if stop.is_set():return
                 for s in MARKETS:
                     try:
-                        rows=await get_data(client,"/market/funding_rate",{"symbol":s})
-                        row=next(r for r in rows if r["symbol"]==s)
-                        mark={k:float(row[k]) for k in ("markPrice","indexPrice","fundingRate","nextFundingTime")}
-                        if not all(math.isfinite(v) for v in mark.values()) or min(mark["markPrice"],mark["indexPrice"])<=0:raise ValueError("Invalid funding data")
-                        await put(queue,{"kind":"mark","symbol":s,"data":{**mark,"observed_ts":time.time()}})
+                        mark=await funding_observation(client,s)
+                        await put(queue,{"kind":"mark","symbol":s,"data":mark})
                     except Exception as exc:log.warning("OFLAB MARK FAILED | market=%s type=%s",s,type(exc).__name__)
                 try:await asyncio.wait_for(stop.wait(),10)
                 except TimeoutError:pass
 
 async def worker(queue,stop,store,executor,markets,specs,run_id):
     loop=asyncio.get_running_loop()
-    events=[];profiles=[];marks={};last_flush=last_history=last_report=last_prune=time.monotonic()
+    events=[];profiles=[];marks={};stream_marks={};last_flush=last_history=last_report=last_prune=time.monotonic()
     prev_counts={};evaluated=0;accepted=0;received=0;last_candidates={}
     raw_hours=int(os.getenv("OFLAB_RAW_RETENTION_HOURS","6"))
     async def flush():
@@ -135,6 +159,7 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
             if venue=="BITUNIX":
                 snap["contract"]=specs.get(symbol)
                 snap["mark"]=marks.get(symbol)
+                snap["reported_stream_price"]=stream_marks.get(symbol)
                 clc=evaluate(snap,now);snap["clc"]=clc
                 evaluated+=clc["evaluated"]
                 for candidate in clc["matches"]:
@@ -173,6 +198,8 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                 log.info("OFLAB MARKET | venue=%s symbol=%s fresh=%s age=%s received=%d segment=%d gaps=%d",
                          snap["venue"],snap["symbol"],snap["trade_fresh"],
                          round(now-snap["last_trade"],2) if snap["last_trade"] else None,snap["received_trades"],snap["segment"],snap["gaps"])
+                if snap["venue"]=="BITUNIX":
+                    log.info("OFLAB CALIBRATION | symbol=%s side=%s rest_mark=%s stream_price=%s",snap["symbol"],snap["side_consistency"],bool(snap.get("mark")),bool(snap.get("reported_stream_price")))
             last_report=mono;evaluated=accepted=received=0
     while not stop.is_set() or not queue.empty():
         try:e=await asyncio.wait_for(queue.get(),.5)
@@ -183,6 +210,13 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                 if e["kind"]=="reset":
                     for (v,s),m in markets.items():
                         if v==e["venue"]:m.reset(e["reason"])
+                    if e["venue"]=="BITUNIX":stream_marks.clear()
+                elif e["kind"]=="invalid_channel":
+                    m=markets.get((e["venue"],e["symbol"]))
+                    if m:
+                        if e["channel"]=="depth_book15":m.book=None
+                        elif e["channel"]=="price":stream_marks.pop(e["symbol"],None)
+                        else:m.reset("invalid_trade_message")
                 elif e["kind"]=="specs":
                     specs.update(e["data"])
                     for s,x in e["data"].items():
@@ -190,6 +224,12 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                         bucket=x["price_step"]*10
                         if key not in markets or markets[key].bucket!=bucket:markets[key]=Market(*key,bucket)
                 elif e["kind"]=="mark":marks[e["symbol"]]=e["data"]
+                elif e["kind"]=="stream_price":
+                    if 0<=e["received"]-e["ts"]<=10:stream_marks[e["symbol"]]=e
+                elif e["kind"]=="binance_specs":
+                    for s,b in e["data"].items():
+                        key=("BINANCE",s)
+                        if key not in markets:markets[key]=Market(*key,b)
                 else:
                     m=markets.get((e["venue"],e["symbol"]))
                     if m:

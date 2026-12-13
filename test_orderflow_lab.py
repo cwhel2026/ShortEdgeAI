@@ -148,3 +148,36 @@ def test_api_requires_dashboard_token(tmp_path,monkeypatch):
     assert c.get("/research/orderflow/history?symbol=BTCUSDT",headers=auth).json()=={"rows":[]}
     s=c.get("/research/orderflow/strategies",headers=auth).json()
     assert len(s["strategies"])==10 and not s["paper_orders_enabled"]
+
+
+def test_price_channel_distinguishes_reported_market_from_verified_mark():
+    msg={"ch":"price","symbol":"BTCUSDT","ts":1775541541009,
+         "data":{"mp":"68621","ip":"68620","fr":".0001","nft":"2026-04-07T08:00:00Z"}}
+    x=parse("BITUNIX",msg)[0]
+    assert x["kind"]=="stream_price" and x["reported_market_price"]==68621
+    assert "markPrice" not in x
+
+def test_side_corroboration_does_not_enable_execution():
+    m=Market("BITUNIX","BTCUSDT",1)
+    m.ingest(book(1000),1000)
+    event=trade(ts=1000,price=100.01,side="buy")
+    event["published_ts"]=1000.1
+    m.ingest(event,1000.2)
+    s=m.snapshot(1000.2)
+    assert s["side_consistency"]["agree"]==1
+    assert not s["aggressor_verified"]
+
+def test_funding_response_dict_and_list():
+    import asyncio
+    from orderflow_lab import funding_observation
+    row={"symbol":"BTCUSDT","markPrice":"100","indexPrice":"101","fundingRate":"-.0001","nextFundingTime":"1770710400000"}
+    class Response:
+        def __init__(self,rows):self.rows=rows
+        def raise_for_status(self):pass
+        def json(self):return {"code":0,"data":self.rows}
+    class Client:
+        def __init__(self,rows):self.rows=rows
+        async def get(self,url,params):return Response(self.rows)
+    for rows in (row,[row]):
+        x=asyncio.run(funding_observation(Client(rows),"BTCUSDT"))
+        assert x["markPrice"]==100 and x["nextFundingTime"]==1770710400000
