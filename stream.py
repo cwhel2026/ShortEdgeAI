@@ -170,7 +170,7 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                         if reference_only:
                             if abs(time.time()-trade.ts)<=10:
                                 from research_partition import publish_worker_count, live_stream_for_symbol
-                                payload={"symbol":"BITUNIX:"+symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor}
+                                payload={"symbol":"BITUNIX:"+symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor,"collector_received_ts":time.time()}
                                 sc=publish_worker_count()
                                 target=live_stream_for_symbol(payload["symbol"],sc)
                                 if use_books:
@@ -186,7 +186,7 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                             continue
                         if bus is not None:
                             from research_partition import publish_worker_count, live_stream_for_symbol
-                            payload={"symbol":symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor}
+                            payload={"symbol":symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor,"collector_received_ts":time.time()}
                             sc=publish_worker_count()
                             from paper_position_monitor import enqueue_tick,mirror_enabled
                             await enqueue_tick(bus,live_stream_for_symbol(payload["symbol"],sc),payload,mirror_enabled())
