@@ -122,6 +122,11 @@ def research_infrastructure_status():
             if mark_raw:
                 sample=json.loads(mark_raw)
                 native_marks={**sample,"status":"fresh" if 0<=time.time()-sample["as_of"]<=15 else "stale"}
+            from native_funding_evidence import KEY as settlement_key
+            settlement_raw=bus.get(settlement_key)
+            if settlement_raw:
+                sample=json.loads(settlement_raw)
+                funding_health={**sample,"status":"fresh" if 0<=time.time()-sample["as_of"]<=90 else "stale"}
             raw=bus.get("shortedge:bitunix_full_radar")
             if raw:
                 import json
