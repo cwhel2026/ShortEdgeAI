@@ -62,8 +62,14 @@ def capture_briefing(db,owner,now):
     day=(local.date()-timedelta(days=1)).isoformat()
     id=key(owner,"briefing",day)
     if db.execute("SELECT 1 FROM terminal_outbox WHERE id=?",(id,)).fetchone():return
-    report=performance(db,"yesterday")
+    report=performance(db,"yesterday",now=now)
     body=title("DAILY INTELLIGENCE BRIEFING")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(format_report(report))
+    try:
+        from assistant_analytics import orderflow,format_orderflow
+        body+="\n\n"+esc(format_orderflow(orderflow(db)))
+    except Exception:body+="\nOrder Flow Lab observations unavailable."
+    active=db.execute("SELECT COUNT(*) FROM terminal_incidents WHERE owner=? AND active=1",(str(owner),)).fetchone()[0]
+    body+="\nOpen observed incidents: "+str(active)
     with db:enqueue(db,owner,"briefing",day,body,priority=7,now=now)
 
 def capture_health(db,owner,now):
@@ -80,6 +86,27 @@ def capture_health(db,owner,now):
             age=now-row["updated_at"]
             if age>90:incident(db,owner,"orderflow_worker",True,f"Order Flow Lab observation is stale ({int(age)}s).",now)
             elif 0<=age<=20:incident(db,owner,"orderflow_worker",False,"Order Flow Lab worker reporting resumed; feed readiness must be checked independently.",now)
+    # Distinguish entry publications from metrics/exit-worker health.
+    try:
+        import os,redis
+        url=os.environ.get("REDIS_URL")
+        if url:
+            bus=redis.Redis.from_url(url,decode_responses=True,socket_timeout=2,socket_connect_timeout=2)
+            try:
+                venue=bus.get("shortedge:active_venue");raw=bus.get("shortedge:entry_feed_health")
+                data=json.loads(raw) if raw else {};ts=data.get("published_at")
+                fresh=bool(venue and venue!="NONE" and data.get("venue")==venue and isinstance(ts,(int,float)) and 0<=now-ts<=90)
+                marker="entry_feed_unverified_since"
+                if fresh:
+                    with db:db.execute("DELETE FROM terminal_cursor WHERE name=?",(marker,))
+                    incident(db,owner,"entry_feed",False,"Fresh primary entry publications observed on "+venue+".",now)
+                elif venue is not None:
+                    with db:
+                        db.execute("INSERT INTO terminal_cursor VALUES(?,?) ON CONFLICT DO NOTHING",(marker,now))
+                        since=db.execute("SELECT ts FROM terminal_cursor WHERE name=?",(marker,)).fetchone()[0]
+                    if now-since>=120:incident(db,owner,"entry_feed",True,"Primary entry publications unverified for at least two minutes. Exit tracking is independent.",now)
+            finally:bus.close()
+    except Exception:log.warning("TERMINAL ENTRY FEED CHECK unavailable")
     # Optional routine summary, bounded to one per hour.
     if prefs(db,owner)["routine"]:
         with db:enqueue(db,owner,"routine",str(int(now//3600)),title("SYSTEM OBSERVATION")+"\n"+esc(queue_view(db,owner).replace("<b>","").replace("</b>","")),priority=9,now=now)
@@ -97,6 +124,21 @@ def capture_research(db,owner,now):
                 db.execute("INSERT INTO terminal_captured VALUES(?,?) ON CONFLICT DO NOTHING",("research",event));continue
             if db.execute("SELECT 1 FROM terminal_captured WHERE source='research' AND id=?",(event,)).fetchone():continue
             enqueue(db,owner,"research",event,title("RESEARCH FACTORY")+"\n━━━━━━━━━━━━━━━━━━━━\nBatch "+esc(r["day"])+"\nStatus: "+esc(r["status"])+"\nReview strategy results in the research desk.",priority=8,now=now)
+
+def capture_discoveries(db,owner,now):
+    if not prefs(db,owner)["research"] or not all(_exists(db,t) for t in ("research_accounts","research_positions","strategy_registry","research_retired")):return
+    from assistant_analytics import name
+    rows=db.execute("""SELECT a.id,s.definition,s.hypothesis,COUNT(p.id) AS closed,SUM(p.realized) AS pnl,
+        SUM(CASE WHEN p.realized>0 THEN p.realized ELSE 0 END) AS gains,
+        SUM(CASE WHEN p.realized<0 THEN -p.realized ELSE 0 END) AS losses
+        FROM research_accounts a JOIN strategy_registry s ON s.id=a.id JOIN research_positions p ON p.account_id=a.id AND p.exit_ts IS NOT NULL
+        WHERE a.initial_balance=1000 AND a.balance>a.initial_balance AND NOT EXISTS (SELECT 1 FROM research_retired r WHERE r.id=a.id)
+        GROUP BY a.id,s.definition,s.hypothesis HAVING COUNT(p.id)>=50 AND SUM(p.realized)>0
+        ORDER BY SUM(p.realized) DESC LIMIT 20""").fetchall()
+    with db:
+        for r in rows:
+            if not r["losses"] or r["gains"]/r["losses"]<1.3:continue
+            enqueue(db,owner,"research","qualification:"+r["id"],title("RESEARCH EVIDENCE MILESTONE")+"\n"+esc(name(r["definition"],r["hypothesis"]))+"\n"+str(r["closed"])+" closed · P&L "+money(r["pnl"],True)+" · PF "+num(r["gains"]/r["losses"])+"\nObservation threshold reached; not proof of profitability.",priority=8,now=now)
 
 def capture_setups(db,owner,now):
     if not prefs(db,owner)["setups"] or not _exists(db,"pump_swing_candidates"):return
@@ -124,6 +166,14 @@ def send_result(db,client,url,row):
         else:
             body={"chat_id":owner,"text":p["text"][:3800],"parse_mode":"HTML","link_preview_options":{"is_disabled":True},"disable_notification":category not in ("live","critical")}
             if p.get("trade"):body["reply_markup"]=trade_buttons(id,p.get("lab",False))
+            if p.get("incident"):
+                body["reply_markup"]={"inline_keyboard":[[{"text":"Incident journal","callback_data":"t4:health"}]]}
+                if not p["active"]:
+                    original=key(owner,"critical",f"{p['incident']}:{p['generation']}:True")
+                    old=db.execute("SELECT message_id,payload FROM terminal_outbox WHERE id=? AND state='delivered'",(original,)).fetchone()
+                    if old and old["message_id"]:
+                        try:client.post(url+"editMessageText",json={"chat_id":owner,"message_id":int(old["message_id"]),"parse_mode":"HTML","text":json.loads(old["payload"])["text"]+"\n\n"+title("RECOVERY OBSERVED")+" · "+stamp(row["event_ts"]),"reply_markup":body["reply_markup"]})
+                        except httpx.RequestError:pass
             response=client.post(url+"sendMessage",json=body)
     except httpx.RequestError:
         finish(db,id,"uncertain",error="transport outcome unknown");return 0
@@ -147,7 +197,7 @@ def send_result(db,client,url,row):
 
 def run(path,owner,url,chart_lane=False):
     """Separate worker connection per lane; retries only confirmed 429s."""
-    last_capture=last_slow=0
+    last_capture=last_slow=last_research=0
     while True:
         db=None
         try:
@@ -168,6 +218,10 @@ def run(path,owner,url,chart_lane=False):
                             try:fn(db,owner,now)
                             except Exception as exc:log.warning("TERMINAL CAPTURE FAILED | source=%s type=%s",fn.__name__,type(exc).__name__)
                         last_slow=now
+                    if not chart_lane and now-last_research>=3600:
+                        try:capture_discoveries(db,owner,now)
+                        except Exception as exc:log.warning("TERMINAL DISCOVERY CHECK FAILED | type=%s",type(exc).__name__)
+                        last_research=now
                     row=claim(db,chart_lane=chart_lane)
                     if row:
                         delay=send_result(db,client,url,row)
