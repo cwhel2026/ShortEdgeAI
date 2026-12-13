@@ -135,6 +135,11 @@ def research_infrastructure_status():
             for pid in range(max(1, worker_count))
         ]
         from research_ops import ops_snapshot
+        from exit_handoff_readiness import inspect_positions
+        try:
+            handoff=inspect_positions(account.db)
+        except Exception:
+            handoff={"transfer_enabled":False,"status":"unavailable"}
 
         return {
             "execution_enabled": False,
@@ -143,6 +148,7 @@ def research_infrastructure_status():
             "shard_metrics":shard_metrics,
             "bitunix_market_radar":radar,
             "paper_position_shadow":position_shadow,
+            "paper_exit_handoff":handoff,
             "partition_leases": [l for l in leases if l],
             "research_capacity": read_capacity_snapshot(account.db),
             "forward_stats_head": leaderboard_snapshot(account.db, limit=20),
