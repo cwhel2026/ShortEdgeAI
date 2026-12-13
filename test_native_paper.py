@@ -100,3 +100,38 @@ def test_contract_depth_spread_and_future_quote_rejection():
     assert size_guard({**c,"max_leverage":5},b,"long",1,fill_price,98,10,s,now,100) is None
     assert book_at([b,{**b,"received_ts":now+1}],now)==b
     assert book_at([b],now+4) is None
+
+
+def test_native_reference_batch_keeps_trade_order_and_coalesces_books():
+    import asyncio
+    from stream import flush_native_reference, NATIVE_BOOK_TTL
+    class Pipe:
+        def __init__(self): self.ops=[]
+        async def __aenter__(self): return self
+        async def __aexit__(self,*args): pass
+        def set(self,key,value,ex): self.ops.append(("set",key,value,ex))
+        def xadd(self,key,value): self.ops.append(("xadd",key,value))
+        async def execute(self): pass
+    class Bus:
+        def __init__(self): self.pipe=Pipe()
+        def pipeline(self,transaction=False):
+            assert transaction is False
+            return self.pipe
+    bus=Bus()
+    items=[("book","BTCUSDT","old"),("trade","BTCUSDT","lane",{"ts":99.5,"price":99,"id":"a"}),
+           ("book","BTCUSDT","new"),("trade","BTCUSDT","lane",{"ts":99.7,"price":100,"id":"b"}),
+           ("trade","ETHUSDT","lane",{"ts":80,"price":5,"id":"c"})]
+    asyncio.run(flush_native_reference(bus,items,100))
+    ops=bus.pipe.ops
+    assert ops[0]==("set","shortedge:native_book:BITUNIX:BTCUSDT","new",NATIVE_BOOK_TTL)
+    assert json.loads(ops[1][2])=={"ts":99.7,"price":100}
+    assert [op[2]["id"] for op in ops if op[0]=="xadd"]==["a","b","c"]
+    assert not any(op[0]=="set" and "ETHUSDT" in op[1] for op in ops)
+
+def test_retaining_books_does_not_relax_evidence_freshness():
+    now=1000.
+    b=book(now)
+    assert book_at([b],now)==b
+    assert book_at([b],now+4) is None
+    assert book_at([b],now-1) is None
+    assert quote(b,"BITUNIX:BTCUSDT",now+4,"long",100) is None
