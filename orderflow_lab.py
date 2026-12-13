@@ -51,22 +51,36 @@ async def funding_observation(client,symbol):
     return {**mark,"observed_ts":time.time(),"source":"BITUNIX_FUNDING_REST"}
 
 async def mark_sampler(queue,stop):
-    """Single public batch request per second; only four symbols retained.
-    The API provides no observation timestamp, so receipt time is explicit."""
+    """Sample documented mark prices for only four contracts. Funding metadata
+    has its own timestamp; neither REST response has exchange observation time."""
+    from orderflow_core import timestamp
+    funding={};refresh_at=0.
     async with httpx.AsyncClient(timeout=2) as client:
         while not stop.is_set():
             started=time.monotonic()
             try:
-                rows=await get_data(client,"/market/funding_rate/batch",{})
+                if started>=refresh_at:
+                    rows=await get_data(client,"/market/funding_rate/batch",{})
+                    observed=time.time()
+                    updated={}
+                    for row in rows:
+                        if row.get("symbol") not in MARKETS:continue
+                        mark={k:float(row[k]) for k in ("indexPrice","fundingRate")}
+                        mark["nextFundingTime"]=timestamp(row["nextFundingTime"])*1000
+                        if all(math.isfinite(v) for v in mark.values()) and mark["indexPrice"]>0:
+                            updated[row["symbol"]]={**mark,"funding_observed_ts":observed}
+                    funding=updated;refresh_at=started+10
+                sent=time.monotonic()
+                rows=await get_data(client,"/market/tickers",{"symbols":",".join(MARKETS)})
                 received=time.time()
-                if time.monotonic()-started>1.5:raise ValueError("Slow mark sample")
+                if time.monotonic()-sent>1.5:raise ValueError("Slow mark sample")
                 for row in rows:
-                    if row.get("symbol") not in MARKETS:continue
-                    from orderflow_core import timestamp
-                    mark={k:float(row[k]) for k in ("markPrice","indexPrice","fundingRate")}
-                    mark["nextFundingTime"]=timestamp(row["nextFundingTime"])*1000
-                    if not all(math.isfinite(v) for v in mark.values()) or min(mark["markPrice"],mark["indexPrice"])<=0:continue
-                    await put(queue,{"kind":"mark","symbol":row["symbol"],"data":{**mark,"observed_ts":received,"source":"BITUNIX_FUNDING_REST"}})
+                    s=row.get("symbol")
+                    if s not in MARKETS or s not in funding:continue
+                    price=float(row["markPrice"])
+                    if not math.isfinite(price) or price<=0:continue
+                    await put(queue,{"kind":"mark","symbol":s,"data":{**funding[s],"markPrice":price,
+                        "observed_ts":received,"source":"BITUNIX_TICKER_REST"}})
             except asyncio.CancelledError:raise
             except Exception as exc:log.warning("OFLAB MARK SAMPLE FAILED | type=%s",type(exc).__name__)
             try:await asyncio.wait_for(stop.wait(),max(.1,1-(time.monotonic()-started)))
@@ -205,6 +219,7 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
         health={"ts":now,"run_id":run_id,"queue_depth":queue.qsize(),"mode":"provisional_paper" if enabled else "commissioning_data_only",
             "paper_orders_enabled":enabled,"real_orders_enabled":False,"markets":len(markets),"expected_markets":8,
             "fresh_trades":sum(s["trade_fresh"] for s in snapshots),"fresh_books":sum(bool(s.get("book") and s["book"]["fresh"]) for s in snapshots),
+            "fresh_marks":sum(bool(s.get("mark") and 0<=now-s["mark"]["observed_ts"]<=MARK_MAX_AGE) for s in snapshots if s["venue"]=="BITUNIX"),
             "candidates_written":len(candidates),"paper_candidate_checks":len(paper_candidates),"evaluation_checks":evaluated,
             "raw_retention_hours":raw_hours}
         history=mono-last_history>=15
@@ -217,8 +232,8 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
             last_prune=mono
         if mono-last_report>=60:
             elapsed=mono-last_report
-            log.info("OFLAB HEALTH | fresh=%d/%d books=%d/4 queue=%d events_per_s=%.1f accepted=%d evaluations=%d mode=%s",
-                     health["fresh_trades"],8,health["fresh_books"],queue.qsize(),received/elapsed,accepted,evaluated,health["mode"])
+            log.info("OFLAB HEALTH | fresh=%d/%d books=%d/4 marks=%d/4 queue=%d events_per_s=%.1f accepted=%d evaluations=%d mode=%s",
+                     health["fresh_trades"],8,health["fresh_books"],health["fresh_marks"],queue.qsize(),received/elapsed,accepted,evaluated,health["mode"])
             for snap in snapshots:
                 log.info("OFLAB MARKET | venue=%s symbol=%s fresh=%s age=%s received=%d segment=%d gaps=%d",
                          snap["venue"],snap["symbol"],snap["trade_fresh"],
