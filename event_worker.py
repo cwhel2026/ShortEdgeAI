@@ -29,6 +29,9 @@ def entry_is_fresh(ts, now, max_age=5.0):
 def shard_symbols(symbols,shard):
     return {s for s in symbols if owns_symbol(s,shard.worker_id,shard.worker_count)}
 
+def maintenance_allowed(backlog,limit,now=None,deadline=None):
+    return backlog<limit or (deadline is not None and now is not None and now>=deadline)
+
 def priority_symbols(symbols,open_symbols,pending_symbols):
     """Risk-bearing symbols precede pending entries and research-only work."""
     return sorted(symbols,key=lambda sym:(0 if sym in open_symbols else 1 if sym in pending_symbols else 2,sym))
@@ -599,7 +602,8 @@ def main():
                 # Do not let missing indicators delay exits in this batch.
                 if time.monotonic()>=repair_at:
                     repair_at=time.monotonic()+1
-                    if bus.xlen(live_stream)>=pressure_limit:
+                    repair_allowed=maintenance_allowed(bus.xlen(live_stream),pressure_limit)
+                    if not repair_allowed:
                         deferred_maintenance+=1
                         repair_at=time.monotonic()+2
                     repair_started=time.monotonic()
@@ -607,7 +611,7 @@ def main():
                     repair_limit=max(1,int(os.environ.get("RESEARCH_REPAIR_SYMBOLS_PER_CYCLE","8")))
                     repair_budget=max(.02,float(os.environ.get("RESEARCH_REPAIR_BUDGET_SECONDS",".25")))
                     targets=sorted(shard_symbols(research_symbols,shard))
-                    if repair_at<=repair_started+1.5 and targets and any(entry_is_fresh(t.ts,repair_as_of) for _,_,_,t in batch):
+                    if repair_allowed and targets and any(entry_is_fresh(t.ts,repair_as_of) for _,_,_,t in batch):
                         offset=repair_cursor%len(targets)
                         chosen=(targets[offset:]+targets[:offset])[:repair_limit]
                         repaired_series=0
@@ -620,7 +624,7 @@ def main():
                     timings["candle"]+=time.monotonic()-repair_started
             if time.monotonic()>=snapshot_at:
                 snapshot_at=time.monotonic()+10
-                if dirty_symbols and (time.monotonic()>=snapshot_deadline or bus.xlen(live_stream)<pressure_limit):
+                if dirty_symbols and maintenance_allowed(bus.xlen(live_stream),pressure_limit,time.monotonic(),snapshot_deadline):
                     snapshot_deadline=time.monotonic()+60
                     by_symbol={}
                     for (sym,frame),bars in features.history.items():
