@@ -84,3 +84,24 @@ def test_parallel_close_once_and_atomic_rollback(monkeypatch):
         assert ledger.db.execute("SELECT closed FROM research_forward_stats WHERE account_id=?",(account,)).fetchone()[0]==1
         assert ledger.db.execute("SELECT revision FROM research_evolution_pending WHERE strategy_id=?",(account,)).fetchone()[0]==1
     finally:ledger.db.close()
+
+
+def test_independent_concurrent_same_tick_closes_exactly_once():
+    from test_independent_paper_execution import seed,tick
+    from independent_paper_execution import consume_tick
+    account="ci-independent-"+uuid.uuid4().hex
+    pid=account+"-p"
+    l=UniversalLedger(URL)
+    seed(l,account,pid)
+    l.db.close()
+    def attempt(i):
+        ledger=UniversalLedger(URL)
+        try:return consume_tick(ledger,pid,1,tick(101,94),102.1)
+        finally:ledger.db.close()
+    with ThreadPoolExecutor(max_workers=4) as pool:results=list(pool.map(attempt,range(8)))
+    assert results.count("closed")==1 and results.count("not_open")==7
+    l=UniversalLedger(URL)
+    try:
+        assert l.db.execute("SELECT closed FROM research_forward_stats WHERE account_id=?",(account,)).fetchone()[0]==1
+        assert l.db.execute("SELECT aggregate_id FROM research_independent_progress WHERE position_id=?",(pid,)).fetchone()[0]==101
+    finally:l.db.close()
