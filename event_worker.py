@@ -584,10 +584,14 @@ def main():
                         count+=1
                 timings["execute"]+=time.monotonic()-started
                 started=time.monotonic()
-                worker.flush()
-                dynamic.flush_prices()
-                features.flush_indicators()
-                continuity.flush() # commit accepted ID ranges before acknowledging stream
+                for stage,flush in (("checkpoint_legacy",worker.flush),
+                                    ("checkpoint_prices",dynamic.flush_prices),
+                                    ("checkpoint_indicators",features.flush_indicators),
+                                    ("checkpoint_continuity",continuity.flush)):
+                    checkpoint_started=time.monotonic()
+                    flush()
+                    latency.observe(stage,(time.monotonic()-checkpoint_started)*1000)
+                # All durable checkpoints complete before Redis acknowledgement.
                 timings["checkpoint"]+=time.monotonic()-started
                 started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
