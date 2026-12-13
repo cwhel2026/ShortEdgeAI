@@ -54,3 +54,8 @@ def test_paper_positions_and_pending_entries_bypass_scanner_sleep():
     assert should_run_dynamic(False, True, False, False, (), ())
     assert should_run_dynamic(True, False, False, True, (), ())
     assert should_run_dynamic(False, True, False, True, (), ())
+
+
+def test_execution_prioritizes_open_positions_then_pending_then_research():
+    from event_worker import priority_symbols
+    assert priority_symbols(["A","B","C","D"],{"D"},{"B","D"})==["D","B","A","C"]
