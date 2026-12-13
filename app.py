@@ -97,6 +97,7 @@ def research_infrastructure_status():
     shard_metrics={"workers":[],"missing":list(range(worker_count)),"expected":worker_count,"complete":False,"throughput_eps":0}
     radar={"status":"missing"}
     native_marks={"status":"missing"}
+    maintenance={"status":"unavailable","liquidation_enabled":False}
     funding_health={"status":"missing"}
     position_shadow={"status":"missing","mode":"read_only_shadow"}
     redis_url = os.environ.get("REDIS_URL")
@@ -122,6 +123,12 @@ def research_infrastructure_status():
             if mark_raw:
                 sample=json.loads(mark_raw)
                 native_marks={**sample,"status":"fresh" if 0<=time.time()-sample["as_of"]<=15 else "stale"}
+            if native_marks["status"]=="fresh":
+                try:
+                    from native_maintenance_diagnostics import inspect as inspect_maintenance
+                    maintenance={"status":"observing",**inspect_maintenance(account.db,bus,native_marks)}
+                except Exception:
+                    maintenance={"status":"unavailable","liquidation_enabled":False}
             from native_funding_evidence import KEY as settlement_key
             settlement_raw=bus.get(settlement_key)
             if settlement_raw:
@@ -165,6 +172,7 @@ def research_infrastructure_status():
             "shard_metrics":shard_metrics,
             "bitunix_market_radar":radar,
             "native_mark_evidence":native_marks,
+            "native_maintenance_diagnostics":maintenance,
             "native_funding_evidence":{"health":funding_health,"summary":funding_summary},
             "paper_position_shadow":position_shadow,
             "paper_exit_handoff":handoff,
