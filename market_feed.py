@@ -236,9 +236,40 @@ class PublishCursorCache:
                 self.values.pop(symbol,None)
                 self.read_at.pop(symbol,None)
 
+class BinanceMembership:
+    """One in-flight request, subscribe before unsubscribe; ACK or reconnect."""
+    def __init__(self,initial):
+        self.active=set(initial)
+        self.pending=None
+        self.next_id=1
+    async def sync(self,ws,desired,now):
+        if self.pending:
+            if now-self.pending[3]>10:raise RuntimeError("Binance subscription ACK timeout")
+            return
+        desired=set(desired)
+        added=desired-self.active
+        removed=self.active-desired
+        method,changed=("SUBSCRIBE",added) if added else ("UNSUBSCRIBE",removed)
+        if not changed:return
+        identifier=self.next_id;self.next_id+=1
+        await ws.send(json.dumps({"method":method,"params":[x.lower()+"@aggTrade" for x in sorted(changed)],"id":identifier}))
+        self.pending=(identifier,method,changed,now)
+    def acknowledge(self,msg):
+        if not self.pending or msg.get("id")!=self.pending[0]:return False
+        _,method,changed,_=self.pending
+        if "result" not in msg or msg["result"] is not None or "code" in msg:
+            raise RuntimeError("Binance subscription update rejected")
+        if method=="SUBSCRIBE":self.active.update(changed)
+        else:self.active.difference_update(changed)
+        self.pending=None
+        logging.info("BINANCE MEMBERSHIP ACK | method=%s changed=%d subscribed=%d",method,len(changed),len(self.active))
+        return True
+
 async def collect_group(venue,group,bus,entry_watchdog=None):
     url=("wss://fstream.binance.com/market/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
+    initial=list(group)
     async with connect(url,open_timeout=45,ping_interval=None,max_queue=256) as ws:
+        membership=BinanceMembership(initial) if venue=="BINANCE" else None
         if venue=="MEXC":
             for symbol in group:
                 await ws.send(json.dumps({"method":"sub.deal","param":{"symbol":symbol}}))
@@ -330,6 +361,8 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                     report=time.monotonic()
                     received=0
                     active.clear()
+                if membership is not None:
+                    await membership.sync(ws,group,time.monotonic())
                 if time.monotonic()-last>60: raise RuntimeError("Trade feed stalled")
                 if venue=="MEXC" and time.monotonic()-ping>15:
                     await ws.send(json.dumps({"method":"ping"}))
@@ -337,6 +370,7 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                 try: raw=await asyncio.wait_for(ws.recv(),.5)
                 except TimeoutError: continue
                 msg=json.loads(raw)
+                if membership is not None and membership.acknowledge(msg):continue
                 rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
                 for row in rows:
                     if row and abs(time.time()-row["ts"])<30:
@@ -517,13 +551,15 @@ def stable_subscription_groups(previous,desired,limit=50):
         groups=[tuple(ordered[i:i+limit]) for i in range(0,len(ordered),limit)]
     return set(groups)
 
-async def exit_monitor(bus,path):
+async def exit_monitor(bus,path,exposure_cache=None):
     from stream import collect
     tasks={}
     try:
         while True:
             try:
                 exposed=await asyncio.to_thread(exposed_symbols,path)
+                if exposure_cache is not None:
+                    exposure_cache.clear();exposure_cache.update(exposed)
                 active=await bus.get("shortedge:active_venue")
                 if isinstance(active,bytes): active=active.decode()
                 desired={}
@@ -740,25 +776,57 @@ async def expanded_universe(bus,eligible,base):
 class UniverseChanged(RuntimeError):
     """Expected membership rotation, not a venue outage."""
 
-async def primary_subscription_loop(venue,universe,bus,watchdog):
-    """Opt-in incremental socket management for the primary entry session."""
+def membership_slots(existing,desired,limit=50):
+    """Retain symbols in their existing slots; fill free space without moving them."""
+    remaining=set(desired)
+    slots=[]
+    for group in existing:
+        kept=[symbol for symbol in group if symbol in remaining]
+        slots.append(kept)
+        remaining.difference_update(kept)
+    additions=sorted(remaining)
+    for group in slots:
+        take=min(limit-len(group),len(additions))
+        group.extend(additions[:take]);del additions[:take]
+    slots.extend(additions[i:i+limit] for i in range(0,len(additions),limit))
+    return slots
+
+async def primary_subscription_loop(venue,universe,bus,watchdog,exposures=None):
+    """Update Binance socket memberships in place; no routine session teardown."""
     from entry_feed_health import cancel_tasks
-    groups={}
+    groups=[]
     try:
         while True:
-            planned=stable_subscription_groups(groups,set(universe))
-            obsolete={g:t for g,t in groups.items() if g not in planned or t.done()}
-            if obsolete and not await cancel_tasks(obsolete.values(),timeout=10):
-                raise RuntimeError("Primary subscription group teardown timed out")
-            for g in obsolete:groups.pop(g,None)
-            new=planned-set(groups)
-            for group in sorted(new):
-                groups[group]=asyncio.create_task(monitor_group(venue,list(group),bus,watchdog))
-            if new or obsolete:
-                logging.info("PRIMARY SUBSCRIPTION UPDATE | venue=%s markets=%d retained=%d added=%d removed=%d",venue,len(universe),len(groups)-len(new),len(new),len(obsolete))
+            # Keep already-subscribed exposures until the position closes.
+            desired=set(universe)
+            if exposures is not None:
+                exposed=exposures()
+                desired.update(s for group,_ in groups for s in group if "BINANCE:"+s in exposed)
+            planned=membership_slots([group for group,_ in groups],desired)
+            for i,wanted in enumerate(planned):
+                if i<len(groups):
+                    group,task=groups[i]
+                    if not wanted:
+                        # Retire only empty sockets, not sockets with remaining markets.
+                        if task is not None:
+                            if not await cancel_tasks([task],timeout=10):raise RuntimeError("Empty group teardown timed out")
+                            groups[i]=(group,None)
+                        group[:]=[]
+                        continue
+                    if group!=wanted:
+                        logging.info("PRIMARY LIVE MEMBERSHIP | slot=%d added=%d removed=%d",i,len(set(wanted)-set(group)),len(set(group)-set(wanted)))
+                        group[:]=wanted
+                    if task is None or task.done():
+                        if task is not None and not task.cancelled():task.exception()
+                        groups[i]=(group,asyncio.create_task(monitor_group(venue,group,bus,watchdog)))
+                elif wanted:
+                    group=list(wanted)
+                    groups.append((group,asyncio.create_task(monitor_group(venue,group,bus,watchdog))))
+                    logging.info("PRIMARY SOCKET START | slot=%d markets=%d",i,len(group))
+            while groups and groups[-1][1] is None:groups.pop()
             await asyncio.sleep(.5)
     finally:
-        if not await cancel_tasks(groups.values(),timeout=10):
+        if not await cancel_tasks([t for _,t in groups if t is not None],timeout=10):
             logging.critical("Primary group shutdown timed out")
             import os
             os._exit(1)
@@ -779,7 +847,7 @@ async def universe_refresh(venue,universe,bus,path,incremental=False,backup_univ
             before=set(universe)
             if backup_universe is not None:
                 backup_universe[:]=intersect_universe("MEXC",await discover("MEXC"),{s.replace("_","") for s in current})
-            # Changed groups may still reconnect; this is not gap-free handoff.
+            # Existing Binance sockets reconcile their memberships in place.
             universe[:]=current
             logging.info("FEED INCREMENTAL MEMBERSHIP | venue=%s added=%d removed=%d retained=%d",venue,len(set(current)-before),len(before-set(current)),len(before&set(current)))
         await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in current]),ex=420)
@@ -804,7 +872,8 @@ async def production():
     cleanup=Candles(os.environ["DATABASE_URL"])
     try: logging.info("CANDLE RETENTION | removed=%s",cleanup.prune_old(time.time()))
     finally: cleanup.close()
-    exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"]))
+    exposure_cache=await asyncio.to_thread(exposed_symbols,os.environ["DATABASE_URL"])
+    exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"],exposure_cache))
     from research_liquidity import run as sample_books
     liquidity=asyncio.create_task(sample_books(bus,os.environ["DATABASE_URL"]))
     from native_paper import enabled as native_enabled,contract_loop,candle_loop
@@ -838,7 +907,7 @@ async def production():
                     if not universe: raise RuntimeError("No shared Bitunix contracts")
                     await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)
-                    incremental=(os.getenv("RESEARCH_INCREMENTAL_PRIMARY","false").lower()=="true" and native_enabled() and venue=="BINANCE")
+                    incremental=(os.getenv("RESEARCH_INCREMENTAL_PRIMARY","true").lower()=="true" and native_enabled() and venue=="BINANCE")
                     backup_universe=[]
                     tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus,os.environ["DATABASE_URL"],incremental=incremental,backup_universe=backup_universe if incremental else None)))
                     tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus,os.environ["DATABASE_URL"])))
@@ -860,7 +929,7 @@ async def production():
                     if reference_symbols:
                         logging.info("BITUNIX PUMP REFERENCE | markets=%d",len(reference_symbols))
                     if incremental:
-                        tasks.append(asyncio.create_task(primary_subscription_loop(venue,universe,bus,watchdog)))
+                        tasks.append(asyncio.create_task(primary_subscription_loop(venue,universe,bus,watchdog,lambda:exposure_cache)))
                     else:
                         for i in range(0,len(universe),50):
                             tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus,watchdog)))
