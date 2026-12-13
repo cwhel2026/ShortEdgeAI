@@ -6,7 +6,8 @@ from factory import Factory
 from assistant_queries import read_project
 from assistant_railway import observe, classify_logs
 
-def test_exchange_is_owner_scoped_and_stale(tmp_path):
+def test_exchange_is_owner_scoped_and_stale(tmp_path,monkeypatch):
+    monkeypatch.setattr(time,"time",lambda:1700000000.0)
     f=Factory(str(tmp_path/"diagnostic.sqlite"))
     db=f.db
     db.execute("CREATE TABLE live_exchange_snapshots(telegram_id TEXT PRIMARY KEY,polled_at REAL,account_ts REAL,position_ts REAL,quote_ts REAL,state TEXT,raw TEXT)")
