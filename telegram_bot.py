@@ -391,9 +391,9 @@ def poll():
                     while remaining:
                         cut=min(3500,len(remaining))
                         if cut<len(remaining):
-                            boundary=remaining.rfind("\\n",0,cut)
+                            boundary=remaining.rfind("\n",0,cut)
                             if boundary>100:cut=boundary
-                        part=remaining[:cut];remaining=remaining[cut:].lstrip("\\n")
+                        part=remaining[:cut];remaining=remaining[cut:].lstrip("\n")
                         telegram_client.post(url+"sendMessage",json={"chat_id":owner,"text":part,"reply_markup":markup if not remaining else {"remove_keyboard":False}}).raise_for_status()
             finally: assistant_busy.discard(owner)
         def notify(message):
@@ -610,7 +610,7 @@ def poll():
                         continue
                     if raw=="🤖 Edge AI assistant":
                         assistant_mode.add(owner)
-                        tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI 3.0\\nQUANTITATIVE INTELLIGENCE CENTRE\\n\\nExact performance analytics, strategy diagnostics, Order Flow Lab and owner-only live account observations.\\n\\nChoose a report or type your own question. Research generation needs confirmation. No trading settings are changed by analysis.","reply_markup":EDGE_MENU})
+                        tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI 3.0\nQUANTITATIVE INTELLIGENCE CENTRE\n\nExact performance analytics, strategy diagnostics, Order Flow Lab and owner-only live account observations.\n\nChoose a report or type your own question. Research generation needs confirmation. No trading settings are changed by analysis.","reply_markup":EDGE_MENU})
                         continue
                     if raw in EDGE_ACTIONS:
                         assistant_mode.add(owner)
