@@ -17,6 +17,7 @@ from research_partition import (
     consumer_stream,
     consumer_live_stream,
     load_shard_config,
+    owns_symbol,
     write_heartbeat,
 )
 
@@ -24,6 +25,13 @@ def entry_is_fresh(ts, now, max_age=5.0):
     """Backlogged ticks may update history and exits, never open new positions."""
     return 0 <= now-ts <= max_age
 
+
+def shard_symbols(symbols,shard):
+    return {s for s in symbols if owns_symbol(s,shard.worker_id,shard.worker_count)}
+
+def priority_symbols(symbols,open_symbols,pending_symbols):
+    """Risk-bearing symbols precede pending entries and research-only work."""
+    return sorted(symbols,key=lambda sym:(0 if sym in open_symbols else 1 if sym in pending_symbols else 2,sym))
 
 def should_run_dynamic(has_exposure, has_pending, scanners_active, entries_ok,
                        scanner_frames, ready_frames):
@@ -324,7 +332,8 @@ def main():
                   or symbol in open_symbols or candle_symbol(symbol) in open_raw]
         if not selected:
             selected=sorted(grouped)[:prewarm_max]
-        selected=selected[:prewarm_max]
+        # Each worker owns a disjoint venue-qualified symbol partition.
+        selected=sorted(shard_symbols(selected,shard))[:prewarm_max]
         for symbol in selected:
             for row in grouped[symbol]:
                 frame=int(row["frame"])
@@ -353,6 +362,10 @@ def main():
     last_entry_evaluations=0
     stale_entries=0
     skipped_symbols=0
+    from execution_metrics import LatencyWindow,group_backlog,write_shard_metrics
+    latency=LatencyWindow()
+    repair_at=0.
+    repair_cursor=0
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.,candle=0.)
     last=time.monotonic()
     snapshot_at=last+10
@@ -405,6 +418,8 @@ def main():
                     log.warning("PRICE STREAM GAP | missing_payloads=%d",len(tombstones))
                 rows=[(event_id,data) for event_id,data in rows if data]
                 if not rows: continue
+                received_wall=time.time()
+                received_mono=time.monotonic()
                 recovered_ids={event_id for event_id,data in rows if data.get("recovered")=="1"}
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
                 started=time.monotonic()
@@ -450,7 +465,7 @@ def main():
                     grouped[symbol].append((event_id,trade_id,trade))
                 now_mono=time.monotonic()
                 feature_frames=tuple(sorted(dynamic.needed_feature_frames))
-                order.sort(key=lambda sym:(0 if sym in open_symbols else 1,sym))
+                order=priority_symbols(order,open_symbols,pending_symbols)
                 book_cache.clear()
                 try:
                     wanted=order[:100]
@@ -467,27 +482,6 @@ def main():
                         native_books.update({s:json.loads(v) for s,v in zip(native_wanted,raw[:n]) if v})
                         native_contracts.update({s:json.loads(v) for s,v in zip(native_wanted,raw[n:]) if v})
                 except Exception:native_books.clear();native_contracts.clear()
-                # Repair active-universe frames independently of incoming
-                # ticks.  Previously a symbol with no ready frame was skipped
-                # and therefore never reached the refresh path, creating a
-                # permanent readiness deadlock.  Work is bounded and retries
-                # are paced so position exits and live events stay first.
-                repair_limit=max(1,int(os.environ.get("RESEARCH_REPAIR_SYMBOLS_PER_CYCLE","8")))
-                repair_budget=max(0.02,float(os.environ.get("RESEARCH_REPAIR_BUDGET_SECONDS","0.25")))
-                repair_as_of=time.time()
-                repair_targets=[]
-                if any(entry_is_fresh(trade.ts,repair_as_of) for _,_,_,trade in batch):
-                    repair_targets=list(order)
-                    repair_targets.extend(sorted(research_symbols-set(order)))
-                repaired_symbols=0
-                repaired_series=0
-                for symbol in repair_targets[:repair_limit]:
-                    repaired=repair_symbol_frames(features,candle_store,symbol,repair_as_of,retry_at,now_mono,feature_frames or CANDLE_FRAMES,repair_budget/repair_limit)
-                    if repaired:
-                        repaired_symbols+=1
-                        repaired_series+=repaired
-                if repaired_series:
-                    log.info("FRAME REPAIR | symbols=%d series=%d budget_seconds=%.2f",repaired_symbols,repaired_series,repair_budget)
                 for symbol in order:
                     if time.monotonic()>=lease_at:
                         if not leases.renew():
@@ -537,6 +531,12 @@ def main():
                         warm_recovered+=refresh_symbol_candles(features,candle_store,symbol,last_trade.ts,retry_at,now_mono)
                         timings["candle"]+=time.monotonic()-candle_started
                     for event_id,trade_id,trade in events:
+                        if active_stream==live_stream and event_id not in recovered_ids:
+                            latency.observe("exchange_to_read",(received_wall-trade.ts)*1000)
+                            latency.observe("read_to_process",(time.monotonic()-received_mono)*1000)
+                            latency.observe("exchange_to_process",(time.time()-trade.ts)*1000)
+                            if has_exposure:
+                                latency.observe("exposed_tick_to_process",(time.time()-trade.ts)*1000)
                         fresh=event_id not in recovered_ids and entry_is_fresh(trade.ts,time.time())
                         if not fresh:
                             stale_entries+=1
@@ -584,6 +584,28 @@ def main():
                     pipe.xdel(active_stream,*ids)
                     pipe.execute()
                 timings["redis"]+=time.monotonic()-started
+                if active_stream==live_stream:
+                    latency.observe("live_batch_to_ack",(time.monotonic()-received_mono)*1000)
+                # Repair is bounded, paced and AFTER durable processing/ACK.
+                # Do not let missing indicators delay exits in this batch.
+                if time.monotonic()>=repair_at:
+                    repair_at=time.monotonic()+1
+                    repair_started=time.monotonic()
+                    repair_as_of=time.time()
+                    repair_limit=max(1,int(os.environ.get("RESEARCH_REPAIR_SYMBOLS_PER_CYCLE","8")))
+                    repair_budget=max(.02,float(os.environ.get("RESEARCH_REPAIR_BUDGET_SECONDS",".25")))
+                    targets=sorted(shard_symbols(research_symbols,shard))
+                    if targets and any(entry_is_fresh(t.ts,repair_as_of) for _,_,_,t in batch):
+                        offset=repair_cursor%len(targets)
+                        chosen=(targets[offset:]+targets[:offset])[:repair_limit]
+                        repaired_series=0
+                        for symbol in chosen:
+                            remaining=repair_budget-(time.monotonic()-repair_started)
+                            if remaining<=0:break
+                            repaired_series+=repair_symbol_frames(features,candle_store,symbol,repair_as_of,retry_at,time.monotonic(),feature_frames or CANDLE_FRAMES,min(remaining,repair_budget/repair_limit))
+                            repair_cursor+=1
+                        if repaired_series:log.info("FRAME REPAIR | series=%d budget_seconds=%.2f",repaired_series,repair_budget)
+                    timings["candle"]+=time.monotonic()-repair_started
             if time.monotonic()>=snapshot_at:
                 snapshot_at=time.monotonic()+10
                 if dirty_symbols:
@@ -625,6 +647,10 @@ def main():
                 lag=max(0,time.time()-float(oldest[0][1]["ts"])) if oldest else 0
                 rate=count/window if window>0 else 0
                 stage={k:round(v,2) for k,v in timings.items()}
+                live_unread=group_backlog(bus,live_stream,live_group)
+                history_unread=group_backlog(bus,stream,group)
+                latency_summary=latency.snapshot()
+                log.info("ENGINE LATENCY | worker=%d live_unread=%s live_pending=%d history_unread=%s percentiles=%s",shard.worker_id,live_unread,live_pending_count,history_unread,latency_summary)
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",rate,lag,stage)
                 now=time.time()
                 readiness=readiness_snapshot(features,now)
@@ -651,7 +677,7 @@ def main():
                     removed=bus.xtrim(stream,maxlen=history_maxlen,approximate=True)
                     if removed: log.info("HISTORY STREAM TRIM | stream=%s removed=%d maxlen=%d",stream,removed,history_maxlen)
                 capacity_summary=dynamic.capacity.summary()
-                last_metrics={"queue_depth":live_depth,"live_pending":live_pending_count,"history_pending":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
+                last_metrics={"queue_depth":live_depth,"live_unread":live_unread,"history_unread":history_unread,"latency":latency_summary,"live_pending":live_pending_count,"history_pending":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
                     "active_scanners":len(dynamic.routing_index.specs),"sleeping_scanners":len(dynamic.scan_sleeping),"catalog_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_ticks":entry_ticks,"entry_evaluations":evaluations,"eligible_markets":eligible_count,"active_venue":venue_now,"entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
                     "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,
@@ -659,9 +685,12 @@ def main():
                     "partition_lease":read_lease_status(dynamic.db,partition_id)}
                 try:
                     from execution_metrics import write_metrics
-                    write_metrics(worker.db,last_metrics,now=now)
+                    write_shard_metrics(bus,shard.worker_id,last_metrics,now=now)
+                    # Legacy singleton remains a shard-zero view, not a global total.
+                    if shard.worker_id==0:write_metrics(worker.db,last_metrics,now=now)
                 except Exception as exc:
                     log.warning("METRICS PERSIST | failed=%s",exc)
+                latency.clear()
                 BACKUP_CANDLE_KEYS.clear()
                 entry_ticks=0
                 stale_entries=0

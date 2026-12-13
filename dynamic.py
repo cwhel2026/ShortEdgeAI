@@ -423,11 +423,13 @@ class DynamicWorker:
                     if vwap is not None:
                         fill=min(fill,vwap*(1-SLIPPAGE),q[0]) if long else max(fill,vwap*(1+SLIPPAGE),q[0])
                     evidence.update(book=book,native_policy=True,local_event_id=trade_id,exchange_trade_id=None,native_exit_depth="sampled" if vwap is not None else "unverified")
+                close_started=time.monotonic()
                 closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence=evidence)
                 if closed:
                     # An account capped by open positions can scan again.
                     self.refresh_at=0
                     log.info("PAPER EXIT | id=%s strategy=%s symbol=%s reason=%s observed=%.10g fill=%.10g",p["id"][:12],p["account_id"][:12],symbol,reason,price,fill)
+                    log.info("PAPER EXIT LATENCY | id=%s symbol=%s observed_to_commit_ms=%.3f ledger_ms=%.3f recovered=%s native_depth=%s",p["id"][:12],symbol,(time.time()-ts)*1000,(time.monotonic()-close_started)*1000,recovered,evidence.get("native_exit_depth","not_native"))
                 self.open_cache.pop(symbol,None)
             else:
                 spec=self.catalog.get(p["account_id"])
@@ -533,7 +535,9 @@ class DynamicWorker:
             spec=definitions.get(p["account_id"])
             if p["id"] in native_meta:
                 from native_paper import fill as native_fill,finish as native_finish
+                fill_started=time.monotonic()
                 outcome=native_fill(self,p,native_meta[p["id"]],spec,symbol,ts,price,tick_fresh,trade_id)
+                if outcome=="filled":log.info("NATIVE PAPER LATENCY | id=%s symbol=%s signal_to_commit_ms=%.3f tick_to_commit_ms=%.3f processing_ms=%.3f",p["id"][:12],symbol,(time.time()-p["ts"])*1000,(time.time()-ts)*1000,(time.monotonic()-fill_started)*1000)
                 if outcome in ("awaiting_native_tick","awaiting_native_book","awaiting_native_contract","claim_unavailable","wrong_venue"):
                     if self.native_wait_reasons.get(p["id"])!=outcome:
                         self.native_wait_reasons[p["id"]]=outcome

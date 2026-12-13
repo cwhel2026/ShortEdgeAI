@@ -137,3 +137,13 @@ def test_lab_incident_checks_feed_not_only_heartbeat(db):
     db.execute("UPDATE oflab_worker SET updated_at=102,payload=?",(json.dumps({"fresh_trades":8,"fresh_books":4,"fresh_marks":4,"queue_depth":0}),));db.commit()
     capture_health(db,"owner",103)
     assert db.execute("SELECT active FROM terminal_incidents WHERE kind='orderflow_worker'").fetchone()[0]==0
+
+
+def test_native_exit_notification_distinguishes_sampled_and_unverified_depth():
+    p={"id":"native","symbol":"BITUNIX:BTCUSDT","side":"long","native_paper":True,
+       "entry":100,"stop":98,"target":104,"exit_price":104,"entry_ts":100,"exit_ts":160,
+       "realized":4,"reason":"target","qty":1,"entry_fee":.06,"exit_fee":.0624,
+       "account_id":"pilot","account_balance":1004,"account_return_pct":.4}
+    assert "Exit depth unverified" in trade_card(p,"closed",now=161)
+    assert "sampled Bitunix depth" in trade_card({**p,"native_exit_depth":"sampled"},"closed",now=161)
+    assert "Exit depth unverified" not in trade_card(p,"entry",now=101)

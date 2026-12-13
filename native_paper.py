@@ -5,7 +5,7 @@ import logging
 import math
 import os
 import time
-from decimal import Decimal,ROUND_DOWN
+from decimal import Decimal,ROUND_DOWN,ROUND_UP
 log=logging.getLogger(__name__)
 FEE=.0006
 SLIPPAGE=.0005
@@ -116,6 +116,22 @@ def depth_vwap(levels,qty):
 def round_qty(qty,precision):
     return float(Decimal(str(qty)).quantize(Decimal(1).scaleb(-precision),rounding=ROUND_DOWN))
 
+def protection_levels(fill,side,stop_pct,target_pct,precision):
+    """Quantize trigger prices conservatively to the contract quote precision.
+    For longs the stop is nearer and target farther; reverse for shorts.
+    A paper market fill can be a fractional average, so do not round the fill.
+    """
+    if side not in ("long","short") or not isinstance(precision,int) or not 0<=precision<=12:return None
+    if not all(positive(x) for x in (fill,stop_pct,target_pct)):return None
+    entry=Decimal(str(fill));sign=1 if side=="long" else -1
+    rounding=ROUND_UP if sign==1 else ROUND_DOWN
+    quantum=Decimal(1).scaleb(-precision)
+    stop=(entry*(1-sign*Decimal(str(stop_pct)))).quantize(quantum,rounding=rounding)
+    target=(entry*(1+sign*Decimal(str(target_pct)))).quantize(quantum,rounding=rounding)
+    stop,target=float(stop),float(target)
+    if not (0<stop<fill<target if sign==1 else 0<target<fill<stop):return None
+    return stop,target
+
 def quote(book,symbol,ts,side,price):
     from research_liquidity import normalise
     if not book or book.get("symbol")!=symbol or book.get("source")!="BITUNIX_WS_BOOK15":return None
@@ -175,11 +191,15 @@ def fill(worker,p,meta,spec,symbol,ts,price,fresh,trade_id):
     if not contract_ok(contract,symbol,lev,ts):return "awaiting_native_contract"
     q=quote(book,symbol,ts,p["side"],price)
     if q is None:return "awaiting_native_book"
-    fill_price=q[0];sign=1 if p["side"]=="long" else -1
+    fill_price=q[0]
+    if not isinstance(contract.get("quote_precision"),int):return "awaiting_native_contract"
+    levels=protection_levels(fill_price,p["side"],meta["stop_pct"],meta["target_pct"],contract["quote_precision"])
+    if levels is None:return "invalid_native_protection_geometry"
+    stop,target=levels
     from research_leases import open_claim_key,try_claim
     if worker.lease_holder and not try_claim(worker.db,open_claim_key(p["id"]),worker.lease_holder,worker.fence_token):return "claim_unavailable"
     opened=worker.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill_price,worker.notional/fill_price,
-        worker.notional*FEE,fill_price*(1-sign*meta["stop_pct"]),fill_price*(1+sign*meta["target_pct"]),
+        worker.notional*FEE,stop,target,
         ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"),
         price_evidence={"symbol":symbol,"ts":ts,"price":price,"book":book,"native_contract":contract,"native_policy":True,
                         "local_event_id":trade_id,"signal_symbol":meta["signal_symbol"]})
@@ -198,8 +218,8 @@ def summary(db):
 
 def parse_contract(row,tiers,now):
     symbol="BITUNIX:"+row["symbol"]
-    p=int(row["basePrecision"]);minq=float(row["minTradeVolume"]);maxq=float(row["maxMarketOrderVolume"])
-    if row["quote"]!="USDT" or not 0<=p<=12 or not positive(minq) or not positive(maxq) or minq>maxq:raise ValueError("Invalid contract")
+    p=int(row["basePrecision"]);qp=int(row["quotePrecision"]);minq=float(row["minTradeVolume"]);maxq=float(row["maxMarketOrderVolume"])
+    if row["quote"]!="USDT" or not 0<=p<=12 or not 0<=qp<=12 or not positive(minq) or not positive(maxq) or minq>maxq:raise ValueError("Invalid contract")
     parsed=[]
     for t in tiers:
         if t["symbol"]!=row["symbol"]:raise ValueError("Wrong tier")
@@ -208,7 +228,7 @@ def parse_contract(row,tiers,now):
         parsed.append({"lo":lo,"hi":hi,"maintenance":mm,"leverage":int(t["leverage"])})
     parsed.sort(key=lambda t:t["lo"])
     if not parsed or parsed[0]["lo"]!=0 or any(a["hi"]!=b["lo"] for a,b in zip(parsed,parsed[1:])):raise ValueError("Missing tiers")
-    return {"symbol":symbol,"ts":now,"precision":p,"min_qty":minq,"max_qty":maxq,"open":row["symbolStatus"]=="OPEN",
+    return {"symbol":symbol,"ts":now,"precision":p,"quote_precision":qp,"min_qty":minq,"max_qty":maxq,"open":row["symbolStatus"]=="OPEN",
             "api_supported":row["isApiSupported"] is True,"min_leverage":int(row["minLeverage"]),"max_leverage":int(row["maxLeverage"]),"tiers":parsed}
 
 async def contract_loop(bus,path):

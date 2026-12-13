@@ -87,20 +87,34 @@ async def protect_research(request: Request, call_next):
 @app.get("/system/research-infrastructure")
 def research_infrastructure_status():
     import os
-    from execution_metrics import read_metrics
+    from execution_metrics import read_metrics,read_shard_metrics
     from research_capacity import read_capacity_snapshot
     from research_stats_incremental import leaderboard_snapshot
     from research_leases import read_lease_status
     account = PaperAccount(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB", "paper.sqlite"))
     workers = []
     worker_count = int(os.environ.get("RESEARCH_WORKER_COUNT", "1"))
+    shard_metrics={"workers":[],"missing":list(range(worker_count)),"expected":worker_count,"complete":False,"throughput_eps":0}
+    radar={"status":"missing"}
     redis_url = os.environ.get("REDIS_URL")
     if redis_url:
         import redis
         from research_partition import list_heartbeats
-        bus = redis.Redis.from_url(redis_url, decode_responses=True)
+        bus = redis.Redis.from_url(redis_url, decode_responses=True,socket_timeout=2,socket_connect_timeout=2)
         try:
             workers = list_heartbeats(bus, worker_count)
+            shard_metrics=read_shard_metrics(bus,worker_count)
+            raw=bus.get("shortedge:bitunix_full_radar")
+            if raw:
+                import json
+                value=json.loads(raw)
+                age=time.time()-value["as_of"]
+                radar={"status":"fresh" if 0<=age<=90 else "stale",
+                       "as_of":value["as_of"],"covered":value["covered"],"eligible":value["eligible"],
+                       "missing":value["missing"],"gainers":value["gainers"][:25],"losers":value["losers"][:25],
+                       "note":value["note"]}
+        except (redis.RedisError,ValueError,TypeError,KeyError):
+            radar={"status":"unavailable"}
         finally:
             bus.close()
     try:
@@ -115,6 +129,8 @@ def research_infrastructure_status():
             "execution_enabled": False,
             "worker_count": worker_count,
             "workers": workers,
+            "shard_metrics":shard_metrics,
+            "bitunix_market_radar":radar,
             "partition_leases": [l for l in leases if l],
             "research_capacity": read_capacity_snapshot(account.db),
             "forward_stats_head": leaderboard_snapshot(account.db, limit=20),

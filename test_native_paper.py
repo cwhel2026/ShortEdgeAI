@@ -26,7 +26,7 @@ def pilot(tmp_path,monkeypatch):
     w.db.close()
 
 def contract(ts):
-    return parse_contract({"symbol":"BTCUSDT","quote":"USDT","basePrecision":4,
+    return parse_contract({"symbol":"BTCUSDT","quote":"USDT","basePrecision":4,"quotePrecision":2,
         "minTradeVolume":"0.0001","maxMarketOrderVolume":"100","symbolStatus":"OPEN",
         "isApiSupported":True,"minLeverage":1,"maxLeverage":100},
         [{"symbol":"BTCUSDT","startValue":"0","endValue":"1000000","maintenanceMarginRate":"0.004","leverage":100}],ts)
@@ -68,8 +68,10 @@ def test_native_fill_waits_for_committed_intent_and_never_substitutes_venue(pilo
     assert fill(w,p,meta,spec,"BITUNIX:BTCUSDT",now+1,100,True,"x")=="filled"
     r=w.db.execute("SELECT * FROM research_positions WHERE id=?",(p["id"],)).fetchone()
     assert r["symbol"]=="BITUNIX:BTCUSDT" and r["entry"]==pytest.approx(100.01*1.0005)
-    assert r["stop"]==pytest.approx(r["entry"]*.98)
-    assert r["target"]==pytest.approx(r["entry"]*1.04)
+    from native_paper import protection_levels
+    stop,target=protection_levels(r["entry"],"long",.02,.04,2)
+    assert r["stop"]==pytest.approx(stop)
+    assert r["target"]==pytest.approx(target)
     assert w.db.execute("SELECT status FROM native_paper_intents WHERE id=?",(p["id"],)).fetchone()[0]=="filled"
     assert w.db.execute("SELECT COUNT(*) FROM dynamic_pending WHERE id=?",(p["id"],)).fetchone()[0]==0
     assert w.db.execute("SELECT balance FROM research_accounts WHERE id=?",(parent,)).fetchone()[0]==1000
@@ -205,3 +207,12 @@ def test_native_chart_candles_use_existing_table_without_ddl(tmp_path):
         assert len(read_candles(store.db,"BITUNIX:SQDUSDT",60,180))==2
         assert not read_candles(store.db,"BINANCE:SQDUSDT",60,180)
     finally:store.close()
+
+
+def test_native_protection_prices_use_exchange_quote_precision():
+    from native_paper import protection_levels
+    assert protection_levels(100.06,"long",.02,.04,2)==(98.06,104.07)
+    assert protection_levels(100.06,"short",.02,.04,2)==(102.06,96.05)
+    assert protection_levels(1.001,"long",.0001,.0001,2) is None
+    assert protection_levels(100,"long",.02,.04,None) is None
+    assert contract(1000)["quote_precision"]==2

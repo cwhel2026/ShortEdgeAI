@@ -35,3 +35,69 @@ def read_metrics(db):
         return None
     data = json.loads(row[1])
     return {"collected_at": row[0], **data}
+
+class LatencyWindow:
+    """Bounded, deterministic recent-sample latency telemetry; milliseconds."""
+    def __init__(self,limit=4096):
+        from collections import deque
+        self.limit=limit
+        self.samples={}
+        self.counts={}
+        self.invalid={}
+        self.deque=deque
+    def observe(self,name,value):
+        import math
+        if not isinstance(value,(int,float)) or not math.isfinite(value) or value<0:
+            self.invalid[name]=self.invalid.get(name,0)+1
+            return
+        self.counts[name]=self.counts.get(name,0)+1
+        self.samples.setdefault(name,self.deque(maxlen=self.limit)).append(value)
+    def snapshot(self):
+        import math
+        result={}
+        for name in sorted(set(self.counts)|set(self.invalid)):
+            values=sorted(self.samples.get(name,()))
+            item={"count":self.counts.get(name,0),"sampled":len(values),"invalid":self.invalid.get(name,0)}
+            if values:
+                for key,q in (("p50_ms",.5),("p95_ms",.95),("p99_ms",.99),("max_ms",1.)):
+                    item[key]=round(values[max(0,math.ceil(len(values)*q)-1)],3)
+            result[name]=item
+        return result
+    def clear(self):
+        self.samples.clear();self.counts.clear();self.invalid.clear()
+
+def group_backlog(bus,stream,group):
+    """Redis consumer group unread lag differs from retained stream length."""
+    try:
+        for row in bus.xinfo_groups(stream):
+            name=row.get("name")
+            if isinstance(name,bytes):name=name.decode()
+            if name==group:
+                lag=row.get("lag")
+                return int(lag) if lag is not None and int(lag)>=0 else None
+    except Exception:
+        pass
+    return None
+
+def write_shard_metrics(bus,worker_id,payload,now=None):
+    """Per-shard snapshot avoids the legacy singleton DB metric collision."""
+    now=time.time() if now is None else now
+    bus.setex("shortedge:execution_metrics:shard:"+str(worker_id),180,
+              json.dumps({"collected_at":now,**payload},sort_keys=True,allow_nan=False))
+
+def read_shard_metrics(bus,worker_count,now=None):
+    now=time.time() if now is None else now
+    keys=["shortedge:execution_metrics:shard:"+str(i) for i in range(worker_count)]
+    rows=bus.mget(keys)
+    healthy=[];missing=[]
+    for i,raw in enumerate(rows):
+        try:
+            item=json.loads(raw)
+            shard=item["worker_shard"]
+            if shard["worker_id"]!=i or shard["worker_count"]!=worker_count or not 0<=now-item["collected_at"]<=180:
+                raise ValueError("Stale or mismatched shard")
+            healthy.append(item)
+        except (ValueError,TypeError,KeyError):
+            missing.append(i)
+    return {"workers":healthy,"missing":missing,"expected":worker_count,"complete":not missing,
+            "throughput_eps":round(sum(x.get("throughput_eps",0) for x in healthy),2)}

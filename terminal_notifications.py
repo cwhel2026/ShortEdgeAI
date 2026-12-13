@@ -87,6 +87,8 @@ def trade_card(p,kind,lab=False,now=None):
           f"Balance at alert capture {money(p.get('account_balance'))}  ·  Return {num(p.get('account_return_pct'))}%",
           "ID "+esc(str(p.get("account_id",""))[:12]),
           esc(str(p.get("hypothesis",""))[:180]),"Paper simulation · funding not modelled"])
+    if closed and p.get("native_paper"):
+        lines.append("Exit evidence: sampled Bitunix depth · simulated" if p.get("native_exit_depth")=="sampled" else "⚠️ Exit depth unverified · provisional paper P&L")
     lines.append("Event age "+duration(now-ts))
     return "\n".join(lines)
 def enqueue(db,owner,category,event_id,body,event_ts=None,priority=10,extra=None,now=None):

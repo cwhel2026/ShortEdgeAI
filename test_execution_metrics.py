@@ -54,3 +54,34 @@ def test_readiness_snapshot_percent(tmp_path):
     assert frame["series"] == 1
     assert frame["ready"] == 1
     assert frame["pct"] == 100.0
+
+def test_latency_window_bounded_percentiles_and_bad_clock():
+    from execution_metrics import LatencyWindow
+    window=LatencyWindow(limit=4)
+    for sample in (1,2,3,4,5,-1,float("nan")):window.observe("process",sample)
+    result=window.snapshot()["process"]
+    assert result=={"count":5,"sampled":4,"invalid":2,"p50_ms":3,"p95_ms":5,"p99_ms":5,"max_ms":5}
+    window.clear()
+    assert window.snapshot()=={}
+
+def test_group_lag_is_not_retained_length():
+    from execution_metrics import group_backlog
+    class Bus:
+        def xinfo_groups(self,stream):return [{"name":"other","lag":999},{"name":"live","lag":2},{"name":"unknown","lag":None}]
+    assert group_backlog(Bus(),"stream","live")==2
+    assert group_backlog(Bus(),"stream","unknown") is None
+    assert group_backlog(Bus(),"stream","missing") is None
+
+def test_shard_metrics_preserve_individual_workers_and_reject_stale():
+    from execution_metrics import write_shard_metrics,read_shard_metrics
+    class Bus:
+        def __init__(self):self.values={}
+        def setex(self,k,ttl,v):self.values[k]=v;assert ttl==180
+        def mget(self,keys):return [self.values.get(k) for k in keys]
+    bus=Bus()
+    for i in range(2):
+        write_shard_metrics(bus,i,{"worker_shard":{"worker_id":i,"worker_count":2},"throughput_eps":100+i},now=1000)
+    result=read_shard_metrics(bus,2,now=1010)
+    assert result["complete"] and result["throughput_eps"]==201
+    assert read_shard_metrics(bus,3,now=1010)["missing"]==[0,1,2]
+    assert read_shard_metrics(bus,2,now=1181)["missing"]==[0,1]
