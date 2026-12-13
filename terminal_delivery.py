@@ -84,8 +84,14 @@ def capture_health(db,owner,now):
         row=db.execute("SELECT updated_at,payload FROM oflab_worker WHERE id=1").fetchone()
         if row:
             age=now-row["updated_at"]
-            if age>90:incident(db,owner,"orderflow_worker",True,f"Order Flow Lab observation is stale ({int(age)}s).",now)
-            elif 0<=age<=20:incident(db,owner,"orderflow_worker",False,"Order Flow Lab worker reporting resumed; feed readiness must be checked independently.",now)
+            w=json.loads(row["payload"])
+            counts=(w.get("fresh_trades"),w.get("fresh_books"),w.get("fresh_marks"))
+            queue=w.get("queue_depth")
+            healthy=0<=age<=20 and counts==(8,4,4) and isinstance(queue,int) and queue<500 and w.get("processing_lag_s",0)<=3
+            degraded=age>20 or counts!=(8,4,4) or not isinstance(queue,int) or queue>=500 or w.get("processing_lag_s",0)>3
+            if degraded:
+                incident(db,owner,"orderflow_worker",True,f"Order Flow Lab degraded: trades {counts[0]}/8, books {counts[1]}/4, marks {counts[2]}/4; queue {queue}; observation age {int(age)}s. Paper entries fail closed when evidence is stale.",now)
+            elif healthy:incident(db,owner,"orderflow_worker",False,"Fresh Order Flow Lab trades, books and marks observed; processing queue within threshold. Strategy readiness is checked separately.",now)
     # Distinguish entry publications from metrics/exit-worker health.
     try:
         import os,redis
@@ -138,7 +144,7 @@ def capture_discoveries(db,owner,now):
     with db:
         for r in rows:
             if not r["losses"] or r["gains"]/r["losses"]<1.3:continue
-            enqueue(db,owner,"research","qualification:"+r["id"],title("RESEARCH EVIDENCE MILESTONE")+"\n"+esc(name(r["definition"],r["hypothesis"]))+"\n"+str(r["closed"])+" closed · P&L "+money(r["pnl"],True)+" · PF "+num(r["gains"]/r["losses"])+"\nObservation threshold reached; not proof of profitability.",priority=8,now=now)
+            enqueue(db,owner,"research","qualification:"+r["id"],title("🏆 RESEARCH EVIDENCE MILESTONE")+"\n━━━━━━━━━━━━━━━━━━━━\n"+title(name(r["definition"],r["hypothesis"]))+"\n\nClosed trades: "+str(r["closed"])+"\nRealised P&L: "+money(r["pnl"],True)+"\nProfit factor: "+format(r["gains"]/r["losses"],".2f")+"\n\nQualified for closer research · not proof of future profitability.",priority=8,now=now)
 
 def capture_setups(db,owner,now):
     if not prefs(db,owner)["setups"] or not _exists(db,"pump_swing_candidates"):return

@@ -44,41 +44,54 @@ class Store:
             self.db.close()
             raise
         self.writer=writer
+        self.decision_barriers={}
     def close(self): self.db.close()
     def checkpoint_ids(self):
         return {r[0]:json.loads(r[1]).get("last_binance_id") for r in self.db.execute("SELECT symbol,payload FROM oflab_market WHERE venue='BINANCE'")}
-    def write(self,snapshots,events,candidates,profiles,health,history=False,paper_observations=(),paper_candidates=()):
+    def batch(self,sql,rows):
+        if not rows:return
+        if hasattr(self.db,"conn"):
+            # psycopg executemany uses pipeline mode where available. One
+            # round-trip per batch, not one per large JSON snapshot.
+            with self.db.conn.cursor() as cur:cur.executemany(sql.replace("?","%s"),rows)
+        else:self.db.executemany(sql,rows)
+    def write(self,snapshots,events,candidates,profiles,health,history=False,paper_observations=(),paper_candidates=(),publish_health=True):
         if not self.writer: raise RuntimeError("Read only")
         now=health["ts"]
-        with self.db:
-            from orderflow_paper import advance,queue_signals
-            enabled=health.get("paper_orders_enabled",False)
-            advance(self.db,paper_observations,now,enabled)
-            if enabled:queue_signals(self.db,paper_candidates,now)
+        from orderflow_paper import advance,queue_signals
+        # Serialize/compress outside the transaction to shorten lock tenure.
+        market_rows=[(s["venue"],s["symbol"],now,encode(s)) for s in snapshots]
+        history_rows=[]
+        if history:
             for s in snapshots:
-                body=encode(s)
-                self.db.execute("""INSERT INTO oflab_market VALUES(?,?,?,?) ON CONFLICT(venue,symbol) DO UPDATE
-                    SET updated_at=excluded.updated_at,payload=excluded.payload""",(s["venue"],s["symbol"],now,body))
-                if history:
-                    # Small scalar checkpoints, not repeated full footprint payloads.
-                    mini={k:s.get(k) for k in ("last_trade","cvd_reported_side","trade_fresh","segment","sessions")}
-                    mini["price"]=(s.get("daily") or {}).get("close")
-                    mini["poc"]=(s.get("daily") or {}).get("poc")
-                    mini["book"]={k:s["book"].get(k) for k in ("spread_bps","imbalance","microprice")} if s.get("book") else None
-                    self.db.execute("INSERT INTO oflab_history VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-                        (s["venue"],s["symbol"],now,encode(mini)))
-            if events:
-                raw=base64.b64encode(gzip.compress(encode(events).encode(),compresslevel=1)).decode()
-                self.db.execute("INSERT INTO oflab_batches VALUES(?,?,?,?)",(uuid.uuid4().hex,now,len(events),raw))
-            for c in candidates:
-                self.db.execute("INSERT INTO oflab_candidates VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
-                    (c["id"],c["symbol"],c["observed_ts"],encode(c)))
-            for p in profiles:
-                self.db.execute("INSERT INTO oflab_profiles VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
-                    (p["id"],p["venue"],p["symbol"],now,encode(p)))
-            self.db.execute("""INSERT INTO oflab_worker VALUES(1,?,?) ON CONFLICT(id) DO UPDATE
-                SET updated_at=excluded.updated_at,payload=excluded.payload""",(now,encode(health)))
-        counts={r[0]:r[1] for r in self.db.execute("SELECT state,COUNT(*) FROM oflab_paper_orders GROUP BY state")}
+                mini={k:s.get(k) for k in ("last_trade","cvd_reported_side","trade_fresh","segment","sessions","run_id")}
+                mini["price"]=(s.get("daily") or {}).get("close")
+                mini["poc"]=(s.get("daily") or {}).get("poc")
+                mini["book"]={k:s["book"].get(k) for k in ("spread_bps","imbalance","microprice")} if s.get("book") else None
+                history_rows.append((s["venue"],s["symbol"],now,encode(mini)))
+        raw=base64.b64encode(gzip.compress(encode(events).encode(),compresslevel=1)).decode() if events else None
+        candidate_rows=[(c["id"],c["symbol"],c["observed_ts"],encode(c)) for c in candidates]
+        profile_rows=[(p["id"],p["venue"],p["symbol"],now,encode(p)) for p in profiles]
+        with self.db:
+            enabled=health.get("paper_orders_enabled",False)
+            advance(self.db,paper_observations,now,enabled,self.decision_barriers)
+            # Do not timestamp the decision before potentially slow snapshot preparation.
+            decision_time=time.time() if health.get("runtime_clock") else now
+            queued=queue_signals(self.db,paper_candidates,decision_time) if enabled else []
+            self.batch("""INSERT INTO oflab_market VALUES(?,?,?,?) ON CONFLICT(venue,symbol) DO UPDATE
+                SET updated_at=excluded.updated_at,payload=excluded.payload""",market_rows)
+            self.batch("INSERT INTO oflab_history VALUES(?,?,?,?) ON CONFLICT DO NOTHING",history_rows)
+            if raw:self.db.execute("INSERT INTO oflab_batches VALUES(?,?,?,?)",(uuid.uuid4().hex,now,len(events),raw))
+            self.batch("INSERT INTO oflab_candidates VALUES(?,?,?,?) ON CONFLICT DO NOTHING",candidate_rows)
+            self.batch("INSERT INTO oflab_profiles VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",profile_rows)
+            if publish_health:
+                self.db.execute("""INSERT INTO oflab_worker VALUES(1,?,?) ON CONFLICT(id) DO UPDATE
+                    SET updated_at=excluded.updated_at,payload=excluded.payload""",(now,encode(health)))
+            counts={r[0]:r[1] for r in self.db.execute("SELECT state,COUNT(*) FROM oflab_paper_orders GROUP BY state")}
+        if health.get("runtime_clock"):
+            committed=time.time()
+            self.decision_barriers.update({id:committed for id in queued})
+            self.decision_barriers={id:t for id,t in self.decision_barriers.items() if committed-t<=30}
         return counts
     def prune(self,now,raw_hours=6):
         # Bounded deletes; never delete candidate evidence or completed research results.

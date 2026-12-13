@@ -126,3 +126,14 @@ def test_rankings_exclude_losers_default_and_use_period_pnl(tmp_path):
     assert "-20.00" in body and "+15.00" not in body
     assert all(len(b["callback_data"].encode())<=64 for row in k["inline_keyboard"] for b in row)
     d.close()
+
+
+def test_lab_incident_checks_feed_not_only_heartbeat(db):
+    from terminal_delivery import capture_health
+    db.execute("CREATE TABLE oflab_worker(id INTEGER PRIMARY KEY,updated_at REAL,payload TEXT)")
+    db.execute("INSERT INTO oflab_worker VALUES(1,100,?)",(json.dumps({"fresh_trades":0,"fresh_books":0,"fresh_marks":0,"queue_depth":3124}),));db.commit()
+    capture_health(db,"owner",101)
+    assert db.execute("SELECT active FROM terminal_incidents WHERE kind='orderflow_worker'").fetchone()[0]==1
+    db.execute("UPDATE oflab_worker SET updated_at=102,payload=?",(json.dumps({"fresh_trades":8,"fresh_books":4,"fresh_marks":4,"queue_depth":0}),));db.commit()
+    capture_health(db,"owner",103)
+    assert db.execute("SELECT active FROM terminal_incidents WHERE kind='orderflow_worker'").fetchone()[0]==0

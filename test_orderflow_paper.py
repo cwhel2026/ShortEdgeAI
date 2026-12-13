@@ -145,3 +145,20 @@ def test_five_percent_budget_is_not_clipped_to_old_portfolio_limit():
     assert x["accepted"] and x["risk_budget"]==50 and 49.9<=x["risk_estimate"]<=50
     assert assess(spec(200,.0001),"long",100.001,99.9,101,1000,.05,1000,b,1000,taker_fee=.0006,daily_loss=10)["reason"]=="daily_risk_budget_insufficient"
     assert assess(spec(200,.0001),"long",100.001,99,103,1000,.05,1000,b,1000,taker_fee=.0006)["reason"]=="stop_too_close_to_liquidation"
+
+
+def test_no_fill_before_signal_commit_barrier(db):
+    from orderflow_paper import queue_signals,advance
+    ids=queue_signals(db,[candidate()],1000)
+    assert len(ids)==1
+    advance(db,[quote(1000.5)],1000.5,True,{ids[0]:1001})
+    assert len(rows(db,"pending"))==1 and not rows(db,"open")
+    advance(db,[quote(1001.5)],1001.5,True,{ids[0]:1001})
+    assert len(rows(db,"open"))==1
+
+def test_slow_commit_cannot_extend_signal_expiry(db):
+    from orderflow_paper import queue_signals,advance
+    ids=queue_signals(db,[candidate()],1000)
+    advance(db,[quote(1003.5)],1003.5,True,{ids[0]:1003.1})
+    assert not rows(db,"open")
+    assert rows(db,"rejected")[0]["reason"]=="signal_expired"
