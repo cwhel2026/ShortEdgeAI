@@ -96,6 +96,7 @@ def research_infrastructure_status():
     worker_count = int(os.environ.get("RESEARCH_WORKER_COUNT", "1"))
     shard_metrics={"workers":[],"missing":list(range(worker_count)),"expected":worker_count,"complete":False,"throughput_eps":0}
     radar={"status":"missing"}
+    native_marks={"status":"missing"}
     position_shadow={"status":"missing","mode":"read_only_shadow"}
     redis_url = os.environ.get("REDIS_URL")
     if redis_url:
@@ -115,6 +116,11 @@ def research_infrastructure_status():
             position_shadow["validation"]=comparison_summary(bus)
             watermarks=bus.mget([RESEARCH_WATERMARK_PREFIX+str(i) for i in range(worker_count)])
             position_shadow["watermark_comparison"]=[{"worker_id":i,**compare_watermark(json.loads(raw),position_shadow.get("primary_stream_watermarks",{}),time.time())} if raw and position_shadow.get("status")=="fresh" else {"worker_id":i,"status":"unavailable"} for i,raw in enumerate(watermarks)]
+            from native_mark_evidence import KEY as native_mark_key
+            mark_raw=bus.get(native_mark_key)
+            if mark_raw:
+                sample=json.loads(mark_raw)
+                native_marks={**sample,"status":"fresh" if 0<=time.time()-sample["as_of"]<=15 else "stale"}
             raw=bus.get("shortedge:bitunix_full_radar")
             if raw:
                 import json
@@ -147,6 +153,7 @@ def research_infrastructure_status():
             "workers": workers,
             "shard_metrics":shard_metrics,
             "bitunix_market_radar":radar,
+            "native_mark_evidence":native_marks,
             "paper_position_shadow":position_shadow,
             "paper_exit_handoff":handoff,
             "partition_leases": [l for l in leases if l],
