@@ -135,6 +135,11 @@ def research_infrastructure_status():
             for pid in range(max(1, worker_count))
         ]
         from research_ops import ops_snapshot
+        from exit_handoff_readiness import inspect_positions
+        try:
+            handoff=inspect_positions(account.db)
+        except Exception:
+            handoff={"transfer_enabled":False,"status":"unavailable"}
 
         return {
             "execution_enabled": False,
