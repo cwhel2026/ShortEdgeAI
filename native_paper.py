@@ -156,11 +156,12 @@ def fill(worker,p,meta,spec,symbol,ts,price,fresh,trade_id):
     if worker.db.execute("SELECT 1 FROM research_positions WHERE id=?",(p["id"],)).fetchone():return "filled"
     if not enabled():return "policy_disabled"
     if symbol!=meta["execution_symbol"] or not symbol.startswith("BITUNIX:"):return "wrong_venue"
-    if ts>meta["expires_ts"] or time.time()>meta["expires_ts"]:return "expired_no_native_evidence"
+    now=time.time()
+    if ts>meta["expires_ts"] or now>meta["expires_ts"]:return "expired_no_native_evidence"
     # The consumer sees only committed intent rows. Its first observation is
     # a stricter barrier than the pre-commit creation time (also after restart).
-    barrier=worker.native_seen.setdefault(p["id"],time.time())
-    if ts<=max(meta["created_ts"],meta["signal_ts"],barrier) or not fresh:return "awaiting_native_tick"
+    barrier=worker.native_seen.setdefault(p["id"],now)
+    if ts<=max(meta["created_ts"],meta["signal_ts"],barrier) or not fresh or not 0<=now-ts<=5:return "awaiting_native_tick"
     if not spec or canonical(spec)!=meta["definition"]:return "definition_changed"
     book=worker.native_book_lookup(symbol,ts);contract=worker.native_contract_lookup(symbol)
     lev=spec.get("execution",{}).get("leverage",10)
