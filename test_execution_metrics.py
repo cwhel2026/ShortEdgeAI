@@ -123,6 +123,6 @@ def test_clock_calibration_handles_negative_raw_lag_without_fabricating_latency(
     snap=w.snapshot()
     assert snap["redis_to_reader_calibrated_estimate"]["p95_ms"]==50
     assert snap["redis_to_reader_calibrated_upper"]["p95_ms"]==61
-    observe_calibrated_reader(w,"100000-0",99.805,c)
+    observe_calibrated_reader(w,"100010-0",99.815,c)
     assert w.snapshot()["redis_to_reader_calibrated_estimate"]["invalid"]==1
     assert redis_clock_calibration(100,100,101) is None
