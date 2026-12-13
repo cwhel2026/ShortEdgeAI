@@ -110,3 +110,26 @@ def test_reconciliation_checks_actual_tick_identity_and_price():
     gone=obs.replace_positions([],103)
     obs.defer_reconciliation([{**record,"observed_price":93}],gone,103)
     assert obs.drain_reconciliation(105)[0]["evidence_status"]=="evidence_mismatch"
+
+
+def test_matched_tick_comparison_only_times_exact_evidence():
+    from paper_position_monitor import comparison_record
+    result={"id":"p","evidence_status":"exact_tick_match",
+            "candidate":{"ts":100.,"observed_at":100.2},"ledger_recorded_at":101.}
+    record=comparison_record(result,102.)
+    assert record["timings_ms"]=={"exchange_to_shadow":200.,"exchange_to_ledger_record":1000.,"shadow_lead":800.}
+    assert "timings_ms" not in comparison_record({**result,"evidence_status":"evidence_mismatch"},102.)
+    assert "timings_ms" not in comparison_record({**result,"ledger_recorded_at":99.},102.)
+
+def test_retained_comparison_summary_preserves_distinct_evidence_classes():
+    import json
+    from paper_position_monitor import comparison_summary
+    class Bus:
+        def zrange(self,*args):return ["a","b","c"]
+        def hmget(self,*args):return [json.dumps({"evidence_status":"exact_tick_match","timings_ms":
+             {"exchange_to_shadow":200,"exchange_to_ledger_record":500,"shadow_lead":300}}),
+             json.dumps({"evidence_status":"evidence_mismatch"}),None]
+    result=comparison_summary(Bus())
+    assert result["retained_comparisons"]==2 and result["missing_records"]==1
+    assert result["timed_matches"]==1 and result["shadow_earlier"]==1
+    assert result["evidence_counts"]=={"exact_tick_match":1,"evidence_mismatch":1}
