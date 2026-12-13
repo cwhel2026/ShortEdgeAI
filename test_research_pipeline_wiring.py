@@ -104,6 +104,10 @@ def test_partition_lease_indicator_route_open_close_path(tmp_path, monkeypatch):
         "SELECT mfe_pct FROM research_position_excursions WHERE id=?", (pos_id,)
     ).fetchone()
     assert exc is not None
+    # Closing persists a durable analytics job, not a synchronous profile.
+    assert worker.db.execute("SELECT revision FROM research_evolution_pending WHERE strategy_id=?",(sid,)).fetchone()[0]==1
+    from research_evolution import drain_pending_profiles
+    assert drain_pending_profiles(worker.db)["remaining"]==0
     profile = worker.db.execute(
         "SELECT confidence FROM research_evolution_profile WHERE strategy_id=?", (sid,)
     ).fetchone()
