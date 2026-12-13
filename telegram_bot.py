@@ -338,7 +338,9 @@ def poll():
                 logging.error("Telegram conflict: another polling instance or webhook is active. Ensure only one bot replica.")
                 time.sleep(30)
                 raise RuntimeError("Telegram polling conflict")
-            if response.status_code!=200: raise RuntimeError("Telegram request failed")
+            if response.status_code!=200:
+                if method=="editMessageText" and response.status_code==400 and "message is not modified" in response.text.lower():raise RuntimeError("Telegram message not modified")
+                raise RuntimeError("Telegram request failed")
             d=response.json()
             if not d.get("ok"): raise RuntimeError("Telegram rejected request")
             return d["result"]
@@ -370,9 +372,8 @@ def poll():
             if message_id is None:tg("sendMessage",body)
             else:
                 try:tg("editMessageText",{**body,"message_id":message_id})
-                except RuntimeError:
-                    # Telegram rejects unchanged edits; do not flood chat on refresh.
-                    pass
+                except RuntimeError as exc:
+                    if str(exc)!="Telegram message not modified":tg("sendMessage",body)
             return None
         seen={}
         collector=None
@@ -476,7 +477,7 @@ def poll():
                             action=data[3:]
                             try:
                                 # Preserve trade notifications and their evidence; navigation edits only menu screens.
-                                separate=action.startswith(("trade:","strategy:","chart:","ask:","equity:","askprofile:"))
+                                separate=action=="incident" or action.startswith(("trade:","strategy:","chart:","ask:","equity:","askprofile:"))
                                 result=terminal_response(owner,action,None if separate else m["message_id"])
                             except Exception as exc:
                                 logging.warning("Terminal action failed | type=%s",type(exc).__name__)
