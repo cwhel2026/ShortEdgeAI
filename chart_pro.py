@@ -58,6 +58,19 @@ def pending(db,owner=None):
     sql="SELECT COUNT(*) FROM terminal_outbox WHERE category IN ('charts','manual_chart') AND state IN ('queued','sending')"
     return db.execute(sql+(" AND owner=?" if owner is not None else ""),(str(owner),) if owner is not None else ()).fetchone()[0]
 
+def check_capacity(db,owner,now):
+    if pending(db,owner)>=12 or pending(db)>=100:raise ValueError("Chart queue is busy. Try again shortly.")
+    recent=db.execute("SELECT COUNT(*) FROM terminal_outbox WHERE category='manual_chart' AND owner=? AND created_ts>=?",(str(owner),now-60)).fetchone()[0]
+    if recent>=8:raise ValueError("Chart limit: eight manual requests per minute.")
+
+def request_trade(db,owner,identifier,p,now=None):
+    now=time.time() if now is None else now
+    check_capacity(db,owner,now)
+    trade=p["trade"]
+    cutoff=trade.get("exit_ts") if p["kind"]=="closed" else trade["entry_ts"]
+    with db:return enqueue(db,owner,"manual_chart",identifier+":"+str(int(now//5)),"",priority=1,
+        extra={"trade":trade,"lab":p.get("lab",False),"as_of":cutoff},now=now)
+
 def request(db,owner,spec,now=None):
     now=time.time() if now is None else now
     spec=dict(spec)
@@ -68,10 +81,7 @@ def request(db,owner,spec,now=None):
         from assistant_queries import _resolve
         spec["accounts"]=list(dict.fromkeys(_resolve(db,a) for a in spec["accounts"]))
         if len(spec["accounts"])<2:raise ValueError("Choose at least two different strategies.")
-    # Bound outstanding jobs and repeated requests. Urgent text notices are unaffected.
-    if pending(db,owner)>=12 or pending(db)>=100:raise ValueError("Chart queue is busy. Try again shortly.")
-    recent=db.execute("SELECT COUNT(*) FROM terminal_outbox WHERE category='manual_chart' AND owner=? AND created_ts>=?",(str(owner),now-60)).fetchone()[0]
-    if recent>=8:raise ValueError("Chart limit: eight manual requests per minute.")
+    check_capacity(db,owner,now)
     # Freeze the observation cutoff at request time; cache repeated same-minute
     # requests without pulling data later than that cutoff.
     cutoff=int(now//30)*30
