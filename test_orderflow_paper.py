@@ -34,13 +34,14 @@ def rows(db,state):
 def open_all(db):
     queue_signals(db,[candidate()],1000)
     advance(db,[quote(1000.01),quote(1000.2,venue="BINANCE"),quote(1000.3,ts=999.99)],1000.3,True)
-    assert len(rows(db,"pending"))==3 and not rows(db,"open")
+    assert len(rows(db,"pending"))==1 and not rows(db,"open")
     advance(db,[quote(1000.5)],1000.5,True)
     opened=rows(db,"open")
-    assert len(opened)==3
+    assert len(opened)==1
     for p in opened:
         assert p["entry_ts"]==1000.5 and p["entry"]==pytest.approx(100.001)
-        assert p["risk_estimate"]<=1000*p["risk_pct"]+1e-8
+        assert p["risk_pct"]==.05
+        assert 49.9<=p["risk_estimate"]<=50.00000001
         assert p["margin"]==pytest.approx(p["notional"]/200)
         assert p["entry_fee"]==pytest.approx(p["notional"]*.0006)
     return opened
@@ -49,7 +50,7 @@ def test_future_bitunix_quotes_only_and_net_fee_accounting(db):
     opened=open_all(db)
     advance(db,[quote(1001,101.01,101.02,mark(1001,101))],1001,True)
     closed=rows(db,"closed")
-    assert len(closed)==3
+    assert len(closed)==1
     for p in closed:
         assert p["reason"]=="target"
         assert p["net_pnl"]==pytest.approx((p["exit_price"]-p["entry"])*p["qty"]-p["entry_fee"]-p["exit_fee"])
@@ -62,7 +63,7 @@ def test_gap_is_uncertain_never_a_favourable_exit(db):
     advance(db,[{"kind":"gap","venue":"BITUNIX","symbol":"BTCUSDT","received":1001,"run_id":"test"},
         quote(1002,102,102.01,mark(1002,102))],1002,True)
     assert not rows(db,"closed")
-    assert len(rows(db,"uncertain"))==3
+    assert len(rows(db,"uncertain"))==1
     assert all(p["net_pnl"] is None for p in rows(db,"uncertain"))
     assert all(db.execute("SELECT blocked FROM oflab_paper_accounts WHERE id=?",(p["account_id"],)).fetchone()[0] for p in opened)
 
@@ -72,25 +73,25 @@ def test_sampled_liquidation_loses_allocated_margin(db):
     advance(db,[{"kind":"mark","venue":"BITUNIX","symbol":"BTCUSDT","run_id":"test","segment":2,
         "received":1001,"mark":mark(1001,price)}],1001,True)
     closed=rows(db,"closed")
-    assert len(closed)==3
+    assert len(closed)==1
     assert all(p["reason"]=="sampled_mark_liquidation" and p["exit_price"] is None and p["net_pnl"]==pytest.approx(-p["margin"]-p["entry_fee"]) for p in closed)
 
 def test_disabled_entry_and_restart_quarantine(db):
     queue_signals(db,[candidate()],1000)
     advance(db,[quote(1000.5)],1000.5,False)
-    assert len(rows(db,"rejected"))==3
+    assert len(rows(db,"rejected"))==1
     assert not rows(db,"open")
 
 def test_restart_never_reconstructs_fills(db):
     open_all(db)
     recover(db,1002)
-    assert len(rows(db,"uncertain"))==3
+    assert len(rows(db,"uncertain"))==1
     assert not rows(db,"closed")
 
 def test_stale_marks_block_entry(db):
     queue_signals(db,[candidate()],1000)
     advance(db,[quote(1000.5,m=mark(990))],1000.5,True)
-    assert len(rows(db,"rejected"))==3
+    assert len(rows(db,"rejected"))==1
     assert {p["reason"] for p in rows(db,"rejected")}=={"stale_mark_or_book"}
 
 def test_cross_venue_confirmation_does_not_use_bitunix_delta(monkeypatch):
@@ -120,3 +121,27 @@ def test_paper_read_api_is_protected(tmp_path,monkeypatch):
     auth={"Authorization":"Bearer test"}
     assert c.get("/research/orderflow/paper",headers=auth).json()["accounts"]==[]
     assert c.get("/research/orderflow/paper?sort=invalid",headers=auth).status_code==422
+
+
+def test_five_percent_cohort_preserves_legacy_history(db):
+    from orderflow_paper import seed,key
+    d=definitions()[0]
+    version=version_id(d["id"])
+    legacy=key(version,.005)[:24]
+    db.execute("INSERT INTO oflab_paper_accounts VALUES(?,?,?,?,?,?,0)",(legacy,version,"Legacy",.005,975.,900))
+    seed(db,1000)
+    seed(db,1001)
+    assert db.execute("SELECT COUNT(*) FROM oflab_paper_accounts WHERE risk=?",(0.05,)).fetchone()[0]==12
+    queue_signals(db,[candidate()],1000)
+    p=rows(db,"pending")
+    assert len(p)==1 and p[0]["risk_pct"]==.05
+    a=next(a for a in summary(db)["accounts"] if a["id"]==legacy)
+    assert a["balance"]==975 and a["cohort"]=="legacy_read_only" and not a["entry_enabled"]
+
+def test_five_percent_budget_is_not_clipped_to_old_portfolio_limit():
+    from orderflow_risk import assess
+    b=quote(1000)["book"]
+    x=assess(spec(200,.0001),"long",100.001,99.9,101,1000,.05,1000,b,1000,taker_fee=.0006)
+    assert x["accepted"] and x["risk_budget"]==50 and 49.9<=x["risk_estimate"]<=50
+    assert assess(spec(200,.0001),"long",100.001,99.9,101,1000,.05,1000,b,1000,taker_fee=.0006,daily_loss=10)["reason"]=="daily_risk_budget_insufficient"
+    assert assess(spec(200,.0001),"long",100.001,99,103,1000,.05,1000,b,1000,taker_fee=.0006)["reason"]=="stop_too_close_to_liquidation"
