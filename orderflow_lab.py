@@ -217,7 +217,7 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
             for symbol in MARKETS:
                 paper_candidates.extend(cross_candidates(by_key.get(("BITUNIX",symbol)),by_key.get(("BINANCE",symbol)),now))
         health={"ts":now,"run_id":run_id,"queue_depth":queue.qsize(),"mode":"provisional_paper" if enabled else "commissioning_data_only",
-            "paper_orders_enabled":enabled,"real_orders_enabled":False,"markets":len(markets),"expected_markets":8,
+            "paper_orders_enabled":enabled,"paper_risk_pct":RISK_TIERS[0],"real_orders_enabled":False,"markets":len(markets),"expected_markets":8,
             "fresh_trades":sum(s["trade_fresh"] for s in snapshots),"fresh_books":sum(bool(s.get("book") and s["book"]["fresh"]) for s in snapshots),
             "fresh_marks":sum(bool(s.get("mark") and 0<=now-s["mark"]["observed_ts"]<=MARK_MAX_AGE) for s in snapshots if s["venue"]=="BITUNIX"),
             "candidates_written":len(candidates),"paper_candidate_checks":len(paper_candidates),"evaluation_checks":evaluated,
@@ -228,7 +228,7 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
         if counts!=ledger_counts:
             log.info("OFLAB PAPER COMMITTED | states=%s",counts)
             ledger_counts=counts
-        events=[];profiles=[];paper_obs=[];last_flush=mono
+        events=[];profiles=[];paper_obs=[];last_flush=time.monotonic()
         if history:last_history=mono
         if mono-last_prune>=60:
             await asyncio.wait_for(loop.run_in_executor(executor,store.prune,now,raw_hours),timeout=20)
@@ -306,7 +306,7 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                     if m.venue=="BITUNIX":paper_obs.append({"kind":"gap","venue":"BITUNIX","symbol":m.symbol,"received":time.time(),"run_id":run_id})
                 log.warning("OFLAB INVALID EVENT | venue=%s symbol=%s",e.get("venue"),e.get("symbol"))
             finally:queue.task_done()
-        if len(events)>=MAX_BATCH or len(paper_obs)>=MAX_BATCH or time.monotonic()-last_flush>=(2 if paper_enabled() else FLUSH_SECONDS):await flush()
+        if len(events)>=MAX_BATCH or len(paper_obs)>=MAX_BATCH or time.monotonic()-last_flush>=FLUSH_SECONDS:await flush()
     await flush()
 
 async def main():
