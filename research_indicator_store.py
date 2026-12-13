@@ -58,7 +58,7 @@ def save_frame(db, symbol, frame, bar_end, values, now=None):
                  bar_end=excluded.bar_end,
                  payload=excluded.payload,
                  updated_ts=excluded.updated_ts
-               WHERE excluded.bar_end>=research_indicator_state.bar_end""",
+               WHERE excluded.bar_end>research_indicator_state.bar_end OR (excluded.bar_end=research_indicator_state.bar_end AND excluded.payload<>research_indicator_state.payload)""",
             (symbol, frame, bar_end, body, now),
         )
 
@@ -85,5 +85,5 @@ def save_frames(db, frames):
         for start in range(0,len(rows),200):
             chunk=rows[start:start+200]
             db.execute("INSERT INTO research_indicator_state VALUES "+",".join(["(?,?,?,?,?)"]*len(chunk))+
-                " ON CONFLICT(symbol,frame) DO UPDATE SET bar_end=excluded.bar_end,payload=excluded.payload,updated_ts=excluded.updated_ts WHERE excluded.bar_end>=research_indicator_state.bar_end",
+                " ON CONFLICT(symbol,frame) DO UPDATE SET bar_end=excluded.bar_end,payload=excluded.payload,updated_ts=excluded.updated_ts WHERE excluded.bar_end>research_indicator_state.bar_end OR (excluded.bar_end=research_indicator_state.bar_end AND excluded.payload<>research_indicator_state.payload)",
                 tuple(v for row in chunk for v in row))
