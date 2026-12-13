@@ -6,7 +6,9 @@ from decimal import Decimal, ROUND_DOWN
 import math
 from orderflow_core import MARKETS,number
 
-RISK_TIERS=(.0025,.005,.01)
+LEGACY_RISK_TIERS=(.0025,.005,.01)
+RISK_TIERS=(.05,)
+SUPPORTED_RISK_TIERS=LEGACY_RISK_TIERS+RISK_TIERS
 
 def contract(symbol,row,tiers,ts):
     if symbol not in MARKETS or row["symbol"]!=symbol or row["quote"]!="USDT": raise ValueError("Invalid contract")
@@ -40,11 +42,12 @@ def assess(spec,side,entry,stop,target,equity,risk,available,book,now,taker_fee=
     def reject(reason): return {"accepted":False,"reason":reason}
     if not spec or not spec.get("requested_supported"): return reject("unsupported_or_unverified_leverage")
     if not 0<=now-spec["observed_ts"]<=900: return reject("stale_contract")
-    if side not in ("long","short") or risk not in RISK_TIERS: return reject("invalid_risk")
+    if side not in ("long","short") or risk not in SUPPORTED_RISK_TIERS: return reject("invalid_risk")
     if taker_fee is None: return reject("fee_schedule_unverified")
     vals=(entry,stop,target,equity,available,taker_fee,slippage_bps,buffer_bps,reserved_risk,daily_loss)
     if not all(math.isfinite(v) for v in vals) or min(entry,stop,target,equity,available)<=0 or not 0<taker_fee<.01 or min(slippage_bps,buffer_bps,reserved_risk,daily_loss)<0: return reject("invalid_inputs")
-    if daily_loss>=equity*.02: return reject("daily_loss_limit")
+    daily_limit=equity*(.05 if risk==.05 else .02)
+    if daily_loss>=daily_limit: return reject("daily_loss_limit")
     if not book or not 0<=now-book["ts"]<=3 or book["spread_bps"]>4: return reject("stale_or_wide_book")
     sign=1 if side=="long" else -1
     if sign*(entry-stop)<=0 or sign*(target-entry)<=0: return reject("invalid_geometry")
@@ -55,7 +58,10 @@ def assess(spec,side,entry,stop,target,equity,risk,available,book,now,taker_fee=
     loss_per_unit=sign*(adverse_entry-adverse_stop)+taker_fee*(adverse_entry+adverse_stop)
     reward=sign*(target-adverse_entry)-taker_fee*(target+adverse_entry)-target*slippage_bps/10000
     if reward<loss_per_unit*1.2: return reject("net_reward_too_small")
-    budget=min(equity*risk,equity*.015-reserved_risk)
+    portfolio_cap=equity*(.05 if risk==.05 else .015)
+    budget=min(equity*risk,portfolio_cap-reserved_risk)
+    if risk==.05 and daily_loss>0 and budget>daily_limit-daily_loss+1e-9:
+        return reject("daily_risk_budget_insufficient")
     if budget<=0: return reject("correlated_portfolio_risk")
     qty=min(budget/loss_per_unit,available/(adverse_entry*(1/leverage+2*taker_fee)),spec["max_qty"])
     # Only round down, never enlarge an order to minimum size.
