@@ -116,6 +116,11 @@ def research_infrastructure_status():
             position_shadow["validation"]=comparison_summary(bus)
             watermarks=bus.mget([RESEARCH_WATERMARK_PREFIX+str(i) for i in range(worker_count)])
             position_shadow["watermark_comparison"]=[{"worker_id":i,**compare_watermark(json.loads(raw),position_shadow.get("primary_stream_watermarks",{}),time.time())} if raw and position_shadow.get("status")=="fresh" else {"worker_id":i,"status":"unavailable"} for i,raw in enumerate(watermarks)]
+            from native_mark_evidence import KEY as native_mark_key
+            mark_raw=bus.get(native_mark_key)
+            if mark_raw:
+                sample=json.loads(mark_raw)
+                native_marks={**sample,"status":"fresh" if 0<=time.time()-sample["as_of"]<=15 else "stale"}
             raw=bus.get("shortedge:bitunix_full_radar")
             if raw:
                 import json
