@@ -184,6 +184,14 @@ def run(path,now=None,limit=24,budget=30):
         return dict(counts)
     finally:db.close()
 
+def execution_quality(db,p):
+    from assistant_queries import _exists
+    from research_continuity import report
+    origins={}
+    if _exists(db,"research_fill_origin"):
+        origins={r["leg"]:json.loads(r["payload"]) for r in db.execute("SELECT leg,payload FROM research_fill_origin WHERE trade_id=?",(p["id"],))}
+    return {"continuity":report(db,p),"liquidity":{leg:origins.get(leg,{}).get("liquidity",{"status":"not_recorded"}) for leg in ("entry","exit")}}
+
 def trade_report(db,id):
     from assistant_queries import _exists
     if not _exists(db,"research_fill_audit"):return []
