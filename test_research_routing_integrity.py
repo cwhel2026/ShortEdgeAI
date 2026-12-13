@@ -234,3 +234,41 @@ def test_routing_index_matches_dynamic_worker_catalog(tmp_path):
     for frame in rebuilt.by_frame:
         assert rebuilt.by_frame[frame] == worker.routing_index.by_frame[frame]
     worker.db.close()
+
+def test_stateless_pump_cache_skips_only_unchanged_nonmatching_rules(tmp_path):
+    worker=DynamicWorker(str(tmp_path/"pump-cache.sqlite"))
+    spec={"direction":"short","entries":{"short":[{"feature":"rsi","frame":60,"op":">","value":70}]},
+          "stop_pct":.03,"target_pct":.06,"execution":{"market":"pump_swings","leverage":5}}
+    worker.activate("pump-cache",json.loads(canonical(spec)))
+    worker.refresh_catalog()
+    symbol="BINANCE:BTCUSDT"
+    ranks={"pump_swings":[symbol],"pump_swing_levels":{symbol:{"phase":"top_confirmed"}}}
+    features=_regime_features(120,rsi=25)
+    worker.observe(symbol,121.,100.,features,catalog_refreshed=True,market_ranks=ranks)
+    before=worker.entry_evaluations_total
+    assert before==1
+    worker.observe(symbol,122.,100.,features,catalog_refreshed=True,market_ranks=ranks)
+    assert worker.entry_evaluations_total==before
+    assert worker.pump_cached_skips==1
+    assert worker.db.execute("SELECT count(*) FROM dynamic_pending").fetchone()[0]==0
+    # Changed input is evaluated even within the same completed bar.
+    features=_regime_features(120,rsi=80)
+    worker.observe(symbol,123.,100.,features,catalog_refreshed=True,market_ranks=ranks)
+    assert worker.entry_evaluations_total==before+1
+    assert worker.db.execute("SELECT count(*) FROM dynamic_pending").fetchone()[0]==1
+    worker.db.close()
+
+def test_pump_reversal_route_does_not_resurrect_sleeping_strategy(tmp_path):
+    worker=DynamicWorker(str(tmp_path/"sleep-pump.sqlite"))
+    spec={"direction":"short","entries":{"short":[{"feature":"rsi","frame":60,"op":">","value":70}]},
+          "stop_pct":.03,"target_pct":.06,"execution":{"market":"pump_swings","leverage":5}}
+    worker.activate("sleep-pump",json.loads(canonical(spec)))
+    worker.refresh_catalog()
+    # Model the scheduler removing a capped strategy from its active index.
+    worker.routing_index=StrategyRoutingIndex()
+    symbol="BINANCE:BTCUSDT"
+    ranks={"pump_swings":[symbol],"pump_swing_levels":{symbol:{"phase":"top_confirmed"}}}
+    worker.observe(symbol,121.,100.,_regime_features(120,rsi=80),catalog_refreshed=True,market_ranks=ranks)
+    assert worker.entry_evaluations_total==0
+    assert worker.db.execute("SELECT count(*) FROM dynamic_pending").fetchone()[0]==0
+    worker.db.close()
