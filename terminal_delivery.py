@@ -34,6 +34,12 @@ def capture_paper(db,owner,now):
                 if p["hypothesis"].startswith("Bitunix native pilot of "):
                     p["strategy_name"]="BITUNIX NATIVE · "+p["strategy_name"]
                     p["native_paper"]=True
+                    if kind=="closed":
+                        # An unverified sampled-depth exit is still an observed
+                        # paper exit, not an independently executable fill.
+                        origin=db.execute("SELECT payload FROM research_fill_origin WHERE trade_id=? AND leg='exit'",(p["id"],)).fetchone() if _exists(db,"research_fill_origin") else None
+                        try:p["native_exit_depth"]=json.loads(origin[0]).get("native_exit_depth","unverified") if origin else "unverified"
+                        except (ValueError,TypeError,AttributeError):p["native_exit_depth"]="unverified"
                 p["account_return_pct"]=100*(p["account_balance"]/p["initial_balance"]-1)
                 p["leverage"]=p.get("leverage") or (definition.get("execution") or {}).get("leverage")
                 event_id=p["id"]+suffix
