@@ -515,6 +515,8 @@ async def production():
     try: logging.info("CANDLE RETENTION | removed=%s",cleanup.prune_old(time.time()))
     finally: cleanup.close()
     exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"]))
+    from research_liquidity import run as sample_books
+    liquidity=asyncio.create_task(sample_books(bus,os.environ["DATABASE_URL"]))
     backup_tasks=[]
     try:
         while True:
@@ -585,7 +587,7 @@ async def production():
             await asyncio.sleep(10)
     finally:
         watchdog.arm("shutdown",45)
-        if not await cancel_tasks([exits,*backup_tasks]): os._exit(1)
+        if not await cancel_tasks([exits,liquidity,*backup_tasks]): os._exit(1)
         await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks","shortedge:entry_feed_health")
         await bus.set("shortedge:active_venue","NONE")
         watchdog.stopped.set()
