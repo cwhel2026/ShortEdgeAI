@@ -177,3 +177,31 @@ def test_repeated_rejection_logging_is_periodic(pilot,monkeypatch,caplog):
             clock[0]=t
             w.ledger._log_rejection(sid,"position_limit")
     assert sum("ENTRY REJECTED" in r.message for r in caplog.records)==2
+
+def test_native_candle_parser_preserves_valid_closed_rows():
+    from native_paper import parse_chart_candles
+    def row(ts,**kw):
+        return {"time":ts*1000,"open":"1","high":"2","low":"0.5","close":"1.5","baseVol":"12","type":"LAST_PRICE",**kw}
+    payload={"code":0,"data":[row(120),row(60),row(180),row(90),row(0,high="0.1"),row(240,type="MARK_PRICE"),{"time":60000}]}
+    rows,rejected,received=parse_chart_candles(payload,60,180)
+    assert received==7
+    assert [r[0] for r in rows]==[60,120]
+    assert rows[0]==(60.,1.,2.,.5,1.5,12.)
+    assert rejected=={"incomplete_or_future":1,"invalid_timestamp_or_number":1,"invalid_ohlcv":1,"wrong_price_type":1,"malformed_row":1}
+    rows,rejected,_=parse_chart_candles({"code":"0","data":[row(60),row(60,close="1.1"),row(60),row(120)]},60,180)
+    assert [r[0] for r in rows]==[120] and rejected["conflicting_duplicate"]==1
+    with pytest.raises(ValueError):parse_chart_candles({"code":10001,"data":[]},60,180)
+
+def test_native_chart_candles_use_existing_table_without_ddl(tmp_path):
+    from candles import Candles
+    from terminal_charts import read_candles
+    path=str(tmp_path/"native_chart.sqlite")
+    store=Candles(path);store.close()
+    store=Candles(path,initialize=False)
+    try:
+        rows=[(60,1,2,.5,1.5,12),(120,1.5,2,.7,1.2,14)]
+        assert store.ingest("BITUNIX:SQDUSDT",60,rows,180)==2
+        assert store.ingest("BITUNIX:SQDUSDT",60,rows,180)==0
+        assert len(read_candles(store.db,"BITUNIX:SQDUSDT",60,180))==2
+        assert not read_candles(store.db,"BINANCE:SQDUSDT",60,180)
+    finally:store.close()
