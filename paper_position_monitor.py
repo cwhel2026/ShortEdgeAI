@@ -32,7 +32,10 @@ def mirror_enabled():
 # not suppress the original stream event. One Redis round trip per event.
 MIRROR_PUBLISH = """
 local result=redis.call('XADD',KEYS[1],'*',unpack(ARGV))
-local shadow=redis.pcall('XADD',KEYS[2],'MAXLEN','~',100000,'*',unpack(ARGV))
+local fields={unpack(ARGV)}
+table.insert(fields,'primary_stream');table.insert(fields,KEYS[1])
+table.insert(fields,'primary_event_id');table.insert(fields,result)
+local shadow=redis.pcall('XADD',KEYS[2],'MAXLEN','~',100000,'*',unpack(fields))
 if type(shadow)=='table' and shadow.err then
   redis.pcall('INCR',KEYS[3])
 end
