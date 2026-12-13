@@ -31,11 +31,17 @@ def ensure_schema(db,now=None):
     db.commit()
     return db.execute("SELECT activated_ts FROM native_funding_release WHERE id=?",("forward-v1",)).fetchone()[0]
 
+async def fetch_recent_settlements(client,symbol):
+    # Use the exchange's documented example request rather than an almost
+    # empty time range immediately after activation. Filter locally instead.
+    return await get_rows(client,"get_funding_rate_history",{"symbol":symbol,"limit":200})
+
 def parse_settlements(rows,after,now):
     """Reject conflicting or malformed responses, never interpret them as zero."""
-    if not isinstance(rows,list) or len(rows)>=200:
-        raise ValueError("Funding response invalid or potentially truncated")
+    if not isinstance(rows,list) or len(rows)>200:
+        raise ValueError("Funding response invalid")
     records={}
+    oldest=None
     for row in rows:
         try:
             ms=int(str(row["fundingTime"]))
@@ -45,11 +51,14 @@ def parse_settlements(rows,after,now):
                 raise ValueError("Invalid settlement")
         except (KeyError,TypeError,ValueError,InvalidOperation) as exc:
             raise ValueError("Invalid settlement row") from exc
+        oldest=ms/1000 if oldest is None else min(oldest,ms/1000)
         if not after<ms/1000<=now:continue
         pair=(mark,rate)
         if ms in records and records[ms]!=pair:
             raise ValueError("Conflicting settlement evidence")
         records[ms]=pair
+    if len(rows)==200 and (oldest is None or oldest>after):
+        raise ValueError("Funding response potentially truncated within forward window")
     return sorted((ms,*pair) for ms,pair in records.items())
 
 def record_settlements(db,symbol,rows,after,now):
@@ -130,15 +139,14 @@ async def run(bus,path):
                 counts={"settlements":0,"inserted":0,"conflicts":0,"ambiguous_boundaries":0,"failed":0}
                 for s in due:
                     try:
-                        # The documentation spells the start parameter starTime.
-                        rows=await get_rows(client,"get_funding_rate_history",{"symbol":s,"starTime":int(after*1000),"endTime":int(now*1000),"limit":200})
+                        rows=await fetch_recent_settlements(client,s)
                         result=await asyncio.to_thread(ingest,path,s,rows,after,now)
                         for k,v in result.items():counts[k]+=v
                         scanned[s]=now
                     except asyncio.CancelledError:raise
                     except Exception as exc:
                         counts["failed"]+=1
-                        log.warning("NATIVE FUNDING SAMPLE FAILED | symbol=%s type=%s",s,type(exc).__name__)
+                        log.warning("NATIVE FUNDING SAMPLE FAILED | symbol=%s type=%s reason=%s",s,type(exc).__name__,str(exc)[:200])
                     await asyncio.sleep(.3)
                 payload={"as_of":time.time(),"activated_ts":cutoff,"symbols":len(symbols),
                          "recently_polled":sum(now-t<=120 for t in scanned.values()),**counts,
