@@ -147,7 +147,7 @@ def test_api_requires_dashboard_token(tmp_path,monkeypatch):
     assert c.get("/research/orderflow/status?symbol=DOGEUSDT",headers=auth).status_code==422
     assert c.get("/research/orderflow/history?symbol=BTCUSDT",headers=auth).json()=={"rows":[]}
     s=c.get("/research/orderflow/strategies",headers=auth).json()
-    assert len(s["strategies"])==10 and not s["paper_orders_enabled"]
+    assert len(s["strategies"])==14 and not s["paper_orders_enabled"]
 
 
 def test_price_channel_distinguishes_reported_market_from_verified_mark():
@@ -181,3 +181,31 @@ def test_funding_response_dict_and_list():
     for rows in (row,[row]):
         x=asyncio.run(funding_observation(Client(rows),"BTCUSDT"))
         assert x["markPrice"]==100 and x["nextFundingTime"]==1770710400000
+
+
+def test_sequence_sweep_and_trap_distinct_and_causal():
+    from orderflow_clc import sequence_evidence
+    specs={s["confirmation"]:s for s in definitions()}
+    a={"low":100,"high":101,"close":100.5,"volume":100,"delta":0}
+    b={"low":99.8,"high":100.5,"close":100.1,"volume":150,"delta":-90}
+    c={"low":99.9,"high":100.6,"close":100.5,"volume":100,"delta":50}
+    x=sequence_evidence(specs["sell_sweep_reclaim"],a,b,c,.01)
+    assert x and x["level"]==100 and x["stop"]<99.8
+    assert sequence_evidence(specs["trapped_sellers"],a,b,c,.01) is None
+    trapped={**b,"close":99.9}
+    assert sequence_evidence(specs["trapped_sellers"],a,trapped,c,.01)
+    assert sequence_evidence(specs["sell_sweep_reclaim"],a,trapped,c,.01) is None
+    assert sequence_evidence(specs["trapped_sellers"],a,trapped,{**c,"delta":-50},.01) is None
+    assert sequence_evidence(specs["trapped_sellers"],a,trapped,{**c,"low":99.7},.01) is None
+    assert sequence_evidence(specs["trapped_sellers"],a,{**trapped,"volume":90},c,.01) is None
+
+def test_sequence_short_mirror():
+    from orderflow_clc import sequence_evidence
+    specs={s["confirmation"]:s for s in definitions()}
+    a={"high":100,"low":99,"close":99.5,"volume":100,"delta":0}
+    b={"high":100.2,"low":99.5,"close":100.1,"volume":150,"delta":90}
+    c={"high":100.1,"low":99.4,"close":99.5,"volume":100,"delta":-50}
+    x=sequence_evidence(specs["trapped_buyers"],a,b,c,.01)
+    assert x and x["level"]==100 and x["stop"]>100.2
+    assert sequence_evidence(specs["buy_sweep_reclaim"],a,b,c,.01) is None
+    assert sequence_evidence(specs["buy_sweep_reclaim"],a,{**b,"close":99.9},c,.01)
