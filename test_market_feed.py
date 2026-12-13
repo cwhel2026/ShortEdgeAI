@@ -169,3 +169,42 @@ def test_group_publisher_propagates_uncertain_delivery_without_replay():
             await group_publish_loop(queue,flush,batch_size=2)
         assert calls==[[1,2]]
     asyncio.run(check())
+
+
+def test_confirmed_cursor_hints_reduce_reads_without_bypassing_gap_checks():
+    import asyncio
+    from market_feed import PublishCursorCache
+    class Bus:
+        def __init__(self):self.calls=[];self.values={"A":"10","B":"20"}
+        async def mget(self,keys):
+            self.calls.append(keys)
+            return [self.values[k.rsplit(":",1)[1]] for k in keys]
+    async def check():
+        bus=Bus();cache=PublishCursorCache(ttl=2.)
+        row=lambda symbol,id:{"symbol":symbol,"id":str(id)}
+        rows=[row("A",11),row("B",21)]
+        assert await cache.cursors(bus,rows,100)=={"A":10,"B":20}
+        cache.confirmed(rows,[1,1])
+        assert await cache.cursors(bus,[row("A",12)],100.1)=={"A":11}
+        assert len(bus.calls)==1
+        # Other publisher may have already advanced authoritative Redis state.
+        bus.values["A"]="14"
+        assert await cache.cursors(bus,[row("A",15)],100.2)=={"A":14}
+        assert len(bus.calls)==2
+        cache.confirmed([row("A",15)],[0])
+        bus.values["A"]="16"
+        assert await cache.cursors(bus,[row("A",17)],100.3)=={"A":16}
+        assert len(bus.calls)==3
+        bus.values["B"]="21"
+        assert await cache.cursors(bus,[row("B",22)],103)=={"B":21}
+        assert len(bus.calls)==4
+    asyncio.run(check())
+
+def test_cursor_cache_never_advances_on_incomplete_acknowledgement():
+    import pytest
+    from market_feed import PublishCursorCache
+    cache=PublishCursorCache()
+    cache.values={"A":10}
+    with pytest.raises(RuntimeError):
+        cache.confirmed([{"symbol":"A","id":"11"}],[])
+    assert not cache.values
