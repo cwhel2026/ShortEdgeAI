@@ -31,11 +31,17 @@ def ensure_schema(db,now=None):
     db.commit()
     return db.execute("SELECT activated_ts FROM native_funding_release WHERE id=?",("forward-v1",)).fetchone()[0]
 
+async def fetch_recent_settlements(client,symbol):
+    # Use the exchange's documented example request rather than an almost
+    # empty time range immediately after activation. Filter locally instead.
+    return await get_rows(client,"get_funding_rate_history",{"symbol":symbol,"limit":200})
+
 def parse_settlements(rows,after,now):
     """Reject conflicting or malformed responses, never interpret them as zero."""
-    if not isinstance(rows,list) or len(rows)>=200:
-        raise ValueError("Funding response invalid or potentially truncated")
+    if not isinstance(rows,list) or len(rows)>200:
+        raise ValueError("Funding response invalid")
     records={}
+    oldest=None
     for row in rows:
         try:
             ms=int(str(row["fundingTime"]))
@@ -45,11 +51,14 @@ def parse_settlements(rows,after,now):
                 raise ValueError("Invalid settlement")
         except (KeyError,TypeError,ValueError,InvalidOperation) as exc:
             raise ValueError("Invalid settlement row") from exc
+        oldest=ms/1000 if oldest is None else min(oldest,ms/1000)
         if not after<ms/1000<=now:continue
         pair=(mark,rate)
         if ms in records and records[ms]!=pair:
             raise ValueError("Conflicting settlement evidence")
         records[ms]=pair
+    if len(rows)==200 and (oldest is None or oldest>after):
+        raise ValueError("Funding response potentially truncated within forward window")
     return sorted((ms,*pair) for ms,pair in records.items())
 
 def record_settlements(db,symbol,rows,after,now):
@@ -116,9 +125,13 @@ def ingest(path,symbol,rows,after,now):
     try:return record_settlements(db,symbol,rows,after,now)
     finally:db.close()
 
+def due_symbols(symbols,attempted,now,limit=4):
+    return sorted((s for s in symbols if now-attempted.get(s,0)>=60),
+                  key=lambda s:(attempted.get(s,0),s))[:limit]
+
 async def run(bus,path):
     cutoff=await asyncio.to_thread(initialize,path)
-    scanned={}
+    scanned={};attempted={}
     async with httpx.AsyncClient(timeout=4) as client:
         while True:
             try:
@@ -126,22 +139,25 @@ async def run(bus,path):
                 after=max(cutoff,now-WINDOW)
                 symbols=await asyncio.to_thread(discover,path,after)
                 scanned={s:t for s,t in scanned.items() if s in symbols}
-                due=sorted((s for s in symbols if now-scanned.get(s,0)>=60),key=lambda s:(scanned.get(s,0),s))[:4]
+                attempted={s:t for s,t in attempted.items() if s in symbols}
+                due=due_symbols(symbols,attempted,now)
                 counts={"settlements":0,"inserted":0,"conflicts":0,"ambiguous_boundaries":0,"failed":0}
                 for s in due:
+                    attempted[s]=now
                     try:
-                        # The documentation spells the start parameter starTime.
-                        rows=await get_rows(client,"get_funding_rate_history",{"symbol":s,"starTime":int(after*1000),"endTime":int(now*1000),"limit":200})
+                        rows=await fetch_recent_settlements(client,s)
                         result=await asyncio.to_thread(ingest,path,s,rows,after,now)
                         for k,v in result.items():counts[k]+=v
                         scanned[s]=now
                     except asyncio.CancelledError:raise
                     except Exception as exc:
                         counts["failed"]+=1
-                        log.warning("NATIVE FUNDING SAMPLE FAILED | symbol=%s type=%s",s,type(exc).__name__)
+                        reason=str(exc)[:200] if isinstance(exc,(ValueError,httpx.HTTPStatusError)) else "internal or transport error"
+                        log.warning("NATIVE FUNDING SAMPLE FAILED | symbol=%s type=%s reason=%s",s,type(exc).__name__,reason)
                     await asyncio.sleep(.3)
                 payload={"as_of":time.time(),"activated_ts":cutoff,"symbols":len(symbols),
-                         "recently_polled":sum(now-t<=120 for t in scanned.values()),**counts,
+                         "recently_polled":sum(now-t<=120 for t in scanned.values()),
+                         "recently_attempted":sum(now-t<=120 for t in attempted.values()),**counts,
                          "ledger_applied":False,"window_seconds":WINDOW}
                 await bus.set(KEY,json.dumps(payload),ex=90)
                 log.info("NATIVE FUNDING SETTLEMENTS | %s",json.dumps(payload))

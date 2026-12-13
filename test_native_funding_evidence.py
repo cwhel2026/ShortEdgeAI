@@ -40,3 +40,28 @@ def test_settlement_parse_rejects_conflicts_truncation_and_invalids():
     with pytest.raises(ValueError):parse_settlements([event(),event(rate=".002")],120,160)
     with pytest.raises(ValueError):parse_settlements([event(mark="NaN")],120,160)
     with pytest.raises(ValueError):parse_settlements([event()]*200,120,160)
+
+
+def test_recent_history_full_page_is_safe_only_if_it_reaches_cutoff():
+    rows=[event(1000+i*1000) for i in range(200)]
+    assert len(parse_settlements(rows,120,160))==40
+    with pytest.raises(ValueError):parse_settlements(rows,0,200)
+
+def test_poll_failure_cannot_starve_later_symbols():
+    from native_funding_evidence import due_symbols
+    symbols=list("ABCDEFGHI")
+    first=due_symbols(symbols,{},1000)
+    assert first==list("ABCD")
+    attempted={s:1000 for s in first}
+    assert due_symbols(symbols,attempted,1015)==list("EFGH")
+    attempted.update({s:1015 for s in "EFGH"})
+    assert due_symbols(symbols,attempted,1030)==["I"]
+
+def test_recent_history_request_uses_public_documented_shape():
+    import asyncio
+    from unittest.mock import AsyncMock,patch
+    from native_funding_evidence import fetch_recent_settlements
+    with patch("native_funding_evidence.get_rows",new_callable=AsyncMock) as call:
+        call.return_value=[]
+        assert asyncio.run(fetch_recent_settlements("client","BTCUSDT"))==[]
+        call.assert_awaited_once_with("client","get_funding_rate_history",{"symbol":"BTCUSDT","limit":200})

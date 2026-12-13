@@ -55,7 +55,9 @@ async def get_rows(client,endpoint,params=None):
     r=await client.get(BASE+endpoint,params=params)
     r.raise_for_status()
     payload=r.json()
-    if str(payload.get("code"))!="0" or not isinstance(payload.get("data"),list):raise ValueError("Invalid public data")
+    if not isinstance(payload,dict):raise ValueError("Unexpected public response shape")
+    if str(payload.get("code"))!="0":raise ValueError("Public API rejected request: code="+str(payload.get("code"))[:32]+" msg="+str(payload.get("msg",""))[:120])
+    if not isinstance(payload.get("data"),list):raise ValueError("Public API data is not a list")
     return payload["data"]
 
 async def run(bus,path):
