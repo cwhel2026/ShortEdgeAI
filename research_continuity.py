@@ -35,15 +35,18 @@ class Coverage:
             interval=(n,n,ts,ts)
         self.current[symbol]=interval
         self.dirty[symbol,interval[0]]=interval
+    def write_checkpoint(self):
+        if not self.dirty:return
+        rows=[(symbol,*row) for (symbol,_),row in sorted(self.dirty.items())]
+        for start in range(0,len(rows),150):
+            batch=rows[start:start+150]
+            self.db.execute("""INSERT INTO research_sequence_intervals VALUES """+",".join(["(?,?,?,?,?)"]*len(batch))+"""
+                ON CONFLICT(symbol,first_id) DO UPDATE SET last_id=excluded.last_id,last_ts=excluded.last_ts
+                WHERE excluded.last_id>research_sequence_intervals.last_id""",tuple(v for row in batch for v in row))
     def flush(self):
         if not self.dirty:return
-        rows=[(symbol,*row) for (symbol,_),row in self.dirty.items()]
         with self.db:
-            for start in range(0,len(rows),150):
-                batch=rows[start:start+150]
-                self.db.execute("""INSERT INTO research_sequence_intervals VALUES """+",".join(["(?,?,?,?,?)"]*len(batch))+"""
-                    ON CONFLICT(symbol,first_id) DO UPDATE SET last_id=excluded.last_id,last_ts=excluded.last_ts
-                    WHERE excluded.last_id>research_sequence_intervals.last_id""",tuple(v for row in batch for v in row))
+            self.write_checkpoint()
         self.dirty.clear()
 
 def report(db,p):
