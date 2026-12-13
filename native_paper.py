@@ -262,14 +262,44 @@ def chart_symbols(path,now):
             ORDER BY MAX(CASE WHEN p.exit_ts IS NULL THEN 1 ELSE 0 END) DESC,MAX(p.entry_ts) DESC LIMIT 80""",("BITUNIX:%",now-7200))]
     finally:db.close()
 
+def parse_chart_candles(payload,frame,end):
+    """Validate exchange LAST_PRICE candles individually, without inventing bars."""
+    from collections import Counter
+    if not isinstance(payload,dict) or str(payload.get("code"))!="0":
+        raise ValueError("Bitunix candle API code="+str(payload.get("code") if isinstance(payload,dict) else "invalid_payload")[:40])
+    data=payload.get("data")
+    if not isinstance(data,list):raise ValueError("Bitunix candle data is not a list")
+    rows={};rejected=Counter();conflicted=set()
+    for raw in data:
+        try:
+            if not isinstance(raw,dict):raise TypeError("row")
+            if raw.get("type","LAST_PRICE")!="LAST_PRICE":
+                rejected["wrong_price_type"]+=1;continue
+            t=float(raw["time"])/1000
+            o,h,l,c,v=(float(raw[k]) for k in ("open","high","low","close","baseVol"))
+            if not all(math.isfinite(x) for x in (t,o,h,l,c,v)) or t<0 or t%frame:
+                rejected["invalid_timestamp_or_number"]+=1;continue
+            if t+frame>end:
+                rejected["incomplete_or_future"]+=1;continue
+            if min(o,h,l,c)<=0 or l>min(o,c) or h<max(o,c) or v<0:
+                rejected["invalid_ohlcv"]+=1;continue
+            row=(t,o,h,l,c,v)
+            if t in conflicted:continue
+            if t in rows and rows[t]!=row:
+                conflicted.add(t);rows.pop(t);rejected["conflicting_duplicate"]+=1;continue
+            rows[t]=row
+        except (KeyError,TypeError,ValueError,OverflowError):
+            rejected["malformed_row"]+=1
+    return [rows[t] for t in sorted(rows)],dict(rejected),len(data)
+
 async def candle_loop(path):
     """Dedicated qualified LAST_PRICE history for native trade charts only."""
     import asyncio
     import httpx
     from candles import Candles
-    last={};last_report=0;inserted=0
+    last={};attempted={};last_report=0;inserted=0
     def ingest(symbol,frame,rows,end):
-        store=Candles(path)
+        store=Candles(path,initialize=False)
         try:return store.ingest(symbol,frame,rows,end)
         finally:store.close()
     async with httpx.AsyncClient(timeout=5) as client:
@@ -277,24 +307,30 @@ async def candle_loop(path):
             try:
                 now=time.time();symbols=await asyncio.to_thread(chart_symbols,path,now)
                 last={k:v for k,v in last.items() if k[0] in symbols}
-                candidates=[(s,f) for s in symbols for f in (60,300,900) if now-last.get((s,f),0)>=min(f,120)]
-                candidates.sort(key=lambda k:(last.get(k,0),k[1],k[0]))
+                attempted={k:v for k,v in attempted.items() if k[0] in symbols}
+                candidates=[(s,f) for s in symbols for f in (60,300,900)
+                    if now-last.get((s,f),0)>=min(f,120) and now-attempted.get((s,f),0)>=15]
+                # Prefer missing one-minute chart coverage, then oldest attempts.
+                candidates.sort(key=lambda k:(last.get(k,0)>0,attempted.get(k,0),k[1],k[0]))
                 for symbol,frame in candidates[:2]:
-                    last[symbol,frame]=now
-                    end=int(now//frame)*frame
+                    attempted[symbol,frame]=time.time()
+                    end=int(time.time()//frame)*frame
                     try:
                         r=await client.get("https://fapi.bitunix.com/api/v1/futures/market/kline",params={
                             "symbol":symbol.split(":")[1],"interval":{60:"1m",300:"5m",900:"15m"}[frame],
                             "endTime":int(end*1000),"limit":100,"type":"LAST_PRICE"})
                         r.raise_for_status();p=r.json()
-                        if str(p["code"])!="0":raise ValueError("Native candle response")
-                        rows=[]
-                        for row in p["data"]:
-                            if row.get("type","LAST_PRICE")!="LAST_PRICE":continue
-                            t=int(row["time"])/1000
-                            if t+frame<=end:rows.append((t,*(float(row[k]) for k in ("open","high","low","close","baseVol"))))
-                        inserted+=await asyncio.to_thread(ingest,symbol,frame,rows,end)
-                    except (httpx.HTTPError,ValueError,KeyError,TypeError):log.warning("NATIVE CANDLE UNAVAILABLE | symbol=%s frame=%d",symbol,frame)
+                        rows,rejected,received=parse_chart_candles(p,frame,end)
+                        if not rows:
+                            log.warning("NATIVE CANDLE EMPTY | symbol=%s frame=%d received=%d rejected=%s",symbol,frame,received,rejected)
+                        else:
+                            added=await asyncio.to_thread(ingest,symbol,frame,rows,end)
+                            inserted+=added
+                            last[symbol,frame]=time.time()
+                            log.info("NATIVE CANDLE INGEST | symbol=%s frame=%d received=%d valid=%d inserted=%d newest=%.0f rejected=%s",symbol,frame,received,len(rows),added,rows[-1][0],rejected)
+                    except asyncio.CancelledError:raise
+                    except Exception as exc:
+                        log.warning("NATIVE CANDLE UNAVAILABLE | symbol=%s frame=%d error=%s detail=%s",symbol,frame,type(exc).__name__,str(exc)[:240])
                     await asyncio.sleep(.4)
                 if now-last_report>=60:
                     log.info("NATIVE CHART CANDLES | markets=%d inserted=%d",len(symbols),inserted);last_report=now;inserted=0
