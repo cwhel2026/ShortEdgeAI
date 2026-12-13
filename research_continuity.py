@@ -64,3 +64,17 @@ def report(db,p):
     a=db.execute("SELECT 1 FROM research_sequence_intervals WHERE symbol=? AND first_id<=? AND last_id>=?",(p["symbol"],start,start)).fetchone()
     b=db.execute("SELECT 1 FROM research_sequence_intervals WHERE symbol=? AND first_id<=? AND last_id>=?",(p["symbol"],end,end)).fetchone()
     return {**base,"status":"gap_detected" if a and b else "coverage_incomplete","entry_id":str(start),"exit_id":str(end)}
+
+
+def report_open(db,p):
+    """Coverage since entry through latest persisted accepted ID, not wall time."""
+    import json
+    if not p["symbol"].startswith("BINANCE:"):return {"status":"unsupported_sequence"}
+    origin=db.execute("SELECT payload FROM research_fill_origin WHERE trade_id=? AND leg='entry'",(p["id"],)).fetchone()
+    start=ident(json.loads(origin[0]).get("exchange_trade_id")) if origin else None
+    if start is None:return {"status":"coverage_incomplete"}
+    latest=db.execute("SELECT first_id,last_id,last_ts FROM research_sequence_intervals WHERE symbol=? ORDER BY first_id DESC LIMIT 1",(p["symbol"],)).fetchone()
+    if not latest or latest["last_id"]<start:return {"status":"coverage_incomplete"}
+    interval=db.execute("SELECT last_id FROM research_sequence_intervals WHERE symbol=? AND first_id<=? AND last_id>=?",(p["symbol"],start,start)).fetchone()
+    if not interval:return {"status":"coverage_incomplete"}
+    return {"status":"gap_detected" if interval["last_id"]<latest["last_id"] else "contiguous_through_last_recorded_id","last_ts":latest["last_ts"]}
