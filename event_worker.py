@@ -274,6 +274,9 @@ def main():
     book_bus=redis.Redis.from_url(os.environ["REDIS_URL"],decode_responses=True,socket_timeout=.1,socket_connect_timeout=.1,retry_on_timeout=False)
     book_cache={}
     dynamic.book_lookup=lambda symbol:book_cache.get(symbol)
+    native_books={};native_contracts={}
+    dynamic.native_book_lookup=lambda symbol:native_books.get(symbol)
+    dynamic.native_contract_lookup=lambda symbol:native_contracts.get(symbol)
     from research_leases import PartitionLeaseManager, read_lease_status, worker_instance_id
     holder=worker_instance_id(shard)
     partition_id=shard.worker_id if shard.sharded else 0
@@ -433,6 +436,9 @@ def main():
                 open_symbols={r[0] for r in worker.db.execute("SELECT DISTINCT symbol FROM research_positions WHERE exit_ts IS NULL")}
                 pending_symbols={r[0] for r in dynamic.db.execute("SELECT DISTINCT symbol FROM dynamic_pending")}
                 research_symbols=research_universe(eligible,open_symbols,active_venue)
+                # Native intents can be created by a different source shard.
+                for s in pending_symbols:
+                    if s.startswith("BITUNIX:"):dynamic.pending_cache.pop(s,None)
                 catalog_refreshed=True
                 grouped={}
                 order=[]
@@ -451,6 +457,15 @@ def main():
                     for sym,raw in zip(wanted,samples):
                         if raw:book_cache[sym]=json.loads(raw)
                 except Exception:book_cache.clear()
+                native_books.clear();native_contracts.clear()
+                try:
+                    native_wanted=[s for s in order if s.startswith("BITUNIX:") and (s in pending_symbols or s in open_symbols)][:100]
+                    if native_wanted:
+                        raw=book_bus.mget(["shortedge:native_book:"+s for s in native_wanted]+["shortedge:native_contract:"+s for s in native_wanted])
+                        n=len(native_wanted)
+                        native_books.update({s:json.loads(v) for s,v in zip(native_wanted,raw[:n]) if v})
+                        native_contracts.update({s:json.loads(v) for s,v in zip(native_wanted,raw[n:]) if v})
+                except Exception:native_books.clear();native_contracts.clear()
                 # Repair active-universe frames independently of incoming
                 # ticks.  Previously a symbol with no ready frame was skipped
                 # and therefore never reached the refresh path, creating a
