@@ -20,7 +20,11 @@ def telegram_summary(data,mode="radar"):
         else:
             lines.append(f"Last {d.get('close','unavailable')} · POC {d.get('poc','unavailable')}")
             lines.append(f"VAH {d.get('vah','unavailable')} · VAL {d.get('val','unavailable')}")
-            lines.append(f"Spread {b.get('spread_bps','unavailable')} bps · {(s.get('clc') or {}).get('regime','unready')}")
+            spread=b.get("spread_bps")
+            spread_text=f"{spread:.4f}" if isinstance(spread,(int,float)) else "unavailable"
+            lines.append(f"Spread {spread_text} bps · {(s.get('clc') or {}).get('regime','unready')}")
+            if d and d.get("vah")==d.get("val"):
+                lines.append("Profile concentrated in one value-area bucket; level separation unready.")
         lines.append("")
     if mode=="setups":
         for c in data["candidates"][:5]:
