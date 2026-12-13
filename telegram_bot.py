@@ -24,7 +24,7 @@ def menu_keyboard(rows):
 
 # Keep each screen small enough to leave room for the conversation on a phone.
 MENU="⚡ TRADEHUB\n\nYour trading desk\n\n📈 Research · discover and compare strategies\n👀 Pump watch · track potential reversals\n🔴 Live trading · manage your Bitunix account\n\nChoose a workspace below."
-KEYBOARD=menu_keyboard([["🤖 Edge AI assistant"],["📌 Today","👀 Pump watch"],["📚 Research desk","🔴 Live trading"],["🧠 Strategy lab","🛠 System"]])
+KEYBOARD=menu_keyboard([["🤖 Edge AI assistant"],["📌 Today","👀 Pump watch"],["📚 Research desk","🔴 Live trading"],["🧠 Strategy lab","🛠 System"],["🌊 Order Flow Lab"]])
 LIVE_KEYBOARD=menu_keyboard([["📋 My live strategies","🎯 Strategies"],["💳 Check balance","🧾 Live fills (exchange)"],["⚙️ Live controls","🏠 Main menu"]])
 SECTION_MENUS={
     "📚 Research desk":("📚 RESEARCH DESK\n\nCompare paper performance, review swing shorts or reverse a strategy.\nReturns shown here are paper results.",menu_keyboard([["📈 Strategies","🧪 Paper trades"],["📉 Swing strategies","🏆 Swing leaderboard"],["🔄 Reverse strategy","🔄 Reverse leaderboard"],["🏆 Recreate top 5 24/7","🏠 Main menu"]])),
@@ -556,6 +556,22 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
+                    lab_modes={"📡 OF Market radar":"radar","🔎 OF Setups":"setups","⚙️ OF Risk":"risk","🛠 OF Health":"health","/oflab":"radar"}
+                    if raw=="🌊 Order Flow Lab" or raw in lab_modes:
+                        if owner!=chat:
+                            tg("sendMessage",{"chat_id":owner,"text":"Order Flow Lab is restricted to the project owner."})
+                            continue
+                        assistant_mode.discard(owner)
+                        lab_keyboard=menu_keyboard([["📡 OF Market radar","🔎 OF Setups"],["⚙️ OF Risk","🛠 OF Health"],["🏠 Main menu"]])
+                        try:
+                            from orderflow_ui import telegram_summary
+                            response=client.get(base+"/research/orderflow/status",headers=auth)
+                            response.raise_for_status()
+                            reply=telegram_summary(response.json(),lab_modes.get(raw,"radar"))
+                        except Exception:
+                            reply="Order Flow Lab data unavailable. No market or trade health claim can be made."
+                        tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":lab_keyboard})
+                        continue
                     if owner!=chat and (raw in ("🤖 Edge AI assistant","🧹 New conversation","❌ Cancel strategy draft","✅ Create suggested strategies") or owner in assistant_mode):
                         assistant_mode.discard(owner)
                         tg("sendMessage",{"chat_id":owner,"text":"Edge project assistant is restricted to the project owner."})
