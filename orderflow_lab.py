@@ -180,13 +180,27 @@ async def metadata(queue,stop):
 async def worker(queue,stop,store,executor,markets,specs,run_id):
     loop=asyncio.get_running_loop()
     events=[];profiles=[];marks={};stream_marks={};paper_obs=[];last_flush=last_history=last_report=last_prune=time.monotonic()
-    prev_counts={};ledger_counts={};evaluated=0;accepted=0;received=0;last_candidates={}
+    ledger_counts={};evaluated=0;accepted=0;received=0;last_candidates={}
+    inflight=None;submitted_at=0.;last_snapshot=0.;max_lag=0.;write_ms=0.
+    async def harvest(wait=False):
+        nonlocal inflight,ledger_counts,write_ms
+        if inflight is None:return
+        if not inflight.done() and not wait:
+            if time.monotonic()-submitted_at>25:raise TimeoutError("Order Flow Lab database commit deadline exceeded")
+            return
+        counts=await asyncio.wait_for(asyncio.shield(inflight),timeout=max(.1,25-(time.monotonic()-submitted_at)))
+        write_ms=(time.monotonic()-submitted_at)*1000
+        if counts!=ledger_counts:
+            log.info("OFLAB PAPER COMMITTED | states=%s",counts)
+            ledger_counts=counts
+        inflight=None
     raw_hours=int(os.getenv("OFLAB_RAW_RETENTION_HOURS","6"))
-    async def flush():
-        nonlocal events,profiles,paper_obs,ledger_counts,last_flush,last_history,last_prune,last_report,evaluated,accepted,received
+    async def flush(full=True):
+        nonlocal events,profiles,paper_obs,inflight,submitted_at,last_snapshot,last_flush,last_history,last_prune,last_report,evaluated,accepted,received,max_lag
+        if inflight is not None:raise RuntimeError("Overlapping lab writer")
         now=time.time();mono=time.monotonic()
         snapshots=[];candidates=[]
-        for (venue,symbol),market in markets.items():
+        for (venue,symbol),market in (markets.items() if full else ()):
             snap=market.snapshot(now)
             snap["run_id"]=run_id
             if venue=="BITUNIX":
@@ -213,30 +227,27 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
         by_key={(s["venue"],s["symbol"]):s for s in snapshots}
         enabled=paper_enabled()
         paper_candidates=[]
-        if enabled and queue.qsize()<500:
+        if full and enabled and queue.qsize()<500 and max_lag<=3:
             for symbol in MARKETS:
                 paper_candidates.extend(cross_candidates(by_key.get(("BITUNIX",symbol)),by_key.get(("BINANCE",symbol)),now))
-        health={"ts":now,"run_id":run_id,"queue_depth":queue.qsize(),"mode":"provisional_paper" if enabled else "commissioning_data_only",
+        health={"ts":now,"runtime_clock":True,"processing_lag_s":max_lag,"previous_write_ms":write_ms,"run_id":run_id,"queue_depth":queue.qsize(),"mode":"provisional_paper" if enabled else "commissioning_data_only",
             "paper_orders_enabled":enabled,"paper_risk_pct":RISK_TIERS[0],"real_orders_enabled":False,"markets":len(markets),"expected_markets":8,
             "fresh_trades":sum(s["trade_fresh"] for s in snapshots),"fresh_books":sum(bool(s.get("book") and s["book"]["fresh"]) for s in snapshots),
             "fresh_marks":sum(bool(s.get("mark") and 0<=now-s["mark"]["observed_ts"]<=MARK_MAX_AGE) for s in snapshots if s["venue"]=="BITUNIX"),
             "candidates_written":len(candidates),"paper_candidate_checks":len(paper_candidates),"evaluation_checks":evaluated,
             "raw_retention_hours":raw_hours}
-        history=mono-last_history>=15
-        # One worker owns one DB connection, with bounded statement timeouts.
-        counts=await asyncio.wait_for(loop.run_in_executor(executor,store.write,snapshots,events,candidates,profiles,health,history,paper_obs,paper_candidates),timeout=25)
-        if counts!=ledger_counts:
-            log.info("OFLAB PAPER COMMITTED | states=%s",counts)
-            ledger_counts=counts
-        events=[];profiles=[];paper_obs=[];last_flush=time.monotonic()
+        history=full and mono-last_history>=15
+        # Keep ingesting while a single bounded database batch commits.
+        # No subsequent batch may overtake it.
+        submitted_at=time.monotonic()
+        inflight=loop.run_in_executor(executor,store.write,snapshots,events,candidates,profiles,health,history,paper_obs,paper_candidates,full)
+        events=[];profiles=[];paper_obs=[];last_flush=submitted_at
+        if full:last_snapshot=submitted_at;max_lag=0.
         if history:last_history=mono
-        if mono-last_prune>=60:
-            await asyncio.wait_for(loop.run_in_executor(executor,store.prune,now,raw_hours),timeout=20)
-            last_prune=mono
-        if mono-last_report>=60:
+        if full and mono-last_report>=60:
             elapsed=mono-last_report
-            log.info("OFLAB HEALTH | fresh=%d/%d books=%d/4 marks=%d/4 queue=%d events_per_s=%.1f accepted=%d evaluations=%d mode=%s",
-                     health["fresh_trades"],8,health["fresh_books"],health["fresh_marks"],queue.qsize(),received/elapsed,accepted,evaluated,health["mode"])
+            log.info("OFLAB HEALTH | fresh=%d/%d books=%d/4 marks=%d/4 queue=%d events_per_s=%.1f accepted=%d evaluations=%d mode=%s lag_s=%.3f write_ms=%.1f",
+                     health["fresh_trades"],8,health["fresh_books"],health["fresh_marks"],queue.qsize(),received/elapsed,accepted,evaluated,health["mode"],health["processing_lag_s"],write_ms)
             for snap in snapshots:
                 log.info("OFLAB MARKET | venue=%s symbol=%s fresh=%s age=%s received=%d segment=%d gaps=%d",
                          snap["venue"],snap["symbol"],snap["trade_fresh"],
@@ -249,6 +260,8 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
         except TimeoutError:e=None
         if e:
             received+=1
+            observed=e.get("received",e.get("data",{}).get("observed_ts") if isinstance(e.get("data"),dict) else None)
+            if isinstance(observed,(int,float)):max_lag=max(max_lag,max(0.,time.time()-observed))
             try:
                 if e["kind"]=="reset":
                     for (v,s),m in markets.items():
@@ -306,8 +319,22 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                     if m.venue=="BITUNIX":paper_obs.append({"kind":"gap","venue":"BITUNIX","symbol":m.symbol,"received":time.time(),"run_id":run_id})
                 log.warning("OFLAB INVALID EVENT | venue=%s symbol=%s",e.get("venue"),e.get("symbol"))
             finally:queue.task_done()
-        if len(events)>=MAX_BATCH or len(paper_obs)>=MAX_BATCH or time.monotonic()-last_flush>=FLUSH_SECONDS:await flush()
+        await harvest()
+        # Bound memory during a slow commit; backpressure remains explicit.
+        if inflight is not None and (len(events)>=MAX_BATCH or len(paper_obs)>=MAX_BATCH):await harvest(wait=True)
+        if inflight is None:
+            now_mono=time.monotonic()
+            full=now_mono-last_snapshot>=FLUSH_SECONDS
+            active=ledger_counts.get("pending",0)+ledger_counts.get("open",0)>0
+            if full or len(events)>=MAX_BATCH or len(paper_obs)>=MAX_BATCH or (active and now_mono-last_flush>=.75):
+                await flush(full)
+            elif now_mono-last_prune>=60 and not active and queue.empty():
+                # Maintenance must not contend with active simulated positions.
+                await asyncio.wait_for(loop.run_in_executor(executor,store.prune,time.time(),raw_hours),timeout=20)
+                last_prune=now_mono
+    await harvest(wait=True)
     await flush()
+    await harvest(wait=True)
 
 async def main():
     path=os.environ["DATABASE_URL"]
