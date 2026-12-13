@@ -48,7 +48,7 @@ def trade_card(p,kind,lab=False,now=None):
     closed=kind=="closed";uncertain=kind=="uncertain"
     raw=p["symbol"];venue,_,symbol=raw.partition(":")
     if not symbol:symbol,venue=venue,"BITUNIX"
-    source="ORDER FLOW LAB" if lab else "PAPER RESEARCH"
+    source="ORDER FLOW LAB" if lab else "BITUNIX NATIVE PAPER" if p.get("native_paper") else "PAPER RESEARCH"
     pnl=p.get("net_pnl" if lab else "realized")
     side=str(p.get("side","unknown")).upper()
     icon="⚠️" if uncertain else ("🟢" if pnl>0 else "🔴" if pnl<0 else "⚪") if closed and pnl is not None else "🟢" if side=="LONG" else "🔴"
@@ -133,5 +133,5 @@ def queue_view(db,owner):
 def trade_buttons(id,lab=False):
     return {"inline_keyboard":[[{"text":"Trade review","callback_data":"t4:trade:"+id},{"text":"Strategy","callback_data":"t4:strategy:"+id}],[{"text":"📈 View trade chart","callback_data":"t4:chart:"+id},{"text":"Ask Edge","callback_data":"t4:ask:"+id}]]}
 def home_view():
-    rows=[("📊 Performance","performance","📚 Research","research"),("👀 Market radar","radar","🔴 Live trading","live"),("🌊 Order Flow Lab","lab","🧠 Edge AI","edge"),("🧪 Strategy lab","factory","🛠 System health","health"),("⚙ Notification settings","settings","📬 Delivery status","queue"),("📈 Chart Pro","chartpro","📊 Chart status","chartstatus")]
+    rows=[("📊 Performance","performance","📚 Research","research"),("👀 Market radar","radar","🔴 Live trading","live"),("🌊 Order Flow Lab","lab","🧠 Edge AI","edge"),("🧪 Strategy lab","factory","🛠 System health","health"),("⚙ Notification settings","settings","📬 Delivery status","queue"),("📈 Chart Pro","chartpro","📊 Chart status","chartstatus"),("🟩 Bitunix native","native","📌 Today","briefing")]
     return "<b>SHORT EDGE AI</b>\n<i>TERMINAL 4.0  /  PRIVATE RESEARCH DESK</i>\n━━━━━━━━━━━━━━━━━━━━\nChoose a workspace. Paper results and live execution are separate.",{"inline_keyboard":[[{"text":a,"callback_data":"t4:"+b},{"text":c,"callback_data":"t4:"+d}] for a,b,c,d in rows]}
