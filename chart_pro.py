@@ -4,9 +4,10 @@ import time
 import re
 import hashlib
 import logging
+import os
 from collections import OrderedDict
 from terminal_notifications import enqueue
-from terminal_charts import FRAMES,chart,candle_image,equity_chart,lab_image
+from terminal_charts import FRAMES,chart,candle_image,equity_chart,lab_image,comparison_chart,movers_chart
 
 log=logging.getLogger("chart.pro")
 CACHE=OrderedDict()
@@ -14,7 +15,7 @@ MAX_CACHE_BYTES=24*1024*1024
 MAX_CACHE_ITEMS=48
 CACHE_TTL=120
 CACHE_BYTES=0
-COMMANDS={"/chart","/equity","/flow","/labchart","/chartstatus"}
+COMMANDS={"/chart","/equity","/flow","/labchart","/chartstatus","/compare","/gainers","/losers","/heatmap"}
 LAB_MARKETS={"BTCUSDT","ETHUSDT","SOLUSDT","XRPUSDT"}
 
 def parse_command(raw):
@@ -26,6 +27,12 @@ def parse_command(raw):
     if cmd=="/chartstatus":
         if args:raise ValueError("Usage: /chartstatus")
         return {"type":"status"}
+    if cmd in ("/gainers","/losers","/heatmap"):
+        if args:raise ValueError("Usage: "+cmd)
+        return {"type":"movers","mode":cmd[1:]}
+    if cmd=="/compare":
+        if not 2<=len(args)<=5 or any(not re.fullmatch("[a-fA-F0-9]{6,64}",a) for a in args):raise ValueError("Usage: /compare ID1 ID2 [ID3 ID4 ID5]")
+        return {"type":"comparison","accounts":args}
     if cmd=="/equity":
         if len(args)!=1 or not re.fullmatch("[a-fA-F0-9]{6,64}",args[0]):raise ValueError("Usage: /equity strategy-ID")
         return {"type":"equity","account":args[0].lower()}
@@ -57,6 +64,10 @@ def request(db,owner,spec,now=None):
     if spec["type"]=="equity":
         from assistant_queries import _resolve
         spec["account"]=_resolve(db,spec["account"])
+    if spec["type"]=="comparison":
+        from assistant_queries import _resolve
+        spec["accounts"]=list(dict.fromkeys(_resolve(db,a) for a in spec["accounts"]))
+        if len(spec["accounts"])<2:raise ValueError("Choose at least two different strategies.")
     # Bound outstanding jobs and repeated requests. Urgent text notices are unaffected.
     if pending(db,owner)>=12 or pending(db)>=100:raise ValueError("Chart queue is busy. Try again shortly.")
     recent=db.execute("SELECT COUNT(*) FROM terminal_outbox WHERE category='manual_chart' AND owner=? AND created_ts>=?",(str(owner),now-60)).fetchone()[0]
@@ -92,6 +103,8 @@ def render(db,p):
             if kind=="market":image=candle_image(db,spec["symbol"],spec["frame"],cutoff,indicators=spec["indicators"])
             elif kind=="lab":image=lab_image(db,spec["symbol"],cutoff)
             elif kind=="equity":image=equity_chart(db,spec["account"],cutoff)
+            elif kind=="comparison":image=comparison_chart(db,spec["accounts"],cutoff)
+            elif kind=="movers":image=movers_chart(db,scanner_symbols(),cutoff,spec["mode"])
             else:raise ValueError("Unknown chart type")
         elif p.get("account"):image=equity_chart(db,p["account"],int(time.time()//30)*30)
         else:image=chart(db,p["trade"],p.get("lab",False),p.get("as_of"))
@@ -107,3 +120,16 @@ def status(db,owner):
     rows=db.execute("SELECT state,COUNT(*) AS n FROM terminal_outbox WHERE owner=? AND category IN ('charts','manual_chart') GROUP BY state",(str(owner),)).fetchall()
     counts={r["state"]:r["n"] for r in rows}
     return "CHART PRO / DELIVERY\n"+ "\n".join(k.title()+": "+str(counts.get(k,0)) for k in ("queued","sending","delivered","suppressed","failed","uncertain"))+"\n\nRendering is separate from urgent text alerts. Cache hits and render duration are recorded in worker logs."
+
+
+def scanner_symbols():
+    import redis
+    url=os.getenv("REDIS_URL")
+    if not url:return []
+    bus=redis.Redis.from_url(url,decode_responses=True,socket_timeout=2,socket_connect_timeout=2)
+    try:
+        raw=bus.get("shortedge:eligible_symbols")
+        rows=json.loads(raw) if raw else []
+        if not isinstance(rows,list):return []
+        return list(dict.fromkeys(s for s in rows if isinstance(s,str) and re.fullmatch(r"(BINANCE|MEXC|BITUNIX):[A-Z0-9]{2,35}",s)))[:40]
+    finally:bus.close()
