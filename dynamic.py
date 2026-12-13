@@ -90,6 +90,7 @@ class DynamicWorker:
         self.native_contract_lookup=lambda symbol:None
         self.native_accounts=set()
         self.native_seen={}
+        self.native_wait_reasons={}
         self.dirty_prices={}
         self.dirty_excursions={}
         self.open_cache={}
@@ -334,6 +335,7 @@ class DynamicWorker:
         from native_paper import enabled as native_enabled
         self.native_accounts={r[0] for r in self.db.execute("SELECT id FROM native_paper_accounts")}
         self.native_seen={id:t for id,t in self.native_seen.items() if time.time()-t<=60}
+        self.native_wait_reasons={id:reason for id,reason in self.native_wait_reasons.items() if id in self.native_seen}
         self.scan_sleeping=sleeping
         self.frame_index=index
         self.refresh_at=now+5
@@ -532,9 +534,14 @@ class DynamicWorker:
             if p["id"] in native_meta:
                 from native_paper import fill as native_fill,finish as native_finish
                 outcome=native_fill(self,p,native_meta[p["id"]],spec,symbol,ts,price,tick_fresh,trade_id)
-                if outcome in ("awaiting_native_tick","awaiting_native_book","awaiting_native_contract","claim_unavailable","wrong_venue"):continue
+                if outcome in ("awaiting_native_tick","awaiting_native_book","awaiting_native_contract","claim_unavailable","wrong_venue"):
+                    if self.native_wait_reasons.get(p["id"])!=outcome:
+                        self.native_wait_reasons[p["id"]]=outcome
+                        log.info("NATIVE PAPER WAIT | id=%s symbol=%s reason=%s tick_age=%.3fs signal_age=%.3fs",p["id"][:12],symbol,outcome,time.time()-ts,ts-p["ts"])
+                    continue
                 native_finish(self.db,p["id"],outcome)
                 self.native_seen.pop(p["id"],None)
+                self.native_wait_reasons.pop(p["id"],None)
                 self.pending_cache.pop(symbol,None);self.open_cache.pop(symbol,None)
                 if outcome=="filled":self.refresh_at=0
                 log.info("NATIVE PAPER ENTRY | id=%s strategy=%s symbol=%s outcome=%s signal_age=%.3fs",p["id"][:12],p["account_id"][:12],symbol,outcome,ts-p["ts"])
