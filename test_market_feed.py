@@ -102,3 +102,29 @@ def test_gap_recovery_is_bounded_and_rejects_partial_pages():
     assert asyncio.run(recover_binance_gap(Client(True),"BTCUSDT",1,1502))==[]
     c=Client()
     assert asyncio.run(recover_binance_gap(c,"BTCUSDT",1,2003))==[] and not c.calls
+
+
+def test_primary_incremental_supervisor_preserves_unchanged_group(monkeypatch):
+    import asyncio
+    import market_feed
+    async def check():
+        universe=["A","B"]
+        started=[];stopped=[]
+        async def monitor(venue,group,bus,watchdog):
+            started.append(tuple(group))
+            try:await asyncio.Future()
+            finally:stopped.append(tuple(group))
+        monkeypatch.setattr(market_feed,"monitor_group",monitor)
+        task=asyncio.create_task(market_feed.primary_subscription_loop("BINANCE",universe,None,None))
+        try:
+            await asyncio.sleep(.05)
+            universe.append("C")
+            await asyncio.sleep(.6)
+            assert ("A","B") in started and ("C",) in started
+            assert ("A","B") not in stopped
+            assert started.count(("A","B"))==1
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        assert set(stopped)=={("A","B"),("C",)}
+    asyncio.run(check())
