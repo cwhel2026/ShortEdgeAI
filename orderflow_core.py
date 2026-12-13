@@ -39,6 +39,13 @@ def parse(venue,msg):
                     "price":number(r["p"]),"qty":number(r["v"]),"side":side,
                     "id":str(r["id"]) if r.get("id") is not None else None,"published_ts":timestamp(msg["ts"])})
             return rows
+        if ch=="price":
+            r=msg["data"]
+            rate=float(r["fr"])
+            if not math.isfinite(rate):raise ValueError("Invalid funding rate")
+            return [{"kind":"stream_price","venue":venue,"symbol":symbol,"ts":timestamp(msg["ts"]),
+                "reported_market_price":number(r["mp"]),"index_price":number(r["ip"]),"funding_rate":rate,
+                "next_funding_ts":timestamp(r["nft"])}]
         if ch=="depth_book15":
             return [{"kind":"book","venue":venue,"symbol":symbol,"ts":timestamp(msg["ts"]),
                 "bids":msg["data"]["b"],"asks":msg["data"]["a"]}]
