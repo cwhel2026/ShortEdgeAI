@@ -102,7 +102,7 @@ def request_trade(db,owner,identifier,p,now=None):
     cutoff=trade.get("exit_ts") if p["kind"]=="closed" else trade["entry_ts"]
     if confirmed_open:cutoff=now
     with db:return enqueue(db,owner,"manual_chart",identifier+":"+str(int(now//5)),"",priority=1,
-        extra={"trade":trade,"lab":p.get("lab",False),"as_of":cutoff,"reply_to":p.get("reply_to")},now=now)
+        extra={"trade":trade,"lab":p.get("lab",False),"as_of":cutoff,"review_as_of":now if p["kind"]=="closed" else None,"reply_to":p.get("reply_to")},now=now)
 
 def request(db,owner,spec,now=None):
     now=time.time() if now is None else now
@@ -127,7 +127,7 @@ def cache_key(p):
     elif p.get("account"):value={"type":"equity","account":p["account"],"as_of":int(time.time()//30)*30}
     else:
         trade=p["trade"]
-        value={"type":"trade","lab":p.get("lab",False),"as_of":p.get("as_of"),
+        value={"type":"trade","lab":p.get("lab",False),"as_of":p.get("as_of"),"review_as_of":p.get("review_as_of"),
                "trade":{k:trade.get(k) for k in ("id","symbol","side","entry","stop","target","entry_ts","exit_ts","exit_price","realized","net_pnl","reason","entry_fee","exit_fee","qty","chart_snapshot","strategy_name","name","account_id")}}
     return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
 
@@ -151,7 +151,7 @@ def render(db,p):
             else:raise ValueError("Unknown chart type")
         elif p.get("account"):image=equity_chart(db,p["account"],int(time.time()//30)*30)
         else:
-            image=chart(db,p["trade"],p.get("lab",False),p.get("as_of"))
+            image=chart(db,p["trade"],p.get("lab",False),p.get("as_of"),review_as_of=p.get("review_as_of"))
             if image and not p.get("lab"):
                 from terminal_charts import append_integrity_panel
                 cutoff=p.get("as_of") or p["trade"].get("exit_ts") or p["trade"]["entry_ts"]
