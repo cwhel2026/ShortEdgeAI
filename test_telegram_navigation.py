@@ -53,3 +53,11 @@ def test_dashboard_does_not_claim_live_execution_when_disabled():
     assert "New entries paused: Yes" in text
     assert "Effective live flag: Off" in text
     assert "Worker route: Not armed" in text
+
+
+def test_poll_lock_key_is_token_specific_stable_signed_bigint():
+    from telegram_bot import polling_lock_key
+    key=polling_lock_key("test-token")
+    assert key==polling_lock_key("test-token")
+    assert key!=polling_lock_key("other-token")
+    assert -(2**63)<=key<2**63

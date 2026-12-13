@@ -317,11 +317,36 @@ def risk_dialog(store,owner,raw,now=None):
     sizing=("Legacy risk-based" if mode=="risk_based" else f"{float(d.get('sizing_value',0)):g}% of available account" if mode=="account_pct" else f"${float(d.get('sizing_value',0)):g} fixed USDT")
     return (f"Review live strategy settings\nStrategies selected: {len(d['strategies'])}\nIDs: {', '.join(x[:12] for x in d['strategies'])}\nPosition sizing: {sizing}\nAccount balance: fetched from Bitunix when saving\nRisk cap: {d['risk']:g}%\nDaily loss limit: {d['loss']:g}%\nLeverage: {d['leverage']:g}x\nPositions: {d['positions']:g}\n\nThese settings apply to every selected strategy. Shadow mode runs immediately (hypothetical). Live Bitunix orders require readiness + activation.",{"keyboard":[[{"text":"📊 Percentage of account"},{"text":"💵 Fixed USDT size"}],[{"text":"✅ Save strategy settings"}],[{"text":"❌ Cancel setup"}]],"resize_keyboard":True})
 
-def main():
-    # Single Telegram replica; start polling immediately.
-    poll()
+def polling_lock_key(token):
+    # Stable signed PostgreSQL bigint, never log the token or digest.
+    import hashlib
+    return int.from_bytes(hashlib.sha256(("shortedge:telegram:"+token).encode()).digest()[:8],"big",signed=True)
 
-def poll():
+def main():
+    from storage import connect
+    db=connect(os.environ["DATABASE_URL"])
+    try:
+        if not hasattr(db,"conn"):
+            # Local development uses one process.
+            poll()
+            return
+        key=polling_lock_key(os.environ["TELEGRAM_BOT_TOKEN"])
+        waited=False
+        while not db.execute("SELECT pg_try_advisory_lock(?)",(key,)).fetchone()[0]:
+            if not waited:logging.info("TELEGRAM POLLER WAITING | previous deployment owns lock")
+            waited=True
+            time.sleep(2)
+        logging.info("TELEGRAM POLLER OWNER | acquired")
+        def verify():
+            # A dead DB session invalidates the lock. Never keep polling.
+            try:db.execute("SELECT 1").fetchone()
+            except Exception:
+                logging.critical("TELEGRAM POLLER FENCE LOST | exiting")
+                os._exit(1)
+        poll(verify)
+    finally:db.close()
+
+def poll(verify_owner=lambda:None):
     logging.getLogger("httpx").setLevel(logging.CRITICAL)
     logging.getLogger("httpcore").setLevel(logging.CRITICAL)
     token=os.environ["TELEGRAM_BOT_TOKEN"]
@@ -333,6 +358,7 @@ def poll():
     offset=None
     with httpx.Client(timeout=40) as client:
         def tg(method,body):
+            verify_owner()
             response=client.post(url+method,json=body)
             if response.status_code==409:
                 logging.error("Telegram conflict: another polling instance or webhook is active. Ensure only one bot replica.")
@@ -381,6 +407,7 @@ def poll():
         api_failures=0
         api_down=False
         next_check=0
+        next_poll_health=0
         reverse_pending=None
         live_selection={}
         picker_sessions={}
@@ -462,7 +489,11 @@ def poll():
                     except Exception as exc: logging.warning("Connection notice check failed | type=%s",type(exc).__name__)
                     # Durable background lanes handle trade, live and health notices.
                 updates=tg("getUpdates",{"offset":offset,"timeout":25,"allowed_updates":["message","callback_query"]})
+                if time.monotonic()>=next_poll_health:
+                    logging.info("TELEGRAM POLL HEALTH | success=true updates=%d",len(updates))
+                    next_poll_health=time.monotonic()+60
                 for u in updates:
+                    verify_owner()
                     offset=u["update_id"]+1
                     callback=u.get("callback_query")
                     if callback:
