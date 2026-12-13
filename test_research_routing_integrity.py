@@ -238,7 +238,7 @@ def test_routing_index_matches_dynamic_worker_catalog(tmp_path):
 def test_stateless_pump_cache_skips_only_unchanged_nonmatching_rules(tmp_path):
     worker=DynamicWorker(str(tmp_path/"pump-cache.sqlite"))
     spec={"direction":"short","entries":{"short":[{"feature":"rsi","frame":60,"op":">","value":70}]},
-          "stop_pct":.03,"target_pct":.06,"execution":{"market":"pump_swings"}}
+          "stop_pct":.03,"target_pct":.06,"execution":{"market":"pump_swings","leverage":5}}
     worker.activate("pump-cache",json.loads(canonical(spec)))
     worker.refresh_catalog()
     symbol="BINANCE:BTCUSDT"
@@ -261,7 +261,7 @@ def test_stateless_pump_cache_skips_only_unchanged_nonmatching_rules(tmp_path):
 def test_pump_reversal_route_does_not_resurrect_sleeping_strategy(tmp_path):
     worker=DynamicWorker(str(tmp_path/"sleep-pump.sqlite"))
     spec={"direction":"short","entries":{"short":[{"feature":"rsi","frame":60,"op":">","value":70}]},
-          "stop_pct":.03,"target_pct":.06,"execution":{"market":"pump_swings"}}
+          "stop_pct":.03,"target_pct":.06,"execution":{"market":"pump_swings","leverage":5}}
     worker.activate("sleep-pump",json.loads(canonical(spec)))
     worker.refresh_catalog()
     # Model the scheduler removing a capped strategy from its active index.
