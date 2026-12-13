@@ -16,7 +16,7 @@ def runtime(db):
         if row:
             age=_age(row["collected_at"],now)
             payload=json.loads(row["payload"])
-            allowed=("throughput_eps","active_scanners","queue_depth","oldest_event_age_s","events_processed","last_processed","worker_id","worker_count")
+            allowed=("throughput_eps","active_scanners","queue_depth","live_oldest_event_age_s","history_retained","history_pending","live_pending","entry_ticks","entry_evaluations","eligible_markets","active_venue","events_processed","last_processed","worker_id","worker_count")
             out["execution_metrics"]={"observed_ts":row["collected_at"],"age_seconds":age,"fresh":age is not None and age<=60,
                 "metrics":{k:payload[k] for k in allowed if k in payload}}
     if _exists(db,"research_partition_leases"):
@@ -35,6 +35,12 @@ def runtime(db):
                 ranks=bus.get("shortedge:market_ranks")
                 out["market_feed"]={"active_venue":venue,"eligible_count":len(json.loads(symbols)) if symbols else None,
                     "rankings_available":bool(ranks),"eligibility_ttl_seconds":bus.ttl("shortedge:eligible_symbols")}
+                entry=bus.get("shortedge:entry_feed_health")
+                if entry:
+                    data=json.loads(entry)
+                    age=_age(data.get("published_at"),now)
+                    out["market_feed"]["entry_publications"]={"venue":data.get("venue"),"age_seconds":age,"fresh":age is not None and age<=90 and data.get("venue")==venue}
+                else: out["market_feed"]["entry_publications"]=None
                 count=max(1,min(100,int(os.environ.get("RESEARCH_WORKER_COUNT","1"))))
                 workers=list_heartbeats(bus,count)
                 out["worker_heartbeats"]={"expected":count,"observed":len(workers),"workers":[

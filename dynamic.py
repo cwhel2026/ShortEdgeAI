@@ -113,6 +113,7 @@ class DynamicWorker:
         self.needed_feature_frames=set(FRAMES)
         self.last_bars={}
         self.refresh_at=0
+        self.entry_evaluations_total=0
         self.regime_counts=defaultdict(int)
         self.opportunities={}
         self.report_at=time.monotonic()
@@ -669,6 +670,7 @@ class DynamicWorker:
                 continue
             counts=self.evaluation_counts.setdefault(account[:12],{"evaluated":0,"occupied":0,"stale":0,"missing":0,"no_match":0,"signals":0,"awaiting_capacity":0})
             counts["evaluated"]+=1
+            self.entry_evaluations_total+=1
             created=self.reverse_created.get(account)
             if created is not None and ts<created:
                 continue

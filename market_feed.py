@@ -128,7 +128,7 @@ async def recover_binance_gap(client,symbol,previous,next_id):
     if any(a["ts"]>b["ts"] for a,b in zip(result,result[1:])): return []
     return result
 
-async def collect_group(venue,group,bus):
+async def collect_group(venue,group,bus,entry_watchdog=None):
     url=("wss://fstream.binance.com/market/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
     async with connect(url,open_timeout=45,ping_interval=None,max_queue=256) as ws:
         if venue=="MEXC":
@@ -143,8 +143,9 @@ async def collect_group(venue,group,bus):
         pending=[]
         flush_at=time.monotonic()
         next_recovery=0.
+        last_health=0.
         async def flush():
-            nonlocal next_recovery
+            nonlocal next_recovery,last_health
             if not pending: return
             publish=pending
             if venue=="BINANCE":
@@ -180,7 +181,11 @@ async def collect_group(venue,group,bus):
                         pipe.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],stream,row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
                     else:
                         pipe.xadd(stream,row)
-                await pipe.execute()
+                results=await pipe.execute()
+            if entry_watchdog is not None and any(result and row.get("recovered")!="1" and abs(time.time()-row["ts"])<=30 for row,result in zip(publish,results)):
+                if entry_watchdog.published() and time.monotonic()-last_health>=10:
+                    await bus.set("shortedge:entry_feed_health",json.dumps({"venue":venue,"published_at":time.time()}),ex=90)
+                    last_health=time.monotonic()
             pending.clear()
         try:
             while True:
@@ -332,12 +337,12 @@ def exposed_symbols(path):
         return {row[0] for row in db.execute("SELECT symbol FROM research_positions WHERE exit_ts IS NULL UNION SELECT symbol FROM paper_positions WHERE exit_ts IS NULL")}
     finally: db.close()
 
-async def monitor_group(venue,group,bus):
+async def monitor_group(venue,group,bus,entry_watchdog=None):
     await asyncio.sleep(0.5)
     while True:
-        try: await collect_group(venue,group,bus)
+        try: await collect_group(venue,group,bus,entry_watchdog)
         except Exception as exc:
-            logging.warning("EXIT FEED RETRY | venue=%s reason=%s",venue,str(exc))
+            logging.warning("%s FEED RETRY | venue=%s reason=%s","ENTRY" if entry_watchdog else "EXIT",venue,str(exc))
             await asyncio.sleep(5)
 
 async def exit_monitor(bus,path):
@@ -500,6 +505,10 @@ async def production():
     import os
     from redis.asyncio import Redis
     bus=Redis.from_url(os.environ["REDIS_URL"])
+    from entry_feed_health import EntryWatchdog,cancel_tasks,entry_health_loop
+    watchdog=EntryWatchdog()
+    watchdog.start()
+    await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks","shortedge:entry_feed_health")
     await bus.set("shortedge:active_venue","NONE")
     from candles import Candles
     cleanup=Candles(os.environ["DATABASE_URL"])
@@ -511,6 +520,8 @@ async def production():
         while True:
             for venue in ("BINANCE","MEXC"):
                 tasks=[]
+                watchdog.last_tick=None
+                watchdog.arm("subscription_startup",180)
                 try:
                     await probe(venue)
                     bitunix_eligible=await bitunix_universe()
@@ -522,6 +533,7 @@ async def production():
                     await bus.set("shortedge:active_venue",venue)
                     tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus,os.environ["DATABASE_URL"])))
                     tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus,os.environ["DATABASE_URL"])))
+                    tasks.append(asyncio.create_task(entry_health_loop(bus,venue,watchdog)))
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
                     # Pump-watch candidates must receive native Bitunix ticks even
                     # while Binance remains the primary candle provider.
@@ -534,15 +546,20 @@ async def production():
                     if reference_symbols:
                         logging.info("BITUNIX PUMP REFERENCE | markets=%d",len(reference_symbols))
                     for i in range(0,len(universe),50):
-                        tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus)))
+                        tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus,watchdog)))
                         await asyncio.sleep(2)
                     tasks.append(asyncio.create_task(warm_loop(venue,universe,os.environ["DATABASE_URL"])))
                     # Keep a separate MEXC candle cache warm while Binance is
                     # primary; it is consulted only when Binance readiness fails.
                     if venue=="BINANCE":
                         try:
-                            backup_universe=intersect_universe("MEXC",await discover("MEXC"),await bitunix_universe())
-                            if not backup_tasks or backup_tasks[-1].done():
+                            backup_universe=intersect_universe("MEXC",await discover("MEXC"),{s.replace("_","") for s in universe})
+                            if backup_tasks and not backup_tasks[-1].done():
+                                if not await cancel_tasks(backup_tasks):
+                                    logging.critical("BACKUP WARMER TEARDOWN TIMEOUT")
+                                    os._exit(1)
+                            backup_tasks.clear()
+                            if not backup_tasks:
                                 backup_tasks.append(asyncio.create_task(
                                     warm_loop("MEXC",backup_universe,os.environ["DATABASE_URL"])
                                 ))
@@ -558,17 +575,20 @@ async def production():
                 except Exception as exc:
                     logging.warning("FEED FAILED | venue=%s reason=%s",venue,str(exc))
                 finally:
-                    await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks")
+                    watchdog.arm("subscription_teardown",45)
+                    await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks","shortedge:entry_feed_health")
                     await bus.set("shortedge:active_venue","NONE")
-                    for task in tasks: task.cancel()
-                    await asyncio.gather(*tasks,return_exceptions=True)
+                    if not await cancel_tasks(tasks):
+                        logging.critical("ENTRY TEARDOWN TIMEOUT | venue=%s; restarting collector",venue)
+                        os._exit(1)
+                    watchdog.arm("between_sessions",180)
             await asyncio.sleep(10)
     finally:
-        exits.cancel()
-        for task in backup_tasks:
-            task.cancel()
-        await asyncio.gather(exits,*backup_tasks,return_exceptions=True)
+        watchdog.arm("shutdown",45)
+        if not await cancel_tasks([exits,*backup_tasks]): os._exit(1)
+        await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks","shortedge:entry_feed_health")
         await bus.set("shortedge:active_venue","NONE")
+        watchdog.stopped.set()
         await bus.aclose()
 
 if __name__=="__main__":
