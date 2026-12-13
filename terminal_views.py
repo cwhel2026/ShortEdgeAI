@@ -125,6 +125,18 @@ def health_view(db,owner):
 
 def view(db,owner,action):
     if action=="home":return home_view()
+    if action=="chartpro":
+        return title("📈 CHART PRO")+"\n━━━━━━━━━━━━━━━━━━━━\nRecorded market charts, equity and order flow.\n\n/chart BTC 15m ema rsi\n/chart MEXC:BTC 5m\n/flow BTC\n/equity strategy-ID\n/compare ID1 ID2\n/heatmap · /gainers · /losers\n\nUnqualified market symbols default to Binance. No substitute prices.",keyboard([[("BTC 15m","pro:btc"),("ETH 15m","pro:eth")],[("SOL flow","pro:solflow"),("BTC flow","pro:btcflow")],[("Heatmap","pro:heatmap"),("Gainers","pro:gainers"),("Losers","pro:losers")],[("Chart status","chartstatus"),("Settings","settings")]])
+    if action=="chartstatus":
+        from chart_pro import status
+        return esc(status(db,owner)),keyboard([[("Refresh","chartstatus"),("Chart Pro","chartpro")]])
+    if action.startswith("pro:"):
+        from chart_pro import parse_command,request
+        cmds={"btc":"/chart BTC 15m ema","eth":"/chart ETH 15m ema","solflow":"/flow SOL","btcflow":"/flow BTC","heatmap":"/heatmap","gainers":"/gainers","losers":"/losers"}
+        cmd=cmds.get(action[4:])
+        if not cmd:raise ValueError("Unknown chart selection")
+        request(db,owner,parse_command(cmd))
+        return title("CHART REQUESTED")+"\n"+esc(cmd)+"\nOnly matching stored observations are used.",keyboard([[("Chart Pro","chartpro")]])
     if action=="settings":return settings_view(db,owner)
     if action=="queue":return queue_view(db,owner),keyboard([[("Refresh","queue"),("Settings","settings")]])
     if action=="performance":return rankings(db)
@@ -151,13 +163,15 @@ def view(db,owner,action):
         if act=="trade":return trade_review(db,owner,id)
         if act=="strategy":return lab_profile(db,p["trade"]) if p.get("lab") else profile(db,p["trade"]["account_id"])
         if act=="chart":
-            with db:enqueue(db,owner,"manual_chart",id+":"+str(int(time.time()//30)),"",priority=1,extra={"trade":p["trade"],"lab":p.get("lab",False),"as_of":p["trade"].get("exit_ts") if p["kind"]=="closed" else p["trade"]["entry_ts"]})
+            from chart_pro import request_trade
+            request_trade(db,owner,id,p)
             return title("CHART REQUESTED")+"\nA separate chart worker will use only matching recorded observations.",keyboard()
         if act=="ask":
             t=p["trade"];return {"ask":"Review this recorded "+("Order Flow Lab provisional" if p.get("lab") else "paper")+" trade, without changing any settings. Strategy "+str(t.get("strategy") if p.get("lab") else t.get("account_id"))+"; trade "+str(t["id"])+"; symbol "+str(t["symbol"])+"; side "+str(t["side"])+"; entry "+num(t.get("entry"))+"; stop "+num(t.get("stop"))+"; target "+num(t.get("target"))+"; exit "+num(t.get("exit_price"))+"; recorded reason "+str(t.get("reason","unknown"))[:160]+". Use authoritative records where available."}
     if action.startswith("equity:"):
         sid=_resolve(db,action.split(":",1)[1])
-        with db:enqueue(db,owner,"manual_chart","equity:"+sid+":"+str(int(time.time()//30)),"",priority=1,extra={"account":sid})
+        from chart_pro import request
+        request(db,owner,{"type":"equity","account":sid})
         return title("EQUITY CHART REQUESTED")+"\nOnly recorded non-stale equity snapshots are used.",keyboard()
     if action.startswith("askprofile:"):
         sid=_resolve(db,action.split(":",1)[1])

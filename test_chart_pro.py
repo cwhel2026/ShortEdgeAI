@@ -1,0 +1,93 @@
+import io
+import json
+import time
+import pytest
+import httpx
+from PIL import Image
+from storage import connect
+from terminal_notifications import ensure,enqueue,claim,toggle,prefs
+from terminal_charts import read_candles,ema_points,rsi_points,candle_image,lab_image,comparison_chart,chart
+import chart_pro
+from terminal_delivery import send_result
+
+@pytest.fixture
+def db(tmp_path):
+    db=connect(str(tmp_path/"chart.sqlite"))
+    ensure(db)
+    db.execute("CREATE TABLE historical_candles(symbol TEXT,frame INTEGER,ts REAL,open REAL,high REAL,low REAL,close REAL,volume REAL)")
+    for i in range(40):
+        for symbol in ("BINANCE:BTCUSDT","MEXC:BTCUSDT"):
+            p=100+i*.2
+            db.execute("INSERT INTO historical_candles VALUES(?,?,?,?,?,?,?,?)",(symbol,60,i*60,p,p+1,p-1,p+.3,100+i))
+    db.commit()
+    yield db
+    db.close()
+
+def test_commands_explicit_venue_and_reject_invalid():
+    assert chart_pro.parse_command("/chart BTC 1m ema rsi")=={"type":"market","symbol":"BINANCE:BTCUSDT","frame":60,"indicators":["ema","rsi"]}
+    assert chart_pro.parse_command("/chart MEXC:BTC 5m")["symbol"]=="MEXC:BTCUSDT"
+    assert chart_pro.parse_command("/flow XRP")["symbol"]=="XRPUSDT"
+    assert chart_pro.parse_command("/heatmap")["mode"]=="heatmap"
+    assert chart_pro.parse_command("/compare abcdef 123456")["accounts"]==["abcdef","123456"]
+    for raw in ("/chart DOGE 10m","/chart BTC 1m fake","/flow DOGE","/chart OTHER:BTC 5m","/equity nope"):
+        with pytest.raises(ValueError):chart_pro.parse_command(raw)
+    assert chart_pro.parse_command("hello") is None
+
+def test_venue_and_as_of_and_real_png(db):
+    assert read_candles(db,"BITUNIX:BTCUSDT",60,1800)==[]
+    rows=read_candles(db,"BINANCE:BTCUSDT",60,1800)
+    assert len(rows)==30 and rows[-1]["ts"]==1740
+    assert all(r["ts"]+60<=1800 for r in rows)
+    p={"symbol":"BINANCE:BTCUSDT","side":"short","entry":105,"stop":109,"target":100,"entry_ts":1700,"exit_ts":1850,"exit_price":99}
+    image=Image.open(io.BytesIO(chart(db,p,False,1800)))
+    assert image.size==(1440,1060)
+    assert chart(db,{**p,"entry_ts":1900},False,1800) is None
+    assert chart(db,{**p,"symbol":"BITUNIX:BTCUSDT"},False,1800) is None
+    assert candle_image(db,p["symbol"],60,1800,indicators=("ema","rsi")).startswith(b"\x89PNG")
+
+def test_indicators_restart_after_gap(db):
+    rows=read_candles(db,"BINANCE:BTCUSDT",60,2400)
+    rows=rows[:25]+rows[26:]
+    a=ema_points(rows,60);b=rsi_points(rows,60)
+    assert a[24] is not None and b[24] is not None
+    assert a[25] is None and b[25] is None
+
+def test_cache_and_capacity(db,monkeypatch):
+    chart_pro.CACHE.clear();monkeypatch.setattr(chart_pro,"CACHE_BYTES",0)
+    spec={"type":"market","symbol":"BINANCE:BTCUSDT","frame":60,"indicators":[],"as_of":1800}
+    first=chart_pro.render(db,{"chart_pro":spec})
+    assert first
+    monkeypatch.setattr(chart_pro,"candle_image",lambda *a,**k:pytest.fail("cache not reused"))
+    assert chart_pro.render(db,{"chart_pro":spec})==first
+    for i in range(8):
+        chart_pro.request(db,"owner",chart_pro.parse_command("/chart BTC 1m"),now=1800+i*5)
+    with pytest.raises(ValueError):chart_pro.request(db,"owner",chart_pro.parse_command("/chart BTC 1m"),now=1840)
+    assert chart_pro.pending(db,"owner")==8
+    chart_pro.CACHE.clear()
+
+def test_delivered_photo_is_linked_to_trade(db):
+    p={"symbol":"BINANCE:BTCUSDT","side":"long","entry":104,"stop":100,"target":109,"entry_ts":1780}
+    with db:enqueue(db,"owner","charts","photo","",now=1800,extra={"trade":p,"as_of":1800,"reply_to":42,"kind":"entry"})
+    row=claim(db,1800,chart_lane=True)
+    class Client:
+        def post(self,url,**kw):
+            assert url.endswith("sendPhoto")
+            assert json.loads(kw["data"]["reply_parameters"])["message_id"]==42
+            assert kw["files"]["photo"][1].startswith(b"\x89PNG")
+            return httpx.Response(200,json={"ok":True,"result":{"message_id":43}})
+    send_result(db,Client(),"https://example.invalid/",row)
+    assert db.execute("SELECT state FROM terminal_outbox WHERE id=?",(row["id"],)).fetchone()[0]=="delivered"
+
+def test_preferences_can_disable_one_chart_kind(db):
+    toggle(db,"owner","chart_entry",False)
+    assert not prefs(db,"owner")["chart_entry"] and prefs(db,"owner")["chart_exit"]
+    with db:enqueue(db,"owner","charts","photo","",now=1800,extra={"kind":"entry"})
+    class Client:
+        def post(self,*a,**k):pytest.fail("Disabled image sent")
+    row=claim(db,1800,chart_lane=True)
+    send_result(db,Client(),"https://example.invalid/",row)
+    assert db.execute("SELECT state FROM terminal_outbox WHERE id=?",(row["id"],)).fetchone()[0]=="suppressed"
+
+def test_lab_missing_and_equity_missing(db):
+    assert lab_image(db,"BTCUSDT",1800) is None
+    assert comparison_chart(db,["a","b"],1800) is None

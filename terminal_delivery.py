@@ -158,17 +158,22 @@ def send_result(db,client,url,row):
     if category!="live" and category in PREFS and not prefs(db,owner)[category]:
         finish(db,id,"suppressed");return 0
     chart_job=category in ("charts","manual_chart")
+    if category=="charts" and p.get("kind") in ("entry","closed") and not prefs(db,owner).get("chart_entry" if p["kind"]=="entry" else "chart_exit",True):
+        finish(db,id,"suppressed");return 0
     try:
         if chart_job:
-            from terminal_charts import chart,equity_chart
-            image=equity_chart(db,p["account"]) if p.get("account") else chart(db,p["trade"],p.get("lab",False),p.get("as_of"))
+            from chart_pro import render
+            image=render(db,p)
             if image is None:
                 if category=="manual_chart":
                     response=client.post(url+"sendMessage",json={"chat_id":owner,"text":"Chart unavailable: insufficient matching recorded observations. No substitute prices used."})
                 else:
                     finish(db,id,"suppressed",error="insufficient matching chart observations");return 0
             else:
-                response=client.post(url+"sendPhoto",data={"chat_id":owner,"caption":"SHORT EDGE AI · recorded market/equity evidence","disable_notification":"true"},files={"photo":("evidence.png",image,"image/png")})
+                photo={"chat_id":owner,"caption":"SHORT EDGE AI  |  CHART PRO","disable_notification":"true"}
+                if p.get("reply_to"):
+                    photo["reply_parameters"]=json.dumps({"message_id":int(p["reply_to"]),"allow_sending_without_reply":True})
+                response=client.post(url+"sendPhoto",data=photo,files={"photo":("chart-pro.png",image,"image/png")})
         else:
             body={"chat_id":owner,"text":p["text"],"parse_mode":"HTML","link_preview_options":{"is_disabled":True},"disable_notification":category not in ("live","critical")}
             if p.get("trade"):body["reply_markup"]=trade_buttons(id,p.get("lab",False))
@@ -195,8 +200,14 @@ def send_result(db,client,url,row):
         result=data.get("result") or {}
         finish(db,id,"delivered",result.get("message_id"),live_notice_id=p.get("live_notice_id"))
         log.info("TERMINAL DELIVERED | category=%s id=%s latency_s=%.2f",category,id,time.time()-row["event_ts"])
-        if not chart_job and p.get("trade") and p.get("kind") in ("entry","closed") and prefs(db,owner)["charts"]:
-            with db:enqueue(db,owner,"charts",id,"",priority=20,extra={"trade":p["trade"],"lab":p.get("lab",False),"as_of":row["event_ts"]})
+        if not chart_job and p.get("trade") and p.get("kind") in ("entry","closed"):
+            from chart_pro import pending
+            settings=prefs(db,owner)
+            option="chart_entry" if p["kind"]=="entry" else "chart_exit"
+            if settings["charts"] and settings.get(option,True):
+                if pending(db)<100:
+                    with db:enqueue(db,owner,"charts",id,"",priority=20,extra={"trade":p["trade"],"lab":p.get("lab",False),"as_of":row["event_ts"],"reply_to":result.get("message_id"),"kind":p["kind"]})
+                else:log.warning("CHART PRO BACKPRESSURE | automatic image omitted; text delivered")
         return 0
     finish(db,id,"failed" if 400<=response.status_code<500 else "uncertain",error="Telegram status "+str(response.status_code))
     return 0
