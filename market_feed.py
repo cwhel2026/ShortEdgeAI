@@ -121,21 +121,32 @@ return 1
 MAX_GAP_RECOVERY_TICKS=2000
 # Preserve the previous long-run budget of one REST page per two seconds,
 # but permit a small bounded burst when several symbols reconnect together.
-GAP_BUDGET_KEY="shortedge:binance_gap_page_budget:v2"
+GAP_BUDGET_KEY="shortedge:binance_gap_page_budget:v3"
 GAP_PAGE_BUDGET="""
 local stamp=redis.call('TIME')
 local now=tonumber(stamp[1])+tonumber(stamp[2])/1000000
-local saved=redis.call('HMGET',KEYS[1],'tokens','at')
-local tokens=tonumber(saved[1]) or 4
-local at=tonumber(saved[2]) or now
-tokens=math.min(4,tokens+math.max(0,now-at)*0.5)
+local saved=redis.call('HMGET',KEYS[1],'tokens','reserved','at')
+local at=tonumber(saved[3]) or now
+local elapsed=math.max(0,now-at)
+local tokens=math.min(2,(tonumber(saved[1]) or 2)+elapsed*0.25)
+local reserved=math.min(2,(tonumber(saved[2]) or 2)+elapsed*0.25)
 local cost=tonumber(ARGV[1])
+local priority=ARGV[2]=='1'
 local allowed=0
-if cost>=1 and cost<=2 and tokens>=cost then
-    tokens=tokens-cost
-    allowed=1
+if cost>=1 and cost<=2 then
+    if priority and reserved>=cost then
+        reserved=reserved-cost
+        allowed=1
+    elseif tokens>=cost then
+        tokens=tokens-cost
+        allowed=1
+    elseif priority and tokens+reserved>=cost then
+        tokens=tokens-(cost-reserved)
+        reserved=0
+        allowed=1
+    end
 end
-redis.call('HSET',KEYS[1],'tokens',tokens,'at',math.max(at,now))
+redis.call('HSET',KEYS[1],'tokens',tokens,'reserved',reserved,'at',math.max(at,now))
 redis.call('EXPIRE',KEYS[1],60)
 return allowed
 """
@@ -144,10 +155,10 @@ def gap_page_cost(previous,current):
     missing=current-previous-1
     return (missing+999)//1000 if 1<=missing<=MAX_GAP_RECOVERY_TICKS else 0
 
-async def reserve_gap_pages(bus,previous,current):
+async def reserve_gap_pages(bus,previous,current,exposed=False):
     cost=gap_page_cost(previous,current)
     if not cost:return False
-    return bool(await bus.eval(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,cost))
+    return bool(await bus.eval(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,cost,"1" if exposed else "0"))
 
 async def recover_binance_gap(client,symbol,previous,next_id):
     """All-or-nothing contiguous aggregate-ID repair, with a total time budget."""
@@ -294,37 +305,45 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                 publish_latency.observe("cursor_read",(time.monotonic()-cursor_started)*1000)
                 publish=[]
                 repair_deadline=time.monotonic()+2.
+                # Discover gaps first, then allocate repair attempts to open
+                # positions before scanner-only markets. Publish in original order.
+                gaps=[]
+                for index,row in enumerate(pending):
+                    symbol=row["symbol"];old=cursors[symbol];current=int(row["id"])
+                    if old is not None and current>int(old)+1:gaps.append((index,symbol,int(old),current))
+                    if old is None or current>int(old):cursors[symbol]=current
+                exposed=set(getattr(bus,"exposure_symbols",()))
+                repairs={}
                 repair_attempts=0
-                for row in pending:
-                    symbol=row["symbol"]; old=cursors[symbol]; current=int(row["id"])
-                    if old is not None and current>int(old)+1:
-                        recovered=[]
-                        reason="too_large"
-                        if gap_page_cost(int(old),current):
-                            reason="batch_budget"
-                            if repair_attempts<2 and time.monotonic()<repair_deadline:
-                                repair_attempts+=1
-                                reason="shared_page_budget"
-                                recovery_started=time.monotonic()
-                                try:
-                                    async with asyncio.timeout(max(.001,repair_deadline-time.monotonic())):
-                                        if await reserve_gap_pages(bus,int(old),current):
-                                            reason="incomplete_response"
-                                            async with httpx.AsyncClient(timeout=2) as client:
-                                                recovered=await recover_binance_gap(client,symbol.split(":",1)[1],int(old),current)
-                                except Exception:
-                                    reason="recovery_failed_or_timed_out"
-                                    logging.warning("PRICE GAP RECOVERY FAILED | symbol=%s",symbol)
-                                finally:
-                                    publish_latency.observe("gap_recovery",(time.monotonic()-recovery_started)*1000)
-                        if recovered and recovered[-1]["ts"]<=row["ts"]:
-                            publish.extend(recovered)
-                            logging.info("PRICE GAP RECOVERED | symbol=%s ticks=%d",symbol,len(recovered))
-                        else:
-                            if recovered:reason="timestamp_order"
-                            logging.warning("PRICE GAP UNRESOLVED | symbol=%s previous=%s next=%d reason=%s",symbol,old,current,reason)
+                for index,symbol,old,current in sorted(gaps,key=lambda g:(g[1] not in exposed,g[0])):
+                    recovered=[]
+                    reason="too_large"
+                    if gap_page_cost(old,current):
+                        reason="batch_budget"
+                        if repair_attempts<2 and time.monotonic()<repair_deadline:
+                            repair_attempts+=1
+                            reason="shared_page_budget"
+                            recovery_started=time.monotonic()
+                            try:
+                                async with asyncio.timeout(max(.001,repair_deadline-time.monotonic())):
+                                    if await reserve_gap_pages(bus,old,current,symbol in exposed):
+                                        reason="incomplete_response"
+                                        async with httpx.AsyncClient(timeout=2) as client:
+                                            recovered=await recover_binance_gap(client,symbol.split(":",1)[1],old,current)
+                            except Exception:
+                                reason="recovery_failed_or_timed_out"
+                                logging.warning("PRICE GAP RECOVERY FAILED | symbol=%s",symbol)
+                            finally:
+                                publish_latency.observe("gap_recovery",(time.monotonic()-recovery_started)*1000)
+                    if recovered and recovered[-1]["ts"]<=pending[index]["ts"]:
+                        repairs[index]=recovered
+                        logging.info("PRICE GAP RECOVERED | symbol=%s ticks=%d exposed=%s",symbol,len(recovered),symbol in exposed)
+                    else:
+                        if recovered:reason="timestamp_order"
+                        logging.warning("PRICE GAP UNRESOLVED | symbol=%s previous=%s next=%d reason=%s exposed=%s",symbol,old,current,reason,symbol in exposed)
+                for index,row in enumerate(pending):
+                    publish.extend(repairs.get(index,()))
                     publish.append(row)
-                    if old is None or current>int(old): cursors[symbol]=current
             pipeline_started=time.monotonic()
             async with bus.pipeline(transaction=False) as pipe:
                 from research_partition import publish_worker_count, live_stream_for_symbol
@@ -873,6 +892,7 @@ async def production():
     try: logging.info("CANDLE RETENTION | removed=%s",cleanup.prune_old(time.time()))
     finally: cleanup.close()
     exposure_cache=await asyncio.to_thread(exposed_symbols,os.environ["DATABASE_URL"])
+    bus.exposure_symbols=exposure_cache
     exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"],exposure_cache))
     from research_liquidity import run as sample_books
     liquidity=asyncio.create_task(sample_books(bus,os.environ["DATABASE_URL"]))
