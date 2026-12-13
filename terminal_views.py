@@ -120,7 +120,7 @@ def view(db,owner,action):
     if action=="settings":return settings_view(db,owner)
     if action=="queue":return queue_view(db,owner),keyboard([[("Refresh","queue"),("Settings","settings")]])
     if action=="performance":return rankings(db)
-    if action=="health":return health_view(db,owner)
+    if action in ("health","incident"):return health_view(db,owner)
     if action=="briefing":
         from assistant_analytics import performance,format_report
         return title("PERFORMANCE BRIEFING")+"\n"+esc(format_report(performance(db,"today"))),keyboard([[("Rankings","performance")]])
