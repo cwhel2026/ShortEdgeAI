@@ -161,6 +161,49 @@ async def group_publish_loop(queue,flush,batch_size=512,flush_interval=.05):
         await flush(batch)
         if closing:return
 
+class PublishCursorCache:
+    """Short-lived hints only. Redis Lua remains the authoritative dedup gate.
+
+    Each socket owns its cache. A rejected publish invalidates its hint;
+    gaps or expiry force an authoritative read. Never advance on an
+    exception/uncertain delivery. Reconnect starts with an empty cache.
+    """
+    def __init__(self,ttl=2.):
+        self.ttl=ttl
+        self.values={}
+        self.read_at={}
+        self.reads=0
+        self.hits=0
+    async def cursors(self,bus,rows,now):
+        first={}
+        for row in rows:first.setdefault(row["symbol"],int(row["id"]))
+        refresh=[]
+        for symbol,identifier in first.items():
+            old=self.values.get(symbol)
+            if (symbol not in self.values or now-self.read_at.get(symbol,float("-inf"))>=self.ttl
+                    or old is None or identifier>old+1 or identifier<=old):
+                refresh.append(symbol)
+            else:self.hits+=1
+        if refresh:
+            values=await bus.mget(["shortedge:trade_cursor:"+s for s in refresh])
+            for symbol,value in zip(refresh,values):
+                self.values[symbol]=int(value) if value is not None else None
+                self.read_at[symbol]=now
+            self.reads+=len(refresh)
+        return {s:self.values.get(s) for s in first}
+    def confirmed(self,rows,results):
+        if len(rows)!=len(results):
+            self.values.clear();self.read_at.clear()
+            raise RuntimeError("Incomplete publish acknowledgement")
+        for row,result in zip(rows,results):
+            symbol=row["symbol"]
+            if result==1:
+                # Do not extend the last authoritative read deadline.
+                self.values[symbol]=int(row["id"])
+            else:
+                self.values.pop(symbol,None)
+                self.read_at.pop(symbol,None)
+
 async def collect_group(venue,group,bus,entry_watchdog=None):
     url=("wss://fstream.binance.com/market/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
     async with connect(url,open_timeout=45,ping_interval=None,max_queue=256) as ws:
@@ -176,13 +219,17 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
         queue=asyncio.Queue(maxsize=4096)
         next_recovery=0.
         last_health=0.
+        cursor_cache=PublishCursorCache()
+        from execution_metrics import LatencyWindow
+        publish_latency=LatencyWindow()
         async def flush(pending):
             nonlocal next_recovery,last_health
             if not pending: return
             publish=pending
             if venue=="BINANCE":
-                symbols=list(dict.fromkeys(row["symbol"] for row in pending))
-                cursors=dict(zip(symbols,await bus.mget(["shortedge:trade_cursor:"+s for s in symbols])))
+                cursor_started=time.monotonic()
+                cursors=await cursor_cache.cursors(bus,pending,cursor_started)
+                publish_latency.observe("cursor_read",(time.monotonic()-cursor_started)*1000)
                 publish=[]
                 for row in pending:
                     symbol=row["symbol"]; old=cursors[symbol]; current=int(row["id"])
@@ -192,11 +239,14 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                             # Share the recovery budget across all collector groups.
                             if await bus.set("shortedge:binance_gap_recovery_budget","1",nx=True,ex=2):
                                 next_recovery=time.monotonic()+2
+                                recovery_started=time.monotonic()
                                 try:
                                     async with httpx.AsyncClient(timeout=2) as client:
                                         recovered=await recover_binance_gap(client,symbol.split(":",1)[1],int(old),current)
                                 except Exception:
                                     logging.warning("PRICE GAP RECOVERY FAILED | symbol=%s",symbol)
+                                finally:
+                                    publish_latency.observe("gap_recovery",(time.monotonic()-recovery_started)*1000)
                         if recovered and recovered[-1]["ts"]<=row["ts"]:
                             publish.extend(recovered)
                             logging.info("PRICE GAP RECOVERED | symbol=%s ticks=%d",symbol,len(recovered))
@@ -204,6 +254,7 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                             logging.warning("PRICE GAP UNRESOLVED | symbol=%s previous=%s next=%d",symbol,old,current)
                     publish.append(row)
                     if old is None or current>int(old): cursors[symbol]=current
+            pipeline_started=time.monotonic()
             async with bus.pipeline(transaction=False) as pipe:
                 from research_partition import publish_worker_count, live_stream_for_symbol
                 shard_count=publish_worker_count()
@@ -218,6 +269,8 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                     else:
                         enqueue_tick(pipe,stream,row,mirror)
                 results=await pipe.execute()
+            publish_latency.observe("redis_pipeline",(time.monotonic()-pipeline_started)*1000)
+            if venue=="BINANCE":cursor_cache.confirmed(publish,results)
             if entry_watchdog is not None and any(result and row.get("recovered")!="1" and abs(time.time()-row["ts"])<=30 for row,result in zip(publish,results)):
                 if entry_watchdog.published() and time.monotonic()-last_health>=10:
                     await bus.set("shortedge:entry_feed_health",json.dumps({"venue":venue,"published_at":time.time()}),ex=90)
@@ -231,6 +284,9 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                     raise RuntimeError("Trade publisher stopped unexpectedly")
                 if time.monotonic()-report>=30:
                     logging.info("LIVE GROUP | venue=%s subscribed=%d active=%d trades=%d publish_queue=%d",venue,len(group),len(active),received,queue.qsize())
+                    logging.info("COLLECTOR PUBLISH STAGES | venue=%s cursor_reads=%d cursor_hits=%d timings=%s",venue,cursor_cache.reads,cursor_cache.hits,publish_latency.snapshot())
+                    cursor_cache.reads=cursor_cache.hits=0
+                    publish_latency.clear()
                     report=time.monotonic()
                     received=0
                     active.clear()
