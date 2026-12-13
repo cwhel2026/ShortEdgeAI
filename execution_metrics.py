@@ -14,8 +14,8 @@ def ensure_schema(db):
     db.commit()
 
 
-def write_metrics(db, payload, now=None):
-    ensure_schema(db)
+def write_metrics(db, payload, now=None, initialize=True):
+    if initialize:ensure_schema(db)
     now = now or time.time()
     body = json.dumps(payload, sort_keys=True, allow_nan=False)
     with db:
@@ -27,7 +27,9 @@ def write_metrics(db, payload, now=None):
 
 
 def read_metrics(db):
-    ensure_schema(db)
+    # Dashboard reads do not require DDL against a hot production table.
+    from db_indexes import _table_exists
+    if not _table_exists(db,"execution_runtime_metrics"):return None
     row = db.execute(
         "SELECT collected_at,payload FROM execution_runtime_metrics WHERE id=1"
     ).fetchone()
