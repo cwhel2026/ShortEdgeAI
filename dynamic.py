@@ -77,6 +77,16 @@ def opportunity_score(features,ts):
         score=max(score,min(50,20*ret/atr)+min(30,10*max(0,volume-1))+min(20,abs(features.get(("rsi",frame),50)-50)*.4))
     return round(score,2)
 
+def diagnostic_due(cache,key,state,now,interval=30,limit=4096):
+    """Log state transitions immediately; bound repeated diagnostics and memory."""
+    previous=cache.get(key)
+    if previous is not None and previous[0]==state and now-previous[1]<interval:
+        return False
+    if key not in cache and len(cache)>=limit:
+        cache.pop(next(iter(cache)))
+    cache[key]=(state,now)
+    return True
+
 class DynamicWorker:
     def __init__(self,path,notional=100,buffered=False):
         self.ledger=UniversalLedger(path)
@@ -91,6 +101,7 @@ class DynamicWorker:
         self.native_accounts=set()
         self.native_seen={}
         self.native_wait_reasons={}
+        self.pump_diagnostics={}
         self.dirty_prices={}
         self.dirty_excursions={}
         self.open_cache={}
@@ -581,7 +592,8 @@ class DynamicWorker:
                 limit_entry=float(pump_levels.get("limit_entry",0) or 0)
                 if pump_limit and limit_entry>0 and price < limit_entry:
                     if ts-p["ts"] <= 3600:
-                        log.info("PAPER LIMIT ARMED | strategy=%s symbol=%s entry=%.8g current=%.8g age=%.1fs",p["account_id"][:12],symbol,limit_entry,price,ts-p["ts"])
+                        if diagnostic_due(self.pump_diagnostics,("limit",p["id"]),limit_entry,time.monotonic()):
+                            log.info("PAPER LIMIT ARMED | strategy=%s symbol=%s entry=%.8g current=%.8g age=%.1fs",p["account_id"][:12],symbol,limit_entry,price,ts-p["ts"])
                         self.record_reverse_activity(p["account_id"],symbol,ts,"limit_wait")
                         continue
                     outcome="limit_expired"
@@ -777,7 +789,7 @@ class DynamicWorker:
             pump_trigger=(pump_track
                 and pump_phase in ("top_confirmed","slowing")
                 and (execution.get("pump_target","half_retrace") in ("half_retrace","fixed")))
-            if pump_track:
+            if pump_track and diagnostic_due(self.pump_diagnostics,("watch",account,symbol),(pump_phase,execution.get("pump_target"),side),time.monotonic()):
                 log.info("PUMP WATCH CHECK | strategy=%s symbol=%s phase=%s target=%s rule_side=%s",
                          account[:12],symbol,pump_phase,execution.get("pump_target"),side)
             # The pump phase is an additional gate, never a substitute for
