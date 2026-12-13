@@ -1,0 +1,182 @@
+"""Bitunix-native paper pilot. No private API, no live order submission."""
+import hashlib
+import json
+import logging
+import math
+import os
+import time
+from decimal import Decimal,ROUND_DOWN
+log=logging.getLogger(__name__)
+FEE=.0006
+SLIPPAGE=.0005
+MAX_SPREAD_BPS=30
+PILOT_LIMIT=7
+
+def enabled():
+    return os.getenv("BITUNIX_NATIVE_PAPER_ENABLED","true").lower()=="true"
+
+def native_symbol(symbol):
+    return "BITUNIX:"+symbol.split(":",1)[-1].replace("_","").upper()
+
+def ensure(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS native_paper_accounts(
+        id TEXT PRIMARY KEY,parent_id TEXT NOT NULL UNIQUE,created_ts REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS native_paper_intents(
+        id TEXT PRIMARY KEY,account_id TEXT NOT NULL,signal_symbol TEXT NOT NULL,execution_symbol TEXT NOT NULL,
+        signal_ts REAL NOT NULL,created_ts REAL NOT NULL,expires_ts REAL NOT NULL,stop_pct REAL NOT NULL,target_pct REAL NOT NULL,
+        definition TEXT NOT NULL,status TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS native_paper_pending_idx ON native_paper_intents(status,expires_ts,execution_symbol)")
+    db.commit()
+
+def is_native(db,account):
+    from assistant_queries import _exists
+    return _exists(db,"native_paper_accounts") and db.execute("SELECT 1 FROM native_paper_accounts WHERE id=?",(account,)).fetchone() is not None
+
+def provision(path):
+    """Owner-approved bounded initial cohort. Never replenish or reset it automatically."""
+    if not enabled():return []
+    from dynamic import DynamicWorker
+    from cohort_scan import cohort_rows
+    from factory import canonical
+    w=DynamicWorker(path)
+    try:
+        db=w.db
+        db.execute("CREATE TABLE IF NOT EXISTS native_paper_release(id TEXT PRIMARY KEY,created_ts REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS forward_admissions(id TEXT PRIMARY KEY,admitted_ts REAL NOT NULL)")
+        db.commit()
+        created=[]
+        with db:
+            cur=db.execute("INSERT INTO native_paper_release VALUES(?,?) ON CONFLICT DO NOTHING",("pilot-v1",time.time()))
+            if not cur.rowcount:return []
+            for row in cohort_rows(db):
+                if len(created)>=PILOT_LIMIT:break
+                if row["paused"] or row["retired"] or not row["registered"]:continue
+                parent=row["id"];spec=json.loads(row["definition"]);cfg=spec.setdefault("execution",{})
+                if cfg.get("market")=="pump_swings" or cfg.get("pricing")=="bitunix" or spec.get("reverse_of"):continue
+                cfg["pricing"]="bitunix";body=canonical(spec);sid=hashlib.sha256(body.encode()).hexdigest()
+                # Never repurpose an existing strategy/account, including a live binding.
+                if db.execute("SELECT 1 FROM strategy_registry WHERE id=? UNION SELECT 1 FROM research_accounts WHERE id=?",(sid,sid)).fetchone():continue
+                now=time.time()
+                db.execute("INSERT INTO strategy_registry VALUES(?,?,?,?,?)",(sid,parent,body,"Bitunix native pilot of "+parent[:12],now))
+                db.execute("INSERT INTO research_accounts VALUES(?,?,?,?)",(sid,1000,1000,1000))
+                db.execute("INSERT INTO native_paper_accounts VALUES(?,?,?)",(sid,parent,now))
+                db.execute("INSERT INTO dynamic_active VALUES(?,?)",(sid,body))
+                db.execute("INSERT INTO forward_admissions VALUES(?,?)",(sid,now))
+                created.append(sid)
+            if not created:raise RuntimeError("No eligible native pilot accounts; release not recorded")
+        return created
+    finally:w.db.close()
+
+def geometry(spec,features,ts):
+    stop,target=spec["stop_pct"],spec["target_pct"]
+    mgmt=spec.get("management",{})
+    if "atr_frame" in mgmt:
+        frame=mgmt["atr_frame"];atr=features.get(("atr_pct",frame));end=features.get(("_bar_end",frame),-1)
+        if atr is None or not 0<=ts-end<frame:return None
+        stop=atr/100*mgmt["atr_stop_multiple"];target=atr/100*mgmt["atr_target_multiple"]
+    return (stop,target) if all(math.isfinite(v) and 0<v<1 for v in (stop,target)) else None
+
+def prepare(db,id,account,symbol,ts,spec,features,now):
+    from factory import canonical
+    g=geometry(spec,features,ts)
+    if not g or symbol.startswith("BITUNIX:") or not 0<=now-ts<=5:return False
+    deadline=ts+min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1))
+    if deadline<=now:return False
+    native=native_symbol(symbol)
+    cur=db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,native,features["_native_side"],ts))
+    if not cur.rowcount:return False
+    db.execute("INSERT INTO native_paper_intents VALUES(?,?,?,?,?,?,?,?,?,?,?)",(id,account,symbol,native,ts,now,deadline,*g,canonical(spec),"pending"))
+    return True
+
+def finish(db,id,status):
+    with db:
+        db.execute("UPDATE native_paper_intents SET status=? WHERE id=? AND status='pending'",(status,id))
+        db.execute("DELETE FROM dynamic_pending WHERE id=?",(id,))
+
+def expire(db,now):
+    with db:
+        db.execute("DELETE FROM dynamic_pending WHERE id IN (SELECT id FROM native_paper_intents WHERE status='pending' AND expires_ts<?)",(now,))
+        return db.execute("UPDATE native_paper_intents SET status='expired_no_native_evidence' WHERE status='pending' AND expires_ts<?",(now,)).rowcount
+
+def positive(x):
+    return isinstance(x,(int,float)) and math.isfinite(x) and x>0
+
+def contract_ok(spec,symbol,leverage,now):
+    return bool(spec and spec.get("symbol")==symbol and spec.get("open") and spec.get("api_supported") and
+                0<=now-spec["ts"]<=600 and spec["min_leverage"]<=leverage<=spec["max_leverage"] and spec.get("tiers"))
+
+def depth_vwap(levels,qty):
+    total=0.;remain=qty
+    for p,q in levels:
+        take=min(q,remain);total+=p*take;remain-=take
+        if remain<=qty*1e-12:return total/qty
+    return None
+
+def round_qty(qty,precision):
+    return float(Decimal(str(qty)).quantize(Decimal(1).scaleb(-precision),rounding=ROUND_DOWN))
+
+def quote(book,symbol,ts,side,price):
+    from research_liquidity import normalise
+    if not book or book.get("symbol")!=symbol or book.get("source")!="BITUNIX_WS_BOOK15":return None
+    received=book.get("received_ts");ex=book.get("exchange_ts")
+    if not positive(received) or not positive(ex) or not 0<=ts-received<=3 or not 0<=ts-ex<=3:return None
+    try:b=normalise(symbol,book["bids"],book["asks"],received,ex,"provisional_base_amount")
+    except (ValueError,TypeError,KeyError,IndexError):return None
+    bid,ask=b["bids"][0][0],b["asks"][0][0]
+    if 10000*(ask-bid)/((bid+ask)/2)>MAX_SPREAD_BPS:return None
+    sign=1 if side=="long" else -1
+    # Snapshot and tick must be reasonably consistent. No stale best quote.
+    if abs(price-(bid+ask)/2)/price>.005:return None
+    levels=b["asks"] if sign==1 else b["bids"]
+    base=max(price,ask) if sign==1 else min(price,bid)
+    return base*(1+sign*SLIPPAGE),levels
+
+def size_guard(contract,book,side,qty,fill,stop,leverage,symbol,ts,observed):
+    """Called inside account lock with actual ledger-calculated quantity."""
+    if not contract_ok(contract,symbol,leverage,ts):return None
+    q=quote(book,symbol,ts,side,observed)
+    if q is None:return None
+    qty=round_qty(qty,contract["precision"])
+    if not contract["min_qty"]<=qty<=contract["max_qty"]:return None
+    notional=qty*fill
+    tier=next((t for t in contract["tiers"] if t["lo"]<=notional<t["hi"]),None)
+    if not tier or leverage>tier["leverage"]:return None
+    # Conservative maintenance margin buffer, not exact mark-price liquidation.
+    if abs(fill-stop*(1-SLIPPAGE if side=="long" else 1+SLIPPAGE))/fill+2*FEE+.001>=1/leverage-tier["maintenance"]:return None
+    v=depth_vwap(q[1],qty)
+    if v is None:return None
+    sign=1 if side=="long" else -1
+    if sign*(v*(1+sign*SLIPPAGE)-fill)>fill*1e-10:return None
+    return qty
+
+def fill(worker,p,meta,spec,symbol,ts,price,fresh,trade_id):
+    from factory import canonical
+    if meta["status"]!="pending":return "already_resolved"
+    if worker.db.execute("SELECT 1 FROM research_positions WHERE id=?",(p["id"],)).fetchone():return "filled"
+    if not enabled():return "policy_disabled"
+    if symbol!=meta["execution_symbol"] or not symbol.startswith("BITUNIX:"):return "wrong_venue"
+    if ts>meta["expires_ts"] or time.time()>meta["expires_ts"]:return "expired_no_native_evidence"
+    if ts<=max(meta["created_ts"],meta["signal_ts"]) or not fresh:return "awaiting_native_tick"
+    if not spec or canonical(spec)!=meta["definition"]:return "definition_changed"
+    book=worker.native_book_lookup(symbol);contract=worker.native_contract_lookup(symbol)
+    lev=spec.get("execution",{}).get("leverage",10)
+    if not contract_ok(contract,symbol,lev,ts):return "awaiting_native_contract"
+    q=quote(book,symbol,ts,p["side"],price)
+    if q is None:return "awaiting_native_book"
+    fill_price=q[0];sign=1 if p["side"]=="long" else -1
+    from research_leases import open_claim_key,try_claim
+    if worker.lease_holder and not try_claim(worker.db,open_claim_key(p["id"]),worker.lease_holder,worker.fence_token):return "claim_unavailable"
+    opened=worker.ledger.open(p["id"],p["account_id"],symbol,p["side"],ts,fill_price,worker.notional/fill_price,
+        worker.notional*FEE,fill_price*(1-sign*meta["stop_pct"]),fill_price*(1+sign*meta["target_pct"]),
+        ts+(spec.get("hold_seconds") or 3153600000),execution=spec.get("execution"),
+        price_evidence={"symbol":symbol,"ts":ts,"price":price,"book":book,"native_contract":contract,"native_policy":True,
+                        "local_event_id":trade_id,"signal_symbol":meta["signal_symbol"]})
+    return "filled" if opened else "ledger_rejected"
+
+def summary(db):
+    rows=[dict(r) for r in db.execute("""SELECT n.id,n.parent_id,a.balance,a.initial_balance,
+        (SELECT count(*) FROM research_positions p WHERE p.account_id=n.id AND p.exit_ts IS NULL) AS open,
+        (SELECT count(*) FROM research_positions p WHERE p.account_id=n.id AND p.exit_ts IS NOT NULL) AS closed
+        FROM native_paper_accounts n JOIN research_accounts a ON a.id=n.id ORDER BY a.balance DESC,n.id""")]
+    counts={r[0]:r[1] for r in db.execute("SELECT status,count(*) FROM native_paper_intents GROUP BY status")}
+    return {"accounts":rows,"intents":counts,"note":"Native public tick + sampled depth paper model; funding and exact mark liquidation not yet modelled. No live activation."}
