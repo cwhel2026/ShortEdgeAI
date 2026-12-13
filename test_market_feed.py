@@ -78,3 +78,27 @@ def test_stable_exit_subscription_groups_preserve_unaffected_sockets():
     assert len(result)<=4
     assert {s for g in result for s in g}==set(map(str,range(13)))
     assert stable_subscription_groups(old,set())==set()
+
+
+def test_gap_recovery_is_bounded_and_rejects_partial_pages():
+    import asyncio
+    from market_feed import recover_binance_gap
+    class Response:
+        def __init__(self,rows):self.rows=rows
+        def raise_for_status(self):pass
+        def json(self):return self.rows
+    class Client:
+        def __init__(self,partial=False):self.calls=[];self.partial=partial
+        async def get(self,url,params):
+            self.calls.append(params)
+            start=params["fromId"];count=params["limit"]
+            rows=[{"a":i,"T":100000+i,"p":"10","q":"2","m":False} for i in range(start,start+count)]
+            return Response(rows[:-1] if self.partial and len(self.calls)==2 else rows)
+    c=Client()
+    rows=asyncio.run(recover_binance_gap(c,"BTCUSDT",1,1502))
+    assert len(rows)==1500 and [x["limit"] for x in c.calls]==[1000,500]
+    assert rows[0]["id"]=="2" and rows[-1]["id"]=="1501"
+    assert all(r["recovered"]=="1" for r in rows)
+    assert asyncio.run(recover_binance_gap(Client(True),"BTCUSDT",1,1502))==[]
+    c=Client()
+    assert asyncio.run(recover_binance_gap(c,"BTCUSDT",1,2003))==[] and not c.calls
