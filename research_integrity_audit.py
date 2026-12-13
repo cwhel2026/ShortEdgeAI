@@ -155,7 +155,7 @@ def run(path,now=None,limit=24,budget=30):
               LEFT JOIN research_fill_audit a ON a.trade_id=e.trade_id AND a.leg=e.leg
               WHERE e.observed_ts>=? AND e.observed_ts<=?
               AND (a.trade_id IS NULL OR (a.status IN ('unavailable','unconfirmed','candle_consistent','unsupported_venue') AND a.attempts<4 AND a.checked_ts<=?))
-              AND NOT EXISTS (SELECT 1 FROM research_audit_access b WHERE e.source_symbol LIKE b.venue || ':%' AND b.until_ts>?)
+              AND NOT EXISTS (SELECT 1 FROM research_audit_access b WHERE substr(e.source_symbol,1,length(b.venue)+1)=b.venue || ':' AND b.until_ts>?)
               ORDER BY CASE WHEN a.trade_id IS NULL THEN 0 ELSE 1 END,e.observed_ts DESC,e.trade_id,e.leg LIMIT ?""",
               (now-36*3600,now-90,now-600,now,limit)).fetchall()
         with httpx.Client(timeout=3) as client:

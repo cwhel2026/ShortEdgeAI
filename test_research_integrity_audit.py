@@ -154,3 +154,50 @@ def test_451_backoff_is_persisted_and_other_venue_continues(tmp_path,monkeypatch
     d=connect(path);assert d.execute("SELECT reason FROM research_audit_access WHERE venue='BINANCE'").fetchone()[0]=="HTTP 451";d.close()
     calls.clear();run(path,now=now+700)
     assert not calls
+
+
+def test_postgres_audit_and_coverage_in_isolated_schema(monkeypatch):
+    """Run the actual scheduler and consumer coverage SQL on PostgreSQL, not just SQLite."""
+    import os
+    import uuid
+    import urllib.parse
+    import psycopg
+    from psycopg import sql
+    from research_integrity_audit import run
+    from research_continuity import Coverage
+    from universal import UniversalLedger
+    url=os.getenv("RESEARCH_TEST_POSTGRES_URL")
+    if not url:pytest.skip("Dedicated CI PostgreSQL not configured")
+    schema="integrity_"+uuid.uuid4().hex
+    with psycopg.connect(url,autocommit=True) as admin:
+        admin.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(schema)))
+        parsed=urllib.parse.urlsplit(url)
+        params=urllib.parse.parse_qsl(parsed.query)
+        params.append(("options","-csearch_path="+schema))
+        isolated=urllib.parse.urlunsplit(parsed._replace(query=urllib.parse.urlencode(params)))
+        try:
+            l=UniversalLedger(isolated);l.account("a")
+            coverage=Coverage(l.db);coverage.observe("BINANCE:PORTALUSDT","41",1700);coverage.observe("BINANCE:PORTALUSDT","42",1799.5);coverage.flush()
+            for venue in ("BINANCE","MEXC"):
+                symbol=venue+":PORTALUSDT"
+                l.db.execute("""INSERT INTO research_positions(id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires,exit_ts,exit_price,realized,reason)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(venue,"a",symbol,"long",1700,102,1,0,100,104,2100,1799.5,99.95,-2.05,"stop"))
+                record(l.db,venue,"exit",{"symbol":symbol,"ts":1799.5,"price":100,"trigger":100,"exchange_trade_id":"42"},99.95)
+            l.db.close()
+            class Client:
+                def __init__(self,**kw):pass
+                def __enter__(self):return self
+                def __exit__(self,*args):pass
+                def get(self,url,params):
+                    if "binance" in url:return httpx.Response(451,request=httpx.Request("GET",url))
+                    return OtherExchange("MEXC").get(url,params)
+            monkeypatch.setattr("research_integrity_audit.httpx.Client",Client)
+            assert run(isolated,now=2000.)=={"unavailable":1,"matched_observation":1,"quality_reviews":2}
+            assert run(isolated,now=2700.)=={"quality_reviews":0}
+            d=connect(isolated)
+            try:
+                assert summary(d)["quality_counts"]=={"incomplete_evidence":2}
+                assert d.execute("SELECT COUNT(*) FROM research_sequence_intervals").fetchone()[0]==1
+                assert d.execute("SELECT reason FROM research_audit_access WHERE venue='BINANCE'").fetchone()[0]=="HTTP 451"
+            finally:d.close()
+        finally:admin.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
