@@ -1,0 +1,49 @@
+# Engine V2 paper position monitor
+
+## Deployment boundary
+
+The existing paper execution worker remains the sole ledger writer. This
+service is read-only and cannot open, close or modify positions, submit
+exchange orders, change accounts, or act as an automatic failover. Its
+independent trigger predictions are not paper fills or backtests.
+
+After the parent Engine V2 foundation and this change pass integrated CI:
+1. Deploy the same tested commit to existing market-data producers.
+2. Set `PAPER_POSITION_SHADOW_MIRROR=true` on the actual Binance/MEXC
+   market-feed and Bitunix stream producer services only. This feature is off
+   by default; verify the producer service start commands before applying.
+3. Deploy a separate private Railway service from the same repository with
+   start command `python -m paper_position_monitor`, using only existing
+   DATABASE_URL and REDIS_URL references. No exchange API keys, public
+   domains, or live trading variables are needed. Co-locate it with the
+   current PostgreSQL and Redis region for the initial measurement.
+4. Verify PAPER SHADOW HEALTH logs, fresh Redis health (45-second TTL),
+   candidates and comparisons. Confirm the primary consumer has no increased
+   backlog or missing evidence.
+
+The Redis observation stream uses approximate MAXLEN 100000, and the service
+starts from the current end, not from old retained ticks. The existing
+Binance cursor deduplication happens before mirroring; native/MEXC coverage
+does not establish globally contiguous exchange sequence IDs. Mirror errors
+are counted; the original event delivery stays authoritative.
+
+## Measurement and cutover gates
+
+Compare same-observation counts, no-shadow-trigger counts and discrepancies
+against the paper ledger. Include periods with trailing stops, breakeven,
+simulated liquidation, feed reconnects, burst load, and worker restarts.
+Position snapshots are sampled every 500 ms; a two-second reconciliation drain
+allows delayed events up to the recorded exit timestamp. An observed match is
+not independent verification of executable depth or price. A missed shadow
+trigger is diagnostic, not permission to reconstruct a fill.
+
+Before authorising an active writer, implement a fenced, atomic per-symbol
+ownership handoff at a durable stream watermark, position-state transfer
+including trailing stop revisions, gap reconciliation, idempotent exit
+transactions, and verified failback. Benchmark under overload and crashes.
+Require no unexplained discrepancies, measured latency percentiles, and
+production-like concurrent-account tests. Do not enable active mode on this
+release: it intentionally does not exist.
+
+Rollback: stop the observer and unset the producer mirror flag. Primary paper
+execution never transfers ownership in this release.

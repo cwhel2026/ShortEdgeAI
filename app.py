@@ -96,6 +96,7 @@ def research_infrastructure_status():
     worker_count = int(os.environ.get("RESEARCH_WORKER_COUNT", "1"))
     shard_metrics={"workers":[],"missing":list(range(worker_count)),"expected":worker_count,"complete":False,"throughput_eps":0}
     radar={"status":"missing"}
+    position_shadow={"status":"missing","mode":"read_only_shadow"}
     redis_url = os.environ.get("REDIS_URL")
     if redis_url:
         import redis
@@ -104,6 +105,13 @@ def research_infrastructure_status():
         try:
             workers = list_heartbeats(bus, worker_count)
             shard_metrics=read_shard_metrics(bus,worker_count)
+            from paper_position_monitor import HEALTH
+            import json
+            shadow_raw=bus.get(HEALTH)
+            if shadow_raw:
+                shadow=json.loads(shadow_raw)
+                age=time.time()-shadow["ts"]
+                position_shadow={**shadow,"status":"fresh" if 0<=age<=45 else "stale"}
             raw=bus.get("shortedge:bitunix_full_radar")
             if raw:
                 import json
@@ -131,6 +139,7 @@ def research_infrastructure_status():
             "workers": workers,
             "shard_metrics":shard_metrics,
             "bitunix_market_radar":radar,
+            "paper_position_shadow":position_shadow,
             "partition_leases": [l for l in leases if l],
             "research_capacity": read_capacity_snapshot(account.db),
             "forward_stats_head": leaderboard_snapshot(account.db, limit=20),

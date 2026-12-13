@@ -1,0 +1,93 @@
+import pytest
+
+from paper_position_monitor import (PositionObserver,trigger,stream_gap,enqueue_tick,
+                                    STREAM,MIRROR_ERRORS,mirror_enabled)
+
+
+def position(side="long",symbol="BITUNIX:BTCUSDT",**kw):
+    return {"id":"p","symbol":symbol,"side":side,"entry":100.0,"entry_ts":100.0,
+            "stop":95.0 if side=="long" else 105.0,
+            "target":110.0 if side=="long" else 90.0,
+            "expires":200.0,"risk_leverage":None,**kw}
+
+
+def tick(ts,price,id="1",symbol="BITUNIX:BTCUSDT"):
+    return {"ts":str(ts),"price":str(price),"id":id,"symbol":symbol}
+
+
+@pytest.mark.parametrize("side,price,expected",[
+    ("long",95,("stop",95)),("long",110,("target",110)),
+    ("short",105,("stop",105)),("short",90,("target",90)),
+    ("long",100,None),("short",100,None)])
+def test_exact_trigger_side_and_level(side,price,expected):
+    assert trigger(position(side),101,price)==expected
+
+
+def test_exit_never_uses_pre_entry_or_nonfinite_prices():
+    p=position()
+    assert trigger(p,100,80) is None
+    assert trigger(p,101,float("nan")) is None
+    assert trigger(p,200,100)==("expiry",100)
+    assert trigger(p,201,95)==("stop",95)
+
+
+def test_shadow_keeps_first_observation_and_never_crosses_venues():
+    obs=PositionObserver()
+    obs.replace_positions([position()],101)
+    assert not obs.observe(tick(100.5,94),102)
+    assert not obs.observe(tick(102,94,symbol="BINANCE:BTCUSDT"),103)
+    assert not obs.observe(tick(104,94),103)
+    candidates=obs.observe(tick(103,94),103.01)
+    assert len(candidates)==1 and candidates[0]["reason"]=="stop"
+    assert not obs.observe(tick(104,112,"2"),104.01)
+    gone=obs.replace_positions([],105)
+    obs.defer_reconciliation([{"id":"p","exit_ts":103,"reason":"stop"}],gone,105)
+    assert obs.drain_reconciliation(106)==[]
+    assert obs.drain_reconciliation(107)[0]["status"]=="same_observation"
+    assert not obs.positions and not obs.candidates
+
+
+def test_shadow_drains_delayed_exit_tick_without_using_post_exit_prices():
+    obs=PositionObserver()
+    obs.replace_positions([position()],101)
+    gone=obs.replace_positions([],103)
+    obs.defer_reconciliation([{"id":"p","exit_ts":102,"reason":"stop"}],gone,103)
+    assert obs.observe(tick(102,94),103.1)[0]["reason"]=="stop"
+    assert not obs.observe(tick(103.2,112,"2"),103.3)
+    assert obs.drain_reconciliation(105)[0]["status"]=="same_observation"
+
+
+def test_shadow_never_fabricates_missing_trigger_or_coverage():
+    obs=PositionObserver()
+    obs.replace_positions([position()],101)
+    gone=obs.replace_positions([],102)
+    obs.defer_reconciliation([{"id":"p","exit_ts":101.5,"reason":"target"}],gone,102)
+    assert obs.observe(tick(102.1,112),102.2)==[]
+    assert obs.drain_reconciliation(104)[0]["status"]=="no_shadow_trigger"
+
+
+def test_binance_gap_and_duplicate_visible():
+    obs=PositionObserver()
+    s="BINANCE:BTCUSDT"
+    obs.replace_positions([position(symbol=s)],101)
+    obs.observe(tick(102,100,"5",s),102.1)
+    obs.observe(tick(102.1,100,"5",s),102.2)
+    obs.observe(tick(103,100,"8",s),103.1)
+    assert obs.counts["duplicate_or_old_id"]==1
+    assert obs.counts["binance_sequence_gaps"]==1
+
+
+def test_retention_gap_and_optional_mirror(monkeypatch):
+    class Pipe:
+        def xadd(self,*args):return ("primary",args)
+        def eval(self,*args):return ("mirrored",args)
+    monkeypatch.delenv("PAPER_POSITION_SHADOW_MIRROR",raising=False)
+    assert not mirror_enabled()
+    assert enqueue_tick(Pipe(),"live",tick(101,100))[0]=="primary"
+    monkeypatch.setenv("PAPER_POSITION_SHADOW_MIRROR","true")
+    assert mirror_enabled()
+    mode,args=enqueue_tick(Pipe(),"live",tick(101,100),True)
+    assert mode=="mirrored" and args[1:5]==(3,"live",STREAM,MIRROR_ERRORS)
+    assert stream_gap("100-0","101-0")
+    assert not stream_gap("101-0","100-0")
+    assert not stream_gap("0-0","101-0")

@@ -108,6 +108,10 @@ if old and tonumber(ARGV[1])>tonumber(old)+1 then
 end
 redis.call('XADD',KEYS[2],'*',unpack(ARGV,2))
 redis.call('SET',KEYS[1],ARGV[1])
+if #KEYS==4 then
+  local shadow=redis.pcall('XADD',KEYS[3],'MAXLEN','~',100000,'*',unpack(ARGV,2))
+  if type(shadow)=='table' and shadow.err then redis.pcall('INCR',KEYS[4]) end
+end
 return 1
 """
 
@@ -175,12 +179,16 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
             async with bus.pipeline(transaction=False) as pipe:
                 from research_partition import publish_worker_count, live_stream_for_symbol
                 shard_count=publish_worker_count()
+                from paper_position_monitor import mirror_enabled,enqueue_tick,STREAM,MIRROR_ERRORS
+                mirror=mirror_enabled()
                 for row in publish:
                     stream=live_stream_for_symbol(row["symbol"],shard_count)
                     if venue=="BINANCE":
-                        pipe.eval(BINANCE_PUBLISH,2,"shortedge:trade_cursor:"+row["symbol"],stream,row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
+                        keys=["shortedge:trade_cursor:"+row["symbol"],stream]
+                        if mirror:keys.extend((STREAM,MIRROR_ERRORS))
+                        pipe.eval(BINANCE_PUBLISH,len(keys),*keys,row["id"],*sum(([k,str(v)] for k,v in row.items()),[]))
                     else:
-                        pipe.xadd(stream,row)
+                        enqueue_tick(pipe,stream,row,mirror)
                 results=await pipe.execute()
             if entry_watchdog is not None and any(result and row.get("recovered")!="1" and abs(time.time()-row["ts"])<=30 for row,result in zip(publish,results)):
                 if entry_watchdog.published() and time.monotonic()-last_health>=10:

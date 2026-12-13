@@ -1,0 +1,276 @@
+"""Independent, read-only paper position monitor. No exchange orders or ledger writes.
+
+Opt-in producers mirror the existing live ticks onto a separate bounded stream.
+The original execution worker remains the sole authoritative paper ledger writer.
+This service compares first observed triggers against recorded exits; it is
+deliberately not an automatic failover or an alternative execution engine.
+"""
+import json
+import logging
+import math
+import os
+import time
+from collections import defaultdict
+
+from execution_metrics import LatencyWindow
+
+STREAM = "shortedge:paper_position_shadow:v1"
+MIRROR_ERRORS = STREAM + ":errors"
+HEALTH = STREAM + ":health"
+MAXLEN = 100000
+log = logging.getLogger("paper.position.shadow")
+
+
+def mirror_enabled():
+    return os.getenv("PAPER_POSITION_SHADOW_MIRROR", "false").lower() == "true"
+
+
+# Keep the primary write authoritative. Shadow failures are counted and do
+# not suppress the original stream event. One Redis round trip per event.
+MIRROR_PUBLISH = """
+local result=redis.call('XADD',KEYS[1],'*',unpack(ARGV))
+local shadow=redis.pcall('XADD',KEYS[2],'MAXLEN','~',100000,'*',unpack(ARGV))
+if type(shadow)=='table' and shadow.err then
+  redis.pcall('INCR',KEYS[3])
+end
+return result
+"""
+
+
+def enqueue_tick(pipe, stream, row, mirror=False):
+    """Queue a primary tick plus optional independent observation in one call."""
+    if mirror:
+        fields = [str(item) for pair in row.items() for item in pair]
+        return pipe.eval(MIRROR_PUBLISH, 3, stream, STREAM, MIRROR_ERRORS, *fields)
+    return pipe.xadd(stream, row)
+
+
+def trigger(position, ts, price):
+    """Match the ledger's single-tick protection priority; never infer OHLC."""
+    if not all(math.isfinite(v) for v in (ts, price)) or price <= 0 or ts <= position["entry_ts"]:
+        return None
+    long = position["side"] == "long"
+    if position["side"] not in ("long", "short"):
+        return None
+    # This is the existing simplified liquidation model, not mark liquidation.
+    leverage = position.get("risk_leverage")
+    if leverage is not None:
+        from universal import simulated_liquidation_price
+        boundary = simulated_liquidation_price(position["entry"], position["side"], leverage)
+        if (price <= boundary if long else price >= boundary):
+            return "simulated_liquidation", boundary
+    if (price <= position["stop"] if long else price >= position["stop"]):
+        return "stop", position["stop"]
+    if (price >= position["target"] if long else price <= position["target"]):
+        return "target", position["target"]
+    if ts >= position["expires"]:
+        return "expiry", price
+    return None
+
+
+class PositionObserver:
+    def __init__(self):
+        self.positions = {}
+        self.by_symbol = {}
+        self.first_seen = {}
+        self.candidates = {}
+        self.closing = {}
+        self.last_ts = {}
+        self.last_ids = {}
+        self.counts = defaultdict(int)
+        self.latency = LatencyWindow()
+
+    def replace_positions(self, rows, now):
+        """Load currently open positions. Missing rows are reconciled separately."""
+        rows = {r["id"]: dict(r) for r in rows}
+        disappeared = set(self.positions) - set(rows) - set(self.closing)
+        for key in rows.keys() - self.positions.keys():
+            self.first_seen[key] = now
+        # Keep disappeared snapshots for a short reconciliation drain; never
+        # use their newly recorded exit as a candidate trigger.
+        rows.update({key:self.positions[key] for key in disappeared | set(self.closing) if key in self.positions})
+        self.positions = rows
+        grouped = defaultdict(list)
+        for p in rows.values():
+            grouped[p["symbol"]].append(p)
+        self.by_symbol = dict(grouped)
+        # Bound per-symbol state to the active exposure universe.
+        self.last_ts = {s:t for s,t in self.last_ts.items() if s in grouped}
+        self.last_ids = {s:i for s,i in self.last_ids.items() if s in grouped}
+        return disappeared
+
+    def observe(self, row, received_at):
+        try:
+            symbol, event_id = row["symbol"], str(row["id"])
+            ts, price = float(row["ts"]), float(row["price"])
+            if not math.isfinite(ts) or not math.isfinite(price) or price <= 0:
+                raise ValueError("invalid tick")
+        except (KeyError, TypeError, ValueError, OverflowError):
+            self.counts["invalid_tick"] += 1
+            return []
+        self.counts["ticks_read"] += 1
+        if symbol not in self.by_symbol:
+            return []
+        if ts > received_at:
+            self.counts["future_tick"] += 1
+            return []
+        if ts < self.last_ts.get(symbol, float("-inf")):
+            self.counts["out_of_order"] += 1
+            return []
+        if symbol.startswith("BINANCE:"):
+            try:
+                current = int(event_id)
+                previous = self.last_ids.get(symbol)
+                if previous is not None and current <= previous:
+                    self.counts["duplicate_or_old_id"] += 1
+                    return []
+                if previous is not None and current > previous + 1:
+                    self.counts["binance_sequence_gaps"] += 1
+                self.last_ids[symbol] = current
+            except ValueError:
+                self.counts["invalid_sequence_id"] += 1
+                return []
+        self.last_ts[symbol] = ts
+        self.counts["exposed_ticks"] += 1
+        self.latency.observe("exposed_exchange_to_shadow_ms", (received_at-ts)*1000)
+        found = []
+        for p in self.by_symbol[symbol]:
+            key = p["id"]
+            if key in self.candidates:
+                continue
+            # No retrospective claim before this position was first observed.
+            if ts < self.first_seen[key]:
+                continue
+            if key in self.closing:
+                closed, _ = self.closing[key]
+                if closed is None or closed["exit_ts"] is None or ts>closed["exit_ts"]:
+                    continue
+            result = trigger(p, ts, price)
+            if result is None:
+                continue
+            candidate = {"id":key,"symbol":symbol,"reason":result[0],
+                         "trigger":result[1],"ts":ts,"price":price,
+                         "event_id":event_id,"observed_at":received_at,
+                         "recovered":row.get("recovered")=="1"}
+            self.candidates[key] = candidate
+            self.counts["candidates"] += 1
+            found.append(candidate)
+        return found
+
+    def defer_reconciliation(self, closed_rows, disappeared, now, grace=2.):
+        lookup={r["id"]:r for r in closed_rows}
+        for key in disappeared:self.closing[key]=(lookup.get(key),now+grace)
+
+    def drain_reconciliation(self, now):
+        keys={key for key,(_,deadline) in self.closing.items() if now>=deadline}
+        closed=[self.closing[key][0] for key in keys if self.closing[key][0] is not None]
+        result=self.reconcile(closed,keys)
+        for key in keys:
+            self.closing.pop(key,None)
+            self.positions.pop(key,None)
+        if keys:
+            self.by_symbol={s:[p for p in ps if p["id"] not in keys] for s,ps in self.by_symbol.items()}
+            self.by_symbol={s:ps for s,ps in self.by_symbol.items() if ps}
+        return result
+
+    def reconcile(self, closed_rows, disappeared):
+        result = []
+        lookup = {r["id"]:r for r in closed_rows}
+        for key in sorted(disappeared):
+            p = lookup.get(key)
+            candidate = self.candidates.pop(key, None)
+            first_seen = self.first_seen.pop(key, None)
+            if p is None or p["exit_ts"] is None:
+                status = "unresolved_disappearance"
+            elif candidate is None:
+                status = "no_shadow_trigger"
+            elif candidate["reason"] == p["reason"] and abs(candidate["ts"]-p["exit_ts"]) < .001:
+                status = "same_observation"
+            else:
+                status = "different_observation"
+            self.counts[status] += 1
+            result.append({"id":key,"status":status,"candidate":candidate,
+                           "first_seen":first_seen,
+                           "ledger_exit_ts":p["exit_ts"] if p else None,
+                           "ledger_reason":p["reason"] if p else None})
+        return result
+
+
+def load_positions(db):
+    return [dict(r) for r in db.execute("""SELECT p.*, r.leverage AS risk_leverage
+        FROM research_positions p LEFT JOIN research_position_risk r ON r.id=p.id
+        WHERE p.exit_ts IS NULL""")]
+
+
+def read_closed(db, ids):
+    result = []
+    ids = sorted(ids)
+    for i in range(0, len(ids), 200):
+        chunk = ids[i:i+200]
+        result.extend(dict(r) for r in db.execute(
+            "SELECT id,exit_ts,reason FROM research_positions WHERE id IN ("+
+            ",".join("?" for _ in chunk)+")", tuple(chunk)))
+    return result
+
+
+def redis_id(value):
+    return tuple(int(part) for part in value.split("-", 1))
+
+
+def stream_gap(cursor, first):
+    return cursor != "0-0" and bool(first) and redis_id(first) > redis_id(cursor)
+
+
+def run():
+    """Run independently of strategy workers. Only reads the paper ledger."""
+    import redis
+    from storage import connect
+    logging.basicConfig(level=logging.INFO)
+    bus = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True,
+                               socket_timeout=3, socket_connect_timeout=3)
+    db = connect(os.environ["DATABASE_URL"])
+    observer = PositionObserver()
+    try:
+        if hasattr(db,"conn"):
+            db.execute("SET default_transaction_read_only = on")
+        # Do not process pre-start retained ticks as new observations.
+        initial = bus.xrevrange(STREAM, count=1)
+        cursor = initial[0][0] if initial else "0-0"
+        next_refresh = next_health = 0.
+        started = time.time()
+        while True:
+            now = time.monotonic()
+            if now >= next_refresh:
+                gone = observer.replace_positions(load_positions(db), time.time())
+                observer.defer_reconciliation(read_closed(db, gone), gone, now)
+                next_refresh = now + .5
+            if now >= next_health:
+                first=bus.xrange(STREAM,count=1)
+                if first and stream_gap(cursor,first[0][0]):
+                    observer.counts["possible_retention_gap"]+=1
+                    log.warning("PAPER SHADOW possible retention gap")
+            incoming = bus.xread({STREAM:cursor}, count=256, block=100)
+            for _, rows in incoming:
+                for event, row in rows:
+                    for candidate in observer.observe(row, time.time()):
+                        log.info("PAPER SHADOW TRIGGER | %s", json.dumps(candidate, separators=(",",":")))
+                    cursor = event
+            for result in observer.drain_reconciliation(time.monotonic()):
+                log.info("PAPER SHADOW RECONCILE | %s",json.dumps(result,separators=(",",":")))
+            if time.monotonic() >= next_health:
+                health = {"mode":"read_only_shadow","started_at":started,"ts":time.time(),
+                          "open_positions":len(observer.positions)-len(observer.closing),"closing_comparisons":len(observer.closing),"cursor":cursor,
+                          "mirror_errors":int(bus.get(MIRROR_ERRORS) or 0),
+                          "counts":dict(observer.counts),"latency":observer.latency.snapshot(),
+                          "coverage":"sampled position snapshots; not proof of full tick coverage"}
+                bus.setex(HEALTH, 45, json.dumps(health, allow_nan=False))
+                log.info("PAPER SHADOW HEALTH | %s",json.dumps(health,separators=(",",":")))
+                observer.latency.clear()
+                next_health = time.monotonic()+10
+    finally:
+        db.close()
+        bus.close()
+
+
+if __name__ == "__main__":
+    run()
