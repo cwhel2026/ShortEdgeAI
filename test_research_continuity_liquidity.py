@@ -53,3 +53,28 @@ def test_bitunix_units_label_and_recorded_liquidity():
     b=normalise(symbol,[[99,1]],[[101,1]],1000,None,"provisional_base_amount")
     r=assess(b,symbol,1001,"long","entry",1,101)
     assert r["status"]=="snapshot_price_supported" and r["provisional_units"]
+
+
+def test_quality_requires_both_observations_continuity_and_nonprovisional_depth(tmp_path):
+    from research_integrity_audit import ensure,review_closed,summary
+    db=connect(str(tmp_path/"quality.sqlite"));ensure_schema(db);ensure(db)
+    coverage=Coverage(db)
+    for i in range(10,14):coverage.observe(SYMBOL,str(i),1000+i)
+    coverage.flush()
+    db.execute("CREATE TABLE research_positions(id TEXT PRIMARY KEY,account_id TEXT,symbol TEXT,exit_ts REAL,realized REAL)")
+    for id in ("good","missing","bad"):
+        db.execute("INSERT INTO research_positions VALUES(?,?,?,?,?)",(id,"a",SYMBOL,1013,10.))
+        for leg,n in (("entry",10),("exit",13)):
+            liquidity={"status":"snapshot_price_supported","provisional_units":False}
+            if id=="missing":liquidity={"status":"missing_book"}
+            if id=="bad" and leg=="exit":liquidity={"status":"insufficient_displayed_depth"}
+            record(db,id,leg,{"symbol":SYMBOL,"ts":1000+n,"price":100,"exchange_trade_id":str(n),"liquidity":liquidity},100)
+            db.execute("INSERT INTO research_fill_audit VALUES(?,?,?,?,?,?)",(id,leg,"matched_observation",1100,1,"{}"))
+    db.commit()
+    assert review_closed(db,1200)==3
+    s=summary(db)
+    assert s["quality_counts"]=={"sampled_evidence_supported":1,"incomplete_evidence":1,"review_required":1}
+    assert s["sampled_evidence_subset"]=={"closed":1,"pnl":10.}
+    assert s["both_observations_matched"]=={"closed":3,"pnl":30.}
+    assert db.execute("SELECT SUM(realized) FROM research_positions").fetchone()[0]==30.
+    db.close()
