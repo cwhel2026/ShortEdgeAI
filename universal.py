@@ -35,13 +35,15 @@ class UniversalLedger:
         self.db.execute(DDL)
         self.db.commit()
         self._rejection_log={}
+        self.last_entry_rejection=None
 
     def _log_rejection(self,account,reason,interval=60):
+        self.last_entry_rejection=reason
         now=time.monotonic()
         key=(account,reason)
         previous=self._rejection_log.get(key)
-        self._rejection_log[key]=now
         if previous is None or now-previous>=interval:
+            self._rejection_log[key]=now
             __import__("logging").getLogger(__name__).info("ENTRY REJECTED | strategy=%s reason=%s",account[:12],reason)
 
     def account(self,id,balance=1000,max_exposure=1000):
@@ -51,6 +53,7 @@ class UniversalLedger:
             self.db.execute("INSERT INTO research_accounts VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING",(id,balance,balance,max_exposure))
 
     def open(self,id,account,symbol,side,ts,price,qty,fee,stop,target,expires,execution=None,price_evidence=None):
+        self.last_entry_rejection=None
         from factory import validate_execution
         config=validate_execution(execution or {})
         leverage=config.get("leverage",10)
@@ -67,8 +70,12 @@ class UniversalLedger:
                 a=self.db.execute("SELECT * FROM research_accounts WHERE id=?",(account,)).fetchone()
                 if a is None:
                     raise ValueError("Unknown account")
-                if self.db.execute("SELECT 1 FROM research_retired WHERE id=?",(account,)).fetchone(): return False
-                if self.db.execute("SELECT 1 FROM research_paused WHERE id=?",(account,)).fetchone(): return False
+                if self.db.execute("SELECT 1 FROM research_retired WHERE id=?",(account,)).fetchone():
+                    self._log_rejection(account,"retired_account")
+                    return False
+                if self.db.execute("SELECT 1 FROM research_paused WHERE id=?",(account,)).fetchone():
+                    self._log_rejection(account,"paused_account")
+                    return False
                 snap=account_risk_snapshot(self.db, account, ts, leverage=config.get("leverage",10))
                 if snap is None:
                     self._log_rejection(account,"missing_account_snapshot")
@@ -90,11 +97,13 @@ class UniversalLedger:
                 raw=symbol.split(":",1)[-1].replace("_","")
                 aliases=(raw,"BITUNIX:"+raw,"BINANCE:"+raw,"MEXC:"+raw)
                 if self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?) AND exit_ts IS NULL",(account,*aliases)).fetchone():
+                    self._log_rejection(account,"symbol_position_open")
                     return False
                 hold=expires-ts
                 cooldown=config.get("cooldown",60 if hold<=300 else 900 if hold<=14400 else 3600)
                 day_start=math.floor(ts/86400)*86400
                 if config.get("one_per_day") and self.db.execute("SELECT 1 FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?) AND entry_ts>=? AND entry_ts<?",(account,*aliases,day_start,day_start+86400)).fetchone():
+                    self._log_rejection(account,"symbol_daily_limit")
                     return False
                 last=self.db.execute("SELECT max(exit_ts) FROM research_positions WHERE account_id=? AND symbol IN (?,?,?,?)",(account,*aliases)).fetchone()[0]
                 if last is not None and ts-last<cooldown:
@@ -117,14 +126,17 @@ class UniversalLedger:
                     self._log_rejection(account,"native_paper_only")
                     return False
                 if price_evidence and price_evidence.get("native_policy"):
-                    if not native:return False
+                    if not native:
+                        self._log_rejection(account,"native_account_required")
+                        return False
                     import time
                     guard=self.db.execute("UPDATE native_paper_intents SET status=status WHERE id=? AND account_id=? AND execution_symbol=? AND status='pending' AND expires_ts>=?",(id,account,symbol,time.time()))
-                    if guard.rowcount!=1:return False
+                    if guard.rowcount!=1:
+                        self._log_rejection(account,"native_intent_invalid_or_expired")
+                        return False
                     from native_paper import size_guard
-                    qty=size_guard(price_evidence.get("native_contract"),price_evidence.get("book"),side,qty,price,stop,leverage,symbol,ts,price_evidence["price"])
+                    qty=size_guard(price_evidence.get("native_contract"),price_evidence.get("book"),side,qty,price,stop,leverage,symbol,ts,price_evidence["price"],on_reject=lambda reason:self._log_rejection(account,reason))
                     if qty is None:
-                        self._log_rejection(account,"native_contract_or_depth_risk")
                         return False
                 fee=qty*price*.0006
                 margin_needed=(used+price*qty)/leverage
