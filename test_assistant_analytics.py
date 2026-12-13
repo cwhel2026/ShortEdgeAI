@@ -76,3 +76,18 @@ def test_orderflow_unavailable_and_period_tool(tmp_path):
     assert r["accounts_scanned"]==3 and not r["best"]
     assert r["metric"]=="closed_trade_realised_pnl"
     f.db.close()
+
+
+def test_breakdown_and_comparison_use_exact_ids(tmp_path):
+    path,f,ids=setup(tmp_path)
+    now=time.time()
+    fill(f.db,ids[0],"a",now-20,20)
+    fill(f.db,ids[0],"b",now-10,-5)
+    fill(f.db,ids[1],"c",now-10,-100)
+    f.db.commit()
+    x=read_project(f.db,"owner",{"operation":"breakdown","strategy_id":ids[0],"group":"side"})
+    assert x["closed"]==2 and x["rows"][0]["net_pnl_before_funding"]==15
+    assert x["rows"][0]["average_winner"]==20 and x["rows"][0]["average_loser"]==-5
+    c=read_project(f.db,"owner",{"operation":"compare","strategy_ids":ids[:2],"period":"lifetime"})
+    assert [x["pnl"] for x in c["comparisons"]]==[15,-100]
+    f.db.close()
