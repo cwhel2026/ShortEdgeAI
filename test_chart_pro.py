@@ -244,3 +244,39 @@ def test_marker_actions_at_exact_execution_coordinates(monkeypatch):
     labels.clear()
     tc.markers(Draw(),{**p,"side":"long"},1512,1020,1560,lambda t:t-1000,lambda v:500-v)
     assert "BUY TO OPEN" in labels and "SELL TO CLOSE" in labels
+
+
+def test_chart_coverage_counts_missing_tail_and_multiple_internal_slots(db):
+    from terminal_charts import missing_candle_slots
+    rows=[{"ts":720},{"ts":900},{"ts":960}]
+    assert missing_candle_slots(rows,60,1082)==[780,840,1020]
+    assert missing_candle_slots(rows,60,1020)==[780,840]
+    assert missing_candle_slots([{"ts":960}],60,1019)==[]
+
+def test_trade_chart_refresh_repairs_missing_closed_bar_without_writing(db):
+    from terminal_charts import trade_candle_window,missing_candle_slots
+    symbol="BINANCE:BTCUSDT"
+    db.execute("DELETE FROM historical_candles WHERE symbol=? AND ts=?",(symbol,1680))
+    db.commit()
+    p={"symbol":symbol,"side":"short","entry_ts":1742,"entry":105,"stop":110,"target":100}
+    calls=[]
+    def refresh(sym,frame,end):
+        calls.append((sym,frame,end))
+        return [{"ts":t,"open":105,"high":106,"low":104,"close":105,"volume":10} for t in (1680,1740,1800)]
+    rows,review=trade_candle_window(db,symbol,60,1765,p,refresh=refresh)
+    assert calls==[(symbol,60,1740)]
+    assert not review and not missing_candle_slots(rows,60,1765)
+    assert rows[-1]["ts"]==1680
+    assert not db.execute("SELECT 1 FROM historical_candles WHERE symbol=? AND ts=?",(symbol,1680)).fetchone()
+
+def test_refresh_respects_venue_and_closed_review_cutoff(db):
+    from terminal_charts import trade_candle_window
+    p={"symbol":"BITUNIX:SQDUSDT","side":"long","entry_ts":1380,"exit_ts":1512,"entry":1,"stop":.9,"target":1.1,"exit_price":1.1}
+    calls=[]
+    def refresh(sym,frame,end):
+        calls.append((sym,frame,end))
+        return [{"ts":t,"open":1,"high":1.2,"low":.9,"close":1.1,"volume":10} for t in range(1020,1620,60)]
+    rows,review=trade_candle_window(db,p["symbol"],60,1512,p,review_as_of=1560,refresh=refresh)
+    assert calls==[(p["symbol"],60,1560)]
+    assert review and rows[-1]["ts"]==1500
+    assert all(r["ts"]+60<=1560 for r in rows)
