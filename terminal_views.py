@@ -126,6 +126,16 @@ def health_view(db,owner):
     except Exception:lines.append("Runtime observations unavailable.")
     try:lines.extend(["",esc(format_orderflow(orderflow(db)))])
     except Exception:lines.append("Order Flow Lab observations unavailable.")
+    try:
+        from research_integrity_audit import summary as integrity_summary
+        q=integrity_summary(db)
+        if q["available"]:
+            counts=q["fill_status_counts"];matched=q["both_observations_matched"]
+            lines.extend(["",title("PAPER OBSERVATION INTEGRITY"),"Matched observations: "+str(counts.get("matched_observation",0))+" · Disputed: "+str(counts.get("disputed",0)),
+                "Both legs matched: "+str(matched["closed"])+"/"+str(q["closed_trade_count"])+" closed trades",
+                "Observation matches do not establish executable liquidity. Original results retained."])
+        else:lines.append("Independent paper reconciliation not yet available.")
+    except Exception:lines.append("Paper integrity summary unavailable.")
     incidents=db.execute("SELECT kind,active,updated_ts FROM terminal_incidents WHERE owner=? ORDER BY active DESC,updated_ts DESC LIMIT 10",(str(owner),)).fetchall()
     if incidents:lines.extend(["",title("INCIDENT JOURNAL")]+[esc(r["kind"].replace("_"," "))+" · "+("OPEN" if r["active"] else "RECOVERY OBSERVED")+" · "+stamp(r["updated_ts"]) for r in incidents])
     return "\n".join(lines),keyboard([[("Refresh","health"),("Delivery status","queue")],[("Full Edge audit","audit")]])
