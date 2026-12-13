@@ -394,7 +394,9 @@ def poll():
                             boundary=remaining.rfind("\n",0,cut)
                             if boundary>100:cut=boundary
                         part=remaining[:cut];remaining=remaining[cut:].lstrip("\n")
-                        telegram_client.post(url+"sendMessage",json={"chat_id":owner,"text":part,"reply_markup":markup if not remaining else {"remove_keyboard":False}}).raise_for_status()
+                        payload={"chat_id":owner,"text":part}
+                        if not remaining:payload["reply_markup"]=markup
+                        telegram_client.post(url+"sendMessage",json=payload).raise_for_status()
             finally: assistant_busy.discard(owner)
         def notify(message):
             tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
