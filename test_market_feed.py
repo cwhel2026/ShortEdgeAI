@@ -259,3 +259,34 @@ def test_membership_slots_keep_existing_markets_in_place():
     from market_feed import membership_slots
     assert membership_slots([["A","B"],["C","D"]],{"B","C","D","E"},2)==[["B","E"],["C","D"]]
     assert membership_slots([["A","B"],["C","D"]],{"B","C","D"},2)==[["B"],["C","D"]]
+
+
+def test_primary_supervisor_keeps_all_exposed_binance_markets_even_after_admission_changes(monkeypatch):
+    import asyncio
+    import market_feed
+    async def check():
+        universe=["A","B"]
+        exposures={"BINANCE:X","MEXC:Y"}
+        started=[];stopped=[];memberships=[]
+        async def monitor(venue,group,bus,watchdog):
+            started.append(tuple(group));memberships.append(group)
+            try:await asyncio.Future()
+            finally:stopped.append(tuple(group))
+        monkeypatch.setattr(market_feed,"monitor_group",monitor)
+        task=asyncio.create_task(market_feed.primary_subscription_loop("BINANCE",universe,None,None,lambda:exposures))
+        try:
+            await asyncio.sleep(.05)
+            assert started==[("A","B","X")]
+            universe[:]=["B","C"]
+            exposures.add("BINANCE:A")
+            await asyncio.sleep(.6)
+            assert set(memberships[0])=={"A","B","C","X"}
+            assert not stopped
+            exposures.remove("BINANCE:A")
+            await asyncio.sleep(.6)
+            assert set(memberships[0])=={"B","C","X"}
+            assert not stopped and len(started)==1
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+    asyncio.run(check())
