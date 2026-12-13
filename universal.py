@@ -111,6 +111,12 @@ class UniversalLedger:
                     self._log_rejection(account,"liquidation_distance")
                     return False
                 qty=config.get("risk_pct",.05)*a["balance"]/risk_per_unit
+                if price_evidence and price_evidence.get("native_policy"):
+                    from native_paper import size_guard
+                    qty=size_guard(price_evidence.get("native_contract"),price_evidence.get("book"),side,qty,price,stop,leverage,symbol,ts,price_evidence["price"])
+                    if qty is None:
+                        self._log_rejection(account,"native_contract_or_depth_risk")
+                        return False
                 fee=qty*price*.0006
                 margin_needed=(used+price*qty)/leverage
                 if margin_needed>a["max_exposure"] or margin_needed+fee>a["balance"]:
