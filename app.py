@@ -153,6 +153,7 @@ def research_infrastructure_status():
             "workers": workers,
             "shard_metrics":shard_metrics,
             "bitunix_market_radar":radar,
+            "native_mark_evidence":native_marks,
             "paper_position_shadow":position_shadow,
             "paper_exit_handoff":handoff,
             "partition_leases": [l for l in leases if l],
