@@ -183,20 +183,25 @@ class UniversalLedger:
                 return False
             if expected_position is not None and any(p[k]!=expected_position[k] for k in ("stop","target","expires","entry_ts","side","symbol")):
                 return False
-            gross=(price-p["entry"])*p["qty"]*(1 if p["side"]=="long" else -1)
-            net=gross-p["entry_fee"]-fee-funding
-            cur=self.db.execute("""UPDATE research_positions SET exit_ts=?,exit_price=?,exit_fee=?,funding=?,realized=?,reason=?
-              WHERE id=? AND exit_ts IS NULL AND stop=? AND target=? AND expires=?""",(ts,price,fee,funding,net,reason,id,p["stop"],p["target"],p["expires"]))
-            if cur.rowcount!=1:
-                return False
-            self.db.execute("UPDATE research_accounts SET balance=balance+? WHERE id=?",(gross-fee-funding,p["account_id"]))
-            from price_integrity import record
-            if price_evidence is not None:
-                from research_liquidity import assess
-                price_evidence={**price_evidence,"liquidity":assess(price_evidence.get("book"),p["symbol"],price_evidence["ts"],p["side"],"exit",p["qty"],price)}
-            record(self.db,id,"exit",price_evidence,price)
-            from research_stats_incremental import record_close
-            from research_evolution import enqueue_profile
-            record_close(self.db,p["account_id"],net,now=ts,initialize=False)
-            enqueue_profile(self.db,p["account_id"])
-            return True
+            return self._close_locked(p,ts,price,fee,funding,reason,price_evidence)
+
+    def _close_locked(self,p,ts,price,fee,funding,reason,price_evidence):
+        """Caller must own position row lock, transaction and execution fence."""
+        id=p["id"]
+        gross=(price-p["entry"])*p["qty"]*(1 if p["side"]=="long" else -1)
+        net=gross-p["entry_fee"]-fee-funding
+        cur=self.db.execute("""UPDATE research_positions SET exit_ts=?,exit_price=?,exit_fee=?,funding=?,realized=?,reason=?
+          WHERE id=? AND exit_ts IS NULL AND stop=? AND target=? AND expires=?""",(ts,price,fee,funding,net,reason,id,p["stop"],p["target"],p["expires"]))
+        if cur.rowcount!=1:
+            return False
+        self.db.execute("UPDATE research_accounts SET balance=balance+? WHERE id=?",(gross-fee-funding,p["account_id"]))
+        from price_integrity import record
+        if price_evidence is not None:
+            from research_liquidity import assess
+            price_evidence={**price_evidence,"liquidity":assess(price_evidence.get("book"),p["symbol"],price_evidence["ts"],p["side"],"exit",p["qty"],price)}
+        record(self.db,id,"exit",price_evidence,price)
+        from research_stats_incremental import record_close
+        from research_evolution import enqueue_profile
+        record_close(self.db,p["account_id"],net,now=ts,initialize=False)
+        enqueue_profile(self.db,p["account_id"])
+        return True
