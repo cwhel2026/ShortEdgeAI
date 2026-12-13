@@ -234,7 +234,8 @@ async def warm_venue(venue,universe,path):
     # Prioritize symbols with incomplete recent history after a restart.
     from candles import Candles
     def pending():
-        store=Candles(path)
+        # production() provisions the shared schema before starting warm tasks.
+        store=Candles(path,initialize=False)
         try:
             tasks=[]
             now=time.time()
@@ -263,7 +264,7 @@ async def warm_venue(venue,universe,path):
     limiter=asyncio.Semaphore(8)
     loop=asyncio.get_running_loop()
     with ThreadPoolExecutor(max_workers=1) as writer:
-        store=await loop.run_in_executor(writer,Candles,path)
+        store=await loop.run_in_executor(writer,lambda:Candles(path,initialize=False))
         def ingest_with_reconnect(symbol,frame,rows,end):
             nonlocal store
             try:
@@ -272,7 +273,7 @@ async def warm_venue(venue,universe,path):
                 if not getattr(getattr(store.db,"conn",None),"broken",False):
                     raise
                 store.close()
-                store=Candles(path)
+                store=Candles(path,initialize=False)
                 return store.ingest(symbol,frame,rows,end)
         try:
             async with httpx.AsyncClient(timeout=15) as client:
@@ -414,6 +415,46 @@ def bitunix_change_pct(row):
         raise ValueError("Invalid ticker change")
     return change
 
+def bitunix_radar_snapshot(rows,eligible,now):
+    """Whole-market discovery, independent of the restricted execution universe."""
+    valid={};conflicted=set()
+    for row in rows:
+        try:
+            symbol=row["symbol"].replace("_","")
+            if symbol not in eligible or symbol in conflicted:continue
+            change=bitunix_change_pct(row)
+            value={"symbol":symbol,"change_pct":change,"last":float(row["lastPrice"])}
+            if symbol in valid and valid[symbol]!=value:
+                valid.pop(symbol);conflicted.add(symbol);continue
+            valid[symbol]=value
+        except (KeyError,TypeError,ValueError,OverflowError,AttributeError):continue
+    ranked=sorted(valid.values(),key=lambda x:(-x["change_pct"],x["symbol"]))
+    return {"as_of":now,"eligible":len(eligible),"covered":len(ranked),"missing":sorted(eligible-set(valid)),
+            "gainers":[x for x in ranked if x["change_pct"]>0],
+            "losers":[x for x in reversed(ranked) if x["change_pct"]<0],
+            "flat":[x for x in ranked if x["change_pct"]==0],
+            "note":"24h public ticker radar; not executable quotes or strategy admission"}
+
+async def bitunix_radar_loop(bus):
+    """Poll all Bitunix contracts without changing scanner membership or orders."""
+    async with httpx.AsyncClient(timeout=12) as client:
+        while True:
+            try:
+                eligible=await bitunix_universe()
+                response=await client.get("https://fapi.bitunix.com/api/v1/futures/market/tickers")
+                response.raise_for_status()
+                payload=response.json()
+                if str(payload.get("code"))!="0" or not isinstance(payload.get("data"),list):
+                    raise ValueError("Bitunix ticker payload")
+                radar=bitunix_radar_snapshot(payload["data"],eligible,time.time())
+                if not radar["covered"]:raise ValueError("Empty qualified radar")
+                await bus.set("shortedge:bitunix_full_radar",json.dumps(radar),ex=90)
+                logging.info("BITUNIX FULL RADAR | covered=%d eligible=%d gainers=%d losers=%d missing=%d",radar["covered"],radar["eligible"],len(radar["gainers"]),len(radar["losers"]),len(radar["missing"]))
+            except asyncio.CancelledError:raise
+            except Exception:
+                logging.warning("BITUNIX FULL RADAR unavailable",exc_info=True)
+            await asyncio.sleep(30)
+
 async def top_bitunix_universe(limit=25):
     """Return the top Bitunix USDT perpetual gainers by 24h percentage change."""
     async with httpx.AsyncClient(timeout=15) as client:
@@ -530,6 +571,7 @@ async def production():
     liquidity=asyncio.create_task(sample_books(bus,os.environ["DATABASE_URL"]))
     from native_paper import enabled as native_enabled,contract_loop,candle_loop
     native_tasks=[asyncio.create_task(contract_loop(bus,os.environ["DATABASE_URL"])),asyncio.create_task(candle_loop(os.environ["DATABASE_URL"]))] if native_enabled() else []
+    native_tasks.append(asyncio.create_task(bitunix_radar_loop(bus)))
     backup_tasks=[]
     try:
         while True:
