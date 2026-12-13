@@ -147,6 +147,11 @@ def research_infrastructure_status():
             for pid in range(max(1, worker_count))
         ]
         from research_ops import ops_snapshot
+        from native_funding_evidence import read_summary as read_funding
+        try:
+            funding_summary=read_funding(account.db)
+        except Exception:
+            funding_summary={"status":"unavailable","ledger_applied":False}
         from exit_handoff_readiness import inspect_positions
         try:
             handoff=inspect_positions(account.db)
