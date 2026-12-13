@@ -150,7 +150,7 @@ def test_451_backoff_is_persisted_and_other_venue_continues(tmp_path,monkeypatch
             if "binance" in url:return httpx.Response(451,request=httpx.Request("GET",url))
             return OtherExchange("MEXC").get(url,params)
     monkeypatch.setattr("research_integrity_audit.httpx.Client",Client)
-    assert run(path,now=now)=={"unavailable":1,"matched_observation":1}
+    assert run(path,now=now)=={"unavailable":1,"matched_observation":1,"quality_reviews":2}
     d=connect(path);assert d.execute("SELECT reason FROM research_audit_access WHERE venue='BINANCE'").fetchone()[0]=="HTTP 451";d.close()
     calls.clear();run(path,now=now+700)
     assert not calls
