@@ -54,3 +54,16 @@ def test_full_bitunix_radar_tracks_both_directions_and_unknown_coverage():
     assert result["gainers"][0]["symbol"]=="UPUSDT"
     assert result["losers"][0]["symbol"]=="DOWNUSDT"
     assert result["flat"][0]["symbol"]=="FLATUSDT"
+
+
+def test_radar_admission_is_bounded_balanced_and_fails_closed():
+    from market_feed import bitunix_radar_snapshot,radar_admissions
+    eligible={"AUSDT","BUSDT","CUSDT","DUSDT","EUSDT"}
+    rows=[{"symbol":s,"open":"100","lastPrice":str(p)} for s,p in zip(sorted(eligible),[150,110,100,90,70])]
+    radar=bitunix_radar_snapshot(rows,eligible,100)
+    baseline={"AUSDT"}
+    assert radar_admissions(radar,eligible,baseline,101,0)==baseline
+    assert radar_admissions(radar,eligible,baseline,101,2)=={"AUSDT","EUSDT","BUSDT"}
+    assert radar_admissions(radar,eligible,baseline,191,2)==baseline
+    assert radar_admissions({**radar,"missing":["CUSDT"]},eligible,baseline,101,2)==baseline
+    assert radar_admissions(radar,eligible,baseline,99,2)==baseline

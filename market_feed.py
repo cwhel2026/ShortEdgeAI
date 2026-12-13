@@ -543,13 +543,43 @@ async def ranking_loop(venue,universe,bus,path):
             logging.exception("Market rankings unavailable")
         await asyncio.sleep(30)
 
+def radar_admissions(radar,eligible,base,now,extra_limit):
+    """Opt-in bounded discovery expansion; require a complete fresh radar.
+    Always keep the baseline gainers and pump candidates. Balance extra
+    candidates between rising and falling markets; do not alter signals.
+    """
+    result=set(base)
+    if extra_limit<=0 or not isinstance(radar,dict):return result
+    try:
+        if not 0<=now-float(radar["as_of"])<=90 or radar["covered"]!=len(eligible) or radar["eligible"]!=len(eligible) or radar["missing"]:
+            return result
+        lists=[[row["symbol"] for row in radar[k] if row["symbol"] in eligible and row["symbol"] not in result] for k in ("losers","gainers")]
+    except (ValueError,TypeError,KeyError):return result
+    added=0
+    for i in range(max(map(len,lists),default=0)):
+        for rows in lists:
+            if i<len(rows) and rows[i] not in result:
+                result.add(rows[i]);added+=1
+                if added>=extra_limit:return result
+    return result
+
+async def expanded_universe(bus,eligible,base):
+    import os
+    limit=max(0,min(100,int(os.getenv("BITUNIX_RADAR_EXTRA_MARKETS","0"))))
+    if not limit:return set(base)
+    try:
+        raw=await bus.get("shortedge:bitunix_full_radar")
+        return radar_admissions(json.loads(raw) if raw else None,eligible,base,time.time(),limit)
+    except (TypeError,ValueError):return set(base)
+
 async def universe_refresh(venue,universe,bus,path):
     while True:
         await asyncio.sleep(300)
         eligible=await bitunix_universe()
         top25=await top_bitunix_universe()
         pump_watch=await pump_watch_universe(path,eligible)
-        current=intersect_universe(venue,await discover(venue),top25 | pump_watch)
+        selected=await expanded_universe(bus,eligible,top25 | pump_watch)
+        current=intersect_universe(venue,await discover(venue),selected)
         if current!=universe:
             await bus.delete("shortedge:eligible_symbols")
             raise RuntimeError("Tradable universe changed; rebuilding subscriptions")
@@ -592,7 +622,8 @@ async def production():
                     bitunix_eligible=await bitunix_universe()
                     top25=await top_bitunix_universe()
                     pump_watch=await pump_watch_universe(os.environ["DATABASE_URL"],bitunix_eligible)
-                    universe=intersect_universe(venue,await discover(venue),top25 | pump_watch)
+                    selected=await expanded_universe(bus,bitunix_eligible,top25 | pump_watch)
+                    universe=intersect_universe(venue,await discover(venue),selected)
                     if not universe: raise RuntimeError("No shared Bitunix contracts")
                     await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)

@@ -85,3 +85,16 @@ def test_shard_metrics_preserve_individual_workers_and_reject_stale():
     assert result["complete"] and result["throughput_eps"]==201
     assert read_shard_metrics(bus,3,now=1010)["missing"]==[0,1,2]
     assert read_shard_metrics(bus,2,now=1181)["missing"]==[0,1]
+
+
+def test_missing_metrics_read_does_not_create_schema(tmp_path):
+    from storage import connect
+    db=connect(tmp_path/"missing.sqlite")
+    try:
+        assert read_metrics(db) is None
+        assert not db.execute("SELECT name FROM sqlite_master WHERE name='execution_runtime_metrics'").fetchone()
+        from execution_metrics import ensure_schema
+        ensure_schema(db)
+        write_metrics(db,{"throughput_eps":123},now=1000,initialize=False)
+        assert read_metrics(db)["throughput_eps"]==123
+    finally:db.close()

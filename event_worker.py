@@ -362,7 +362,8 @@ def main():
     last_entry_evaluations=0
     stale_entries=0
     skipped_symbols=0
-    from execution_metrics import LatencyWindow,group_backlog,write_shard_metrics
+    from execution_metrics import LatencyWindow,group_backlog,write_shard_metrics,ensure_schema as ensure_metrics_schema
+    if shard.worker_id==0:ensure_metrics_schema(worker.db)
     latency=LatencyWindow()
     repair_at=0.
     repair_cursor=0
@@ -687,7 +688,7 @@ def main():
                     from execution_metrics import write_metrics
                     write_shard_metrics(bus,shard.worker_id,last_metrics,now=now)
                     # Legacy singleton remains a shard-zero view, not a global total.
-                    if shard.worker_id==0:write_metrics(worker.db,last_metrics,now=now)
+                    if shard.worker_id==0:write_metrics(worker.db,last_metrics,now=now,initialize=False)
                 except Exception as exc:
                     log.warning("METRICS PERSIST | failed=%s",exc)
                 latency.clear()
