@@ -95,12 +95,13 @@ def enqueue(db,owner,category,event_id,body,event_ts=None,priority=10,extra=None
     db.execute("INSERT INTO terminal_outbox VALUES(?,?,?,?,?,?,?,?,?, ?,NULL,NULL) ON CONFLICT(id) DO NOTHING",
        (identifier,str(owner),category,priority,now,event_ts if event_ts is not None else now,state,json.dumps(payload),0,now))
     return identifier
-def claim(db,now=None):
+def claim(db,now=None,chart_lane=False):
     now=time.time() if now is None else now
     # Expired in-flight claims are ambiguous: never automatically resend.
     with db:
         db.execute("UPDATE terminal_outbox SET state='uncertain',error='delivery outcome unknown after worker interruption' WHERE state='sending' AND next_ts<?",(now,))
-        row=db.execute("SELECT * FROM terminal_outbox WHERE state='queued' AND next_ts<=? ORDER BY priority,created_ts,id LIMIT 1",(now,)).fetchone()
+        lane="category IN ('charts','manual_chart')" if chart_lane else "category NOT IN ('charts','manual_chart')"
+        row=db.execute("SELECT * FROM terminal_outbox WHERE state='queued' AND next_ts<=? AND "+lane+" ORDER BY priority,created_ts,id LIMIT 1",(now,)).fetchone()
         if not row:return None
         changed=db.execute("UPDATE terminal_outbox SET state='sending',attempts=attempts+1,next_ts=? WHERE id=? AND state='queued'",(now+120,row["id"])).rowcount
         return dict(row) if changed else None
