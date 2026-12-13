@@ -16,6 +16,7 @@ DDL=(
 "CREATE INDEX IF NOT EXISTS terminal_pending ON terminal_outbox(state,priority,next_ts,created_ts)",
 "CREATE TABLE IF NOT EXISTS terminal_incidents(owner TEXT NOT NULL,kind TEXT NOT NULL,generation INTEGER NOT NULL,active INTEGER NOT NULL,updated_ts REAL NOT NULL,PRIMARY KEY(owner,kind))",
 "CREATE TABLE IF NOT EXISTS terminal_cursor(name TEXT PRIMARY KEY,ts REAL NOT NULL)",
+"CREATE TABLE IF NOT EXISTS terminal_captured(source TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(source,id))",
 )
 def ensure(db):
     for sql in DDL:db.execute(sql)
@@ -82,7 +83,7 @@ def trade_card(p,kind,lab=False,now=None):
           "Provisional observed-depth simulation · sampled marks"])
     else:
         lines.extend(["","<b>STRATEGY ACCOUNT</b>",
-          f"Balance {money(p.get('account_balance'))}  ·  Return {num(p.get('account_return_pct'))}%",
+          f"Balance at alert capture {money(p.get('account_balance'))}  ·  Return {num(p.get('account_return_pct'))}%",
           "ID "+esc(str(p.get("account_id",""))[:12]),
           esc(str(p.get("hypothesis",""))[:180]),"Paper simulation · funding not modelled"])
     lines.append("Event age "+duration(now-ts))
@@ -105,12 +106,14 @@ def claim(db,now=None,chart_lane=False):
         if not row:return None
         changed=db.execute("UPDATE terminal_outbox SET state='sending',attempts=attempts+1,next_ts=? WHERE id=? AND state='queued'",(now+120,row["id"])).rowcount
         return dict(row) if changed else None
-def finish(db,id,state,message_id=None,error=None,retry_after=0,now=None):
+def finish(db,id,state,message_id=None,error=None,retry_after=0,now=None,live_notice_id=None):
     if state not in ("delivered","queued","uncertain","failed","suppressed"):raise ValueError("Invalid delivery state")
     now=time.time() if now is None else now
     with db:
-        db.execute("UPDATE terminal_outbox SET state=?,message_id=?,error=?,next_ts=? WHERE id=? AND state='sending'",
-            (state,str(message_id) if message_id is not None else None,error,now+retry_after,id))
+        changed=db.execute("UPDATE terminal_outbox SET state=?,message_id=?,error=?,next_ts=? WHERE id=? AND state='sending'",
+            (state,str(message_id) if message_id is not None else None,error,now+retry_after,id)).rowcount
+        if changed and state=="delivered" and live_notice_id is not None:
+            db.execute("UPDATE live_execution_notices SET delivered_ts=? WHERE id=?",(now,live_notice_id))
 def incident(db,owner,kind,active,body,now=None):
     now=time.time() if now is None else now
     with db:
