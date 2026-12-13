@@ -130,7 +130,9 @@ def view(db,owner,action):
         return rankings(db,parts[1],parts[2],int(parts[3]))
     if action.startswith("profile:"):return profile(db,action.split(":",1)[1])
     if action.startswith("p:"):
-        toggle(db,owner,action.split(":",1)[1]);return settings_view(db,owner)
+        parts=action.split(":")
+        if len(parts)!=3 or parts[2] not in ("0","1"):raise ValueError("Invalid preference action")
+        toggle(db,owner,parts[1],parts[2]=="1");return settings_view(db,owner)
     if action=="lab":
         from assistant_analytics import orderflow,format_orderflow
         return esc(format_orderflow(orderflow(db))),keyboard([[("Refresh","lab"),("Lab controls","labmenu")]])
