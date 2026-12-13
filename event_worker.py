@@ -362,7 +362,7 @@ def main():
     last_entry_evaluations=0
     stale_entries=0
     skipped_symbols=0
-    from execution_metrics import LatencyWindow,group_backlog,write_shard_metrics,ensure_schema as ensure_metrics_schema
+    from execution_metrics import LatencyWindow,group_backlog,write_shard_metrics,transport_timings,ensure_schema as ensure_metrics_schema
     if shard.worker_id==0:ensure_metrics_schema(worker.db)
     latency=LatencyWindow()
     repair_at=0.
@@ -422,6 +422,9 @@ def main():
                 received_wall=time.time()
                 received_mono=time.monotonic()
                 recovered_ids={event_id for event_id,data in rows if data.get("recovered")=="1"}
+                if active_stream==live_stream:
+                    for event_id,data in rows:
+                        if event_id not in recovered_ids:transport_timings(latency,data,event_id,received_wall)
                 batch=[(event_id,data["symbol"],data["id"],Trade(float(data["ts"]),float(data["price"]),float(data["size"]),data["aggressor"])) for event_id,data in rows]
                 started=time.monotonic()
                 if record_ticks:
