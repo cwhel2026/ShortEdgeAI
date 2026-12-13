@@ -163,3 +163,43 @@ def test_original_entry_button_refreshes_closed_trade(db):
     row=db.execute("SELECT payload FROM terminal_outbox WHERE id=?",(identifier,)).fetchone()
     payload=json.loads(row[0])
     assert payload["as_of"]==1800 and payload["trade"]["exit_price"]==99 and payload["reply_to"]==42
+
+
+def test_open_position_snapshot_uses_same_venue_mark_and_current_cutoff(db):
+    db.execute("CREATE TABLE research_positions(id TEXT PRIMARY KEY,symbol TEXT,exit_ts REAL,qty REAL,entry_fee REAL)")
+    db.execute("INSERT INTO research_positions VALUES(?,?,?,?,?)",("open","BINANCE:BTCUSDT",None,10,.6))
+    db.execute("CREATE TABLE research_prices(symbol TEXT PRIMARY KEY,ts REAL,price REAL)")
+    db.execute("INSERT INTO research_prices VALUES(?,?,?)",("BINANCE:BTCUSDT",1799,103))
+    db.execute("INSERT INTO research_prices VALUES(?,?,?)",("BITUNIX:BTCUSDT",1799,90))
+    db.commit()
+    trade={"id":"open","symbol":"BINANCE:BTCUSDT","side":"long","entry_ts":1700,"entry":100,"stop":99,"target":105}
+    identifier=chart_pro.request_trade(db,"owner","open-alert",{"trade":trade,"kind":"entry"},now=1800)
+    payload=json.loads(db.execute("SELECT payload FROM terminal_outbox WHERE id=?",(identifier,)).fetchone()[0])
+    assert payload["as_of"]==1800
+    snap=payload["trade"]["chart_snapshot"]
+    assert snap["mark_price"]==103 and snap["mark_status"]=="fresh"
+    assert snap["unrealized_estimate"]>0
+    assert chart(db,payload["trade"],False,1800).startswith(b"\x89PNG")
+    identifier=chart_pro.request_trade(db,"owner","open-alert",{"trade":trade,"kind":"entry"},now=1840)
+    stale=json.loads(db.execute("SELECT payload FROM terminal_outbox WHERE id=?",(identifier,)).fetchone()[0])
+    assert stale["trade"]["chart_snapshot"]["mark_status"]=="stale_or_invalid"
+    assert stale["trade"]["chart_snapshot"]["mark_price"] is None
+
+def test_current_price_only_valid_for_request_window():
+    from terminal_charts import current_mark
+    p={"entry_ts":100,"entry":10,"chart_snapshot":{"mark_status":"fresh","mark_price":11,"mark_ts":110}}
+    assert current_mark(p,120)==11
+    assert current_mark(p,109) is None
+    assert current_mark(p,141) is None
+    assert current_mark({**p,"exit_ts":115},120) is None
+
+def test_open_sequence_gap_visible(db):
+    from research_continuity import Coverage,report_open
+    from price_integrity import ensure_schema,record
+    ensure_schema(db);c=Coverage(db)
+    symbol="BINANCE:BTCUSDT"
+    record(db,"open","entry",{"symbol":symbol,"ts":1700,"price":100,"exchange_trade_id":"100"},100)
+    c.observe(symbol,"100",1700);c.observe(symbol,"101",1701);c.flush()
+    assert report_open(db,{"id":"open","symbol":symbol})["status"]=="contiguous_through_last_recorded_id"
+    c.observe(symbol,"104",1704);c.flush()
+    assert report_open(db,{"id":"open","symbol":symbol})["status"]=="gap_detected"
