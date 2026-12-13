@@ -59,3 +59,13 @@ def test_paper_positions_and_pending_entries_bypass_scanner_sleep():
 def test_execution_prioritizes_open_positions_then_pending_then_research():
     from event_worker import priority_symbols
     assert priority_symbols(["A","B","C","D"],{"D"},{"B","D"})==["D","B","A","C"]
+
+
+def test_sharded_warmup_and_repair_are_disjoint_and_exhaustive():
+    from event_worker import shard_symbols
+    from research_partition import WorkerShardConfig
+    symbols={f"{venue}:COIN{i}USDT" for i in range(100) for venue in ("BITUNIX","BINANCE","MEXC")}
+    groups=[shard_symbols(symbols,WorkerShardConfig("shard",i,4)) for i in range(4)]
+    assert set.union(*groups)==symbols
+    assert sum(map(len,groups))==len(symbols)
+    assert shard_symbols(symbols,WorkerShardConfig("single",0,1))==symbols
