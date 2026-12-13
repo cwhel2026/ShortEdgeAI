@@ -156,7 +156,10 @@ def fill(worker,p,meta,spec,symbol,ts,price,fresh,trade_id):
     if not enabled():return "policy_disabled"
     if symbol!=meta["execution_symbol"] or not symbol.startswith("BITUNIX:"):return "wrong_venue"
     if ts>meta["expires_ts"] or time.time()>meta["expires_ts"]:return "expired_no_native_evidence"
-    if ts<=max(meta["created_ts"],meta["signal_ts"]) or not fresh:return "awaiting_native_tick"
+    # The consumer sees only committed intent rows. Its first observation is
+    # a stricter barrier than the pre-commit creation time (also after restart).
+    barrier=worker.native_seen.setdefault(p["id"],time.time())
+    if ts<=max(meta["created_ts"],meta["signal_ts"],barrier) or not fresh:return "awaiting_native_tick"
     if not spec or canonical(spec)!=meta["definition"]:return "definition_changed"
     book=worker.native_book_lookup(symbol,ts);contract=worker.native_contract_lookup(symbol)
     lev=spec.get("execution",{}).get("leverage",10)
@@ -179,7 +182,7 @@ def summary(db):
         (SELECT count(*) FROM research_positions p WHERE p.account_id=n.id AND p.exit_ts IS NOT NULL) AS closed
         FROM native_paper_accounts n JOIN research_accounts a ON a.id=n.id ORDER BY a.balance DESC,n.id""")]
     counts={r[0]:r[1] for r in db.execute("SELECT status,count(*) FROM native_paper_intents GROUP BY status")}
-    return {"accounts":rows,"intents":counts,"note":"Native public tick + sampled depth paper model; funding and exact mark liquidation not yet modelled. No live activation."}
+    return {"accounts":rows,"intents":counts,"note":"Native public tick + sampled depth paper model. Depth units provisional; no guaranteed fill, complete tick coverage, funding or exact mark liquidation. No live activation."}
 
 
 def parse_contract(row,tiers,now):
@@ -235,3 +238,55 @@ def book_at(books,ts):
     if not isinstance(books,list):return None
     qualified=[b for b in books if isinstance(b,dict) and positive(b.get("received_ts")) and positive(b.get("exchange_ts")) and 0<=ts-b["received_ts"]<=3 and 0<=ts-b["exchange_ts"]<=3]
     return max(qualified,key=lambda b:b["received_ts"],default=None)
+
+
+def chart_symbols(path,now):
+    from storage import connect
+    from assistant_queries import _exists
+    db=connect(path)
+    try:
+        if not _exists(db,"native_paper_accounts"):return []
+        return [r[0] for r in db.execute("""SELECT p.symbol FROM research_positions p JOIN native_paper_accounts n ON n.id=p.account_id
+            WHERE p.symbol LIKE ? AND (p.exit_ts IS NULL OR p.exit_ts>=?) GROUP BY p.symbol
+            ORDER BY MAX(CASE WHEN p.exit_ts IS NULL THEN 1 ELSE 0 END) DESC,MAX(p.entry_ts) DESC LIMIT 80""",("BITUNIX:%",now-7200))]
+    finally:db.close()
+
+async def candle_loop(path):
+    """Dedicated qualified LAST_PRICE history for native trade charts only."""
+    import asyncio
+    import httpx
+    from candles import Candles
+    last={};last_report=0;inserted=0
+    def ingest(symbol,frame,rows,end):
+        store=Candles(path)
+        try:return store.ingest(symbol,frame,rows,end)
+        finally:store.close()
+    async with httpx.AsyncClient(timeout=5) as client:
+        while True:
+            try:
+                now=time.time();symbols=await asyncio.to_thread(chart_symbols,path,now)
+                last={k:v for k,v in last.items() if k[0] in symbols}
+                candidates=[(s,f) for s in symbols for f in (60,300,900) if now-last.get((s,f),0)>=min(f,120)]
+                candidates.sort(key=lambda k:(last.get(k,0),k[1],k[0]))
+                for symbol,frame in candidates[:2]:
+                    last[symbol,frame]=now
+                    end=int(now//frame)*frame
+                    try:
+                        r=await client.get("https://fapi.bitunix.com/api/v1/futures/market/kline",params={
+                            "symbol":symbol.split(":")[1],"interval":{60:"1m",300:"5m",900:"15m"}[frame],
+                            "endTime":int(end*1000),"limit":100,"type":"LAST_PRICE"})
+                        r.raise_for_status();p=r.json()
+                        if str(p["code"])!="0":raise ValueError("Native candle response")
+                        rows=[]
+                        for row in p["data"]:
+                            if row.get("type","LAST_PRICE")!="LAST_PRICE":continue
+                            t=int(row["time"])/1000
+                            if t+frame<=end:rows.append((t,*(float(row[k]) for k in ("open","high","low","close","baseVol"))))
+                        inserted+=await asyncio.to_thread(ingest,symbol,frame,rows,end)
+                    except (httpx.HTTPError,ValueError,KeyError,TypeError):log.warning("NATIVE CANDLE UNAVAILABLE | symbol=%s frame=%d",symbol,frame)
+                    await asyncio.sleep(.4)
+                if now-last_report>=60:
+                    log.info("NATIVE CHART CANDLES | markets=%d inserted=%d",len(symbols),inserted);last_report=now;inserted=0
+            except asyncio.CancelledError:raise
+            except Exception:log.warning("NATIVE CHART CANDLES unavailable",exc_info=True)
+            await asyncio.sleep(3)
