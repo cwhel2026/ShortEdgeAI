@@ -5,6 +5,7 @@ import logging
 import secrets
 import httpx
 from concurrent.futures import ThreadPoolExecutor
+from threading import Thread
 
 COMMANDS={"/today":"/research/leaderboard","/status":"/system/worker","/leaderboard":"/research/leaderboard?sort=return&order=desc&status=current&outcome=profitable","/strategies":"/research/leaderboard","/shorts":"/research/leaderboard","/shortleaderboard":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/top5live":"/research/leaderboard/recreate-top5","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate","/snipergenerate":"/research/pump-swing/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
@@ -347,8 +348,32 @@ def poll():
         info=tg("getWebhookInfo",{})
         if info.get("url"):
             raise RuntimeError("Webhook configured; remove it before starting polling")
-        tg("setMyCommands",{"commands":[{"command":k[1:],"description":v.split(" ",1)[-1].title()} for k,v in HEADINGS.items()]+[{"command":"start","description":"Open control centre"}]})
+        tg("setMyCommands",{"commands":[{"command":k[1:],"description":v.split(" ",1)[-1].title()} for k,v in HEADINGS.items()]+[{"command":"start","description":"Open control centre"},{"command":"terminal","description":"Open Terminal 4.0"},{"command":"notifications","description":"Notification preferences"}]})
         logging.info("Telegram polling started")
+        from terminal_delivery import run as delivery_lane
+        from terminal_views import view as terminal_view,home_view
+        from terminal_notifications import ensure as ensure_terminal
+        from storage import connect as terminal_connect
+        terminal_path=os.environ["DATABASE_URL"]
+        for chart_lane in (False,True):
+            Thread(target=delivery_lane,args=(terminal_path,chat,url,chart_lane),daemon=True,name="terminal-charts" if chart_lane else "terminal-delivery").start()
+        def terminal_response(owner,action,message_id=None):
+            db=terminal_connect(terminal_path)
+            try:
+                ensure_terminal(db)
+                if hasattr(db,"conn"):db.execute("SET statement_timeout TO '8s'")
+                result=terminal_view(db,owner,action)
+            finally:db.close()
+            if isinstance(result,dict):return result
+            text,markup=result
+            body={"chat_id":owner,"text":text,"parse_mode":"HTML","reply_markup":markup,"link_preview_options":{"is_disabled":True}}
+            if message_id is None:tg("sendMessage",body)
+            else:
+                try:tg("editMessageText",{**body,"message_id":message_id})
+                except RuntimeError:
+                    # Telegram rejects unchanged edits; do not flood chat on refresh.
+                    pass
+            return None
         seen={}
         collector=None
         failures=0
@@ -398,91 +423,6 @@ def poll():
                         if not remaining:payload["reply_markup"]=markup
                         telegram_client.post(url+"sendMessage",json=payload).raise_for_status()
             finally: assistant_busy.discard(owner)
-        def notify(message):
-            tg("sendMessage",{"chat_id":chat,"text":message[:3900]})
-        def check_notifications():
-            nonlocal collector,failures,api_failures,api_down
-            try:
-                response=client.get(base+"/system/execution-metrics",headers=auth)
-                response.raise_for_status()
-                fresh=response.json()["status"]=="fresh"
-            except Exception:
-                api_failures+=1
-                if api_failures>=3 and not api_down:
-                    notify("⚠️ Research API unreachable. Execution metrics and collector freshness are unknown. Check website deployment logs.")
-                    api_down=True
-                return
-            if api_down:
-                notify("🟢 Research API connectivity restored.")
-            api_down=False
-            api_failures=0
-            failures=0 if fresh else failures+1
-            if fresh and collector is False:
-                notify("🟢 Execution metrics reporting recovered. Collector freshness is a separate check.")
-            elif failures>=3 and collector is not False:
-                notify("⚠️ Execution metrics stale for three consecutive checks. This does not establish a collector outage.")
-                collector=False
-            if fresh: collector=True
-            response=client.get(base+"/research/trade-alerts",headers=auth)
-            response.raise_for_status()
-            payload=response.json()
-            alerts=payload["alerts"]
-            logging.info("Trade notification check | candidates=%d",len(alerts))
-            def strategy_track(p):
-                execution=p.get("execution") or {}
-                if p.get("strategy_track")=="PUMP SWING / SNIPER" or execution.get("market")=="pump_swings":
-                    leverage=execution.get("leverage") or p.get("leverage") or 5
-                    target=execution.get("pump_target") or p.get("pump_target")
-                    target_text=f" · {target.replace('_',' ')}" if isinstance(target,str) else ""
-                    return f"🚨 PUMP SWING / SNIPER · {leverage}x{target_text}"
-                return f"📘 STANDARD STRATEGY · {(execution.get('leverage') or p.get('leverage') or 10)}x"
-            def account_summary(p):
-                if p.get("account_balance") is None: return "Account statistics unavailable"
-                return (f"🏆 Leaderboard: #{p['leaderboard_rank']} of {p['leaderboard_total']} (account return)\n"
-                        f"💳 Balance: ${p['account_balance']:,.2f}\n"
-                        f"📈 Account return: {p['account_return_pct']:+.2f}%\n"
-                        + (f"📊 Trades today (UTC): {p['daily_trades']}/{p['daily_limit']}\n"
-                           f"📂 Open positions: {p['open_positions']}/{p['position_limit']}\n" if "daily_trades" in p else "")
-                        + f"Strategy: {p['strategy_name']}\nID: {p['account_id'][:12]}")
-            for p in alerts:
-                age=max(0,int(time.time()-p["entry_ts"]))
-                venue,_,market=p["symbol"].partition(":")
-                if not market: market,venue=venue,"BITUNIX"
-                direction=p["side"].upper()
-                notify(f"{'🟢' if direction=='LONG' else '🔴'} PAPER TRADE | {direction}\n────────────\n{market} · {venue}\n{'Delayed alert' if age>120 else 'New entry'} · {age//60}m {age%60}s ago\n\n{strategy_track(p)}\n📍 Entry     {p['entry']:.8g}\n🛑 Stop      {p['stop']:.8g}\n🎯 Target    {p['target']:.8g}\n{trade_risk_summary(p)}\n\n🧠 STRATEGY RULE\n{p['hypothesis'][:180]}\nClosed trades: {p['closed']}\nExpectancy: {p['expectancy'] if p['expectancy'] is not None else 'Pending evidence'}\n\n{account_summary(p)}\n────────────\nPaper simulation · Funding not modelled")
-                ack=client.post(base+"/research/trade-alerts/"+p["id"]+"/ack",headers=auth)
-                ack.raise_for_status()
-                logging.info("Trade notification delivered | id=%s",p["id"])
-            for p in payload.get("closed_alerts",[]):
-                age=max(0,int(time.time()-p["exit_ts"]))
-                venue,_,market=p["symbol"].partition(":")
-                if not market: market,venue=venue,"BITUNIX"
-                notify(f"{'🟢' if p['realized']>0 else '🔴' if p['realized']<0 else '⚪'} PAPER TRADE CLOSED\n────────────\n{market} · {venue} · {p['side'].upper()}\n{'Delayed alert' if age>120 else 'Recent exit'} · {age//60}m {age%60}s ago\n\n{strategy_track(p)}\n💰 Net P&L: ${p['realized']:+.2f}\nEntry: {p['entry']:.8g}\nExit: {p['exit_price']:.8g}\nReason: {p['reason']}\n\n🧠 STRATEGY RULE\nName: {p.get('strategy_name','Unnamed strategy')}\n{p['hypothesis'][:150]}\n\n{account_summary(p)}\n────────────\nPaper simulation · Funding not modelled")
-                ack=client.post(base+"/research/trade-alerts/"+p["id"]+":closed/ack",headers=auth)
-                ack.raise_for_status()
-                logging.info("Trade closure notification delivered | id=%s",p["id"])
-            response=client.get(base+"/research/batches",headers=auth)
-            response.raise_for_status()
-            runs=response.json()["runs"]
-            initialized=bool(seen)
-            for run in runs:
-                key=run["day"]
-                status=run["status"]
-                previous=seen.get(key)
-                if previous!=status and status.lower() not in ("running","queued","pending","started") and (previous is not None or initialized):
-                    notify("🧠 Strategy factory | "+key+"\nStatus: "+status+"\nOpen AI laboratory for details.")
-                seen[key]=status
-        def check_live_execution_notices():
-            from live_accounts import LiveAccounts
-            from live_execution_worker import ensure_schema, mark_notice_delivered, pending_notices
-            store=LiveAccounts(os.environ["DATABASE_URL"])
-            try:
-                ensure_schema(store.db)
-                for row in pending_notices(store.db, limit=25):
-                    tg("sendMessage",{"chat_id":row["telegram_id"],"text":row["body"][:3900],"link_preview_options":{"is_disabled":True}})
-                    mark_notice_delivered(store.db, row["id"])
-                store.db.commit()
-            finally: store.close()
         def check_connections():
             from live_accounts import LiveAccounts
             store=LiveAccounts(os.environ["DATABASE_URL"])
@@ -519,12 +459,7 @@ def poll():
                     next_check=time.monotonic()+60
                     try: check_connections()
                     except Exception as exc: logging.warning("Connection notice check failed | type=%s",type(exc).__name__)
-                    try: check_live_execution_notices()
-                    except Exception as exc: logging.warning("Live execution notice check failed | type=%s",type(exc).__name__)
-                    try: check_notifications()
-                    except httpx.HTTPStatusError as exc:
-                        logging.warning("Notification check failed | status=%s path=%s",exc.response.status_code,exc.request.url.path)
-                    except Exception as exc: logging.warning("Notification check failed | type=%s",type(exc).__name__)
+                    # Durable background lanes handle trade, live and health notices.
                 updates=tg("getUpdates",{"offset":offset,"timeout":25,"allowed_updates":["message","callback_query"]})
                 for u in updates:
                     offset=u["update_id"]+1
@@ -532,58 +467,93 @@ def poll():
                     if callback:
                         m=callback.get("message") or {}
                         owner=str(m.get("chat",{}).get("id"))
-                        session=picker_sessions.get(owner)
-                        parts=str(callback.get("data") or "").split(":")
-                        valid=(m.get("chat",{}).get("type")=="private" and str(callback.get("from",{}).get("id"))==owner and session and time.monotonic()<session["expires"] and len(parts)==4 and parts[0]=="lp" and parts[1]==session["token"])
-                        if not valid:
-                            tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Menu expired. Open Strategies again."})
-                            continue
-                        action=parts[2]
-                        try: value=int(parts[3])
-                        except ValueError:
-                            tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Invalid selection."})
-                            continue
-                        from live_accounts import LiveAccounts
-                        picker_store=LiveAccounts(os.environ["DATABASE_URL"])
-                        try:
-                            if not picker_store.member(owner):
-                                tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Account unavailable."})
+                        data=str(callback.get("data") or "")
+                        if data.startswith("t4:"):
+                            if owner!=chat or m.get("chat",{}).get("type")!="private" or str(callback.get("from",{}).get("id"))!=owner:
+                                tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Private project workspace."})
                                 continue
-                            assigned={x["strategy_id"] for x in picker_store.strategy_preferences(owner)}
-                        finally: picker_store.close()
-                        selected=live_selection.setdefault(owner,set())
-                        selected.difference_update(assigned)
-                        rows=session["rows"]
-                        if action in ("add","remove") and 0<=value<len(rows):
-                            sid=rows[value]["id"]
-                            if action=="add" and sid not in assigned: selected.add(sid)
-                            elif action=="remove": selected.discard(sid)
-                        elif action=="page": session["page"]=value
-                        elif action=="continue" and selected:
                             tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
-                            tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":f"{len(selected)} strategies selected. Review settings in the next message."})
-                            picker_sessions.pop(owner,None)
-                            m={"chat":m["chat"],"from":callback["from"],"text":"✅ Continue to risk settings"}
-                        elif action=="cancel":
-                            picker_sessions.pop(owner,None)
-                            live_selection.pop(owner,None)
-                            tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
-                            tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":"Selection cancelled. Saved settings unchanged."})
-                            continue
+                            action=data[3:]
+                            try:
+                                # Preserve trade notifications and their evidence; navigation edits only menu screens.
+                                separate=action.startswith(("trade:","strategy:","chart:","ask:","equity:","askprofile:"))
+                                result=terminal_response(owner,action,None if separate else m["message_id"])
+                            except Exception as exc:
+                                logging.warning("Terminal action failed | type=%s",type(exc).__name__)
+                                tg("sendMessage",{"chat_id":owner,"text":"Requested terminal record is unavailable. No state change was made."})
+                                continue
+                            if not result:continue
+                            if result.get("ask"):
+                                if owner in assistant_busy:
+                                    tg("sendMessage",{"chat_id":owner,"text":"Edge is already analysing a request."});continue
+                                assistant_mode.add(owner);assistant_busy.add(owner)
+                                tg("sendMessage",{"chat_id":owner,"text":"🧠 Analysing recorded evidence…"})
+                                assistant_pool.submit(assistant_request,owner,result["ask"]);continue
+                            handoff={"radar":"👀 Pump watch","live":"🔴 Live trading","edge":"🤖 Edge AI assistant","factory":"🧠 Strategy lab","labmenu":"🌊 Order Flow Lab","researchmenu":"📚 Research desk"}.get(result.get("handoff"))
+                            if not handoff:continue
+                            assistant_mode.discard(owner)
+                            m={"chat":m["chat"],"from":callback["from"],"text":handoff}
+                            callback=None
                         else:
-                            tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Choose a strategy first."})
-                            continue
-                        if action!="continue":
-                            reply,markup,session["page"]=live_picker_view(rows,selected,session["token"],session["page"])
-                            tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
-                            if reply!=m.get("text") or markup!=m.get("reply_markup"):
-                                tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":reply,"reply_markup":markup})
-                            continue
+                            session=picker_sessions.get(owner)
+                            parts=str(callback.get("data") or "").split(":")
+                            valid=(m.get("chat",{}).get("type")=="private" and str(callback.get("from",{}).get("id"))==owner and session and time.monotonic()<session["expires"] and len(parts)==4 and parts[0]=="lp" and parts[1]==session["token"])
+                            if not valid:
+                                tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Menu expired. Open Strategies again."})
+                                continue
+                            action=parts[2]
+                            try: value=int(parts[3])
+                            except ValueError:
+                                tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Invalid selection."})
+                                continue
+                            from live_accounts import LiveAccounts
+                            picker_store=LiveAccounts(os.environ["DATABASE_URL"])
+                            try:
+                                if not picker_store.member(owner):
+                                    tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Account unavailable."})
+                                    continue
+                                assigned={x["strategy_id"] for x in picker_store.strategy_preferences(owner)}
+                            finally: picker_store.close()
+                            selected=live_selection.setdefault(owner,set())
+                            selected.difference_update(assigned)
+                            rows=session["rows"]
+                            if action in ("add","remove") and 0<=value<len(rows):
+                                sid=rows[value]["id"]
+                                if action=="add" and sid not in assigned: selected.add(sid)
+                                elif action=="remove": selected.discard(sid)
+                            elif action=="page": session["page"]=value
+                            elif action=="continue" and selected:
+                                tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
+                                tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":f"{len(selected)} strategies selected. Review settings in the next message."})
+                                picker_sessions.pop(owner,None)
+                                m={"chat":m["chat"],"from":callback["from"],"text":"✅ Continue to risk settings"}
+                            elif action=="cancel":
+                                picker_sessions.pop(owner,None)
+                                live_selection.pop(owner,None)
+                                tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
+                                tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":"Selection cancelled. Saved settings unchanged."})
+                                continue
+                            else:
+                                tg("answerCallbackQuery",{"callback_query_id":callback["id"],"text":"Choose a strategy first."})
+                                continue
+                            if action!="continue":
+                                reply,markup,session["page"]=live_picker_view(rows,selected,session["token"],session["page"])
+                                tg("answerCallbackQuery",{"callback_query_id":callback["id"]})
+                                if reply!=m.get("text") or markup!=m.get("reply_markup"):
+                                    tg("editMessageText",{"chat_id":owner,"message_id":m["message_id"],"text":reply,"reply_markup":markup})
+                                continue
                     else:
                         m=u.get("message",{})
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
+                    if owner==chat and raw.split("@")[0] in ("/start","🏠 Main menu","/terminal","/notifications","⚙ Notification settings"):
+                        assistant_mode.discard(owner)
+                        reverse_pending=None;picker_sessions.pop(owner,None);live_selection.pop(owner,None)
+                        # Remove old reply keyboard; next screen uses native inline controls.
+                        tg("sendMessage",{"chat_id":owner,"text":"SHORT EDGE AI · private terminal","reply_markup":{"remove_keyboard":True}})
+                        terminal_response(owner,"settings" if raw in ("/notifications","⚙ Notification settings") else "home")
+                        continue
                     lab_modes={"📡 OF Market radar":"radar","🔎 OF Setups":"setups","⚙️ OF Risk":"risk","🛠 OF Health":"health","/oflab":"radar","📂 OF Paper trades":"trades","🏆 OF Rankings":"rankings"}
                     if raw=="🌊 Order Flow Lab" or raw in lab_modes:
                         if owner!=chat:
