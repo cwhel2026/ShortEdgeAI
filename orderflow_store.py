@@ -40,6 +40,8 @@ class Store:
             raise
         self.writer=writer
     def close(self): self.db.close()
+    def checkpoint_ids(self):
+        return {r[0]:json.loads(r[1]).get("last_binance_id") for r in self.db.execute("SELECT symbol,payload FROM oflab_market WHERE venue='BINANCE'")}
     def write(self,snapshots,events,candidates,profiles,health,history=False):
         if not self.writer: raise RuntimeError("Read only")
         now=health["ts"]
