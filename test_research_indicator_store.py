@@ -12,3 +12,18 @@ def test_save_load_roundtrip(tmp_path):
     merged = merge_loaded({}, loaded)
     assert ("rsi", 60) in merged
     db.close()
+
+def test_identical_indicator_checkpoint_does_not_rewrite(tmp_path):
+    from storage import connect
+    from research_indicator_store import save_frame,save_frames,load_frame
+    db=connect(tmp_path/"checkpoint.sqlite")
+    try:
+        values={("rsi",60):30.}
+        save_frame(db,"BINANCE:BTCUSDT",60,120,values,now=1000)
+        count=db.total_changes
+        save_frame(db,"BINANCE:BTCUSDT",60,120,values,now=1001)
+        save_frames(db,{("BINANCE:BTCUSDT",60):(120,values)})
+        assert db.total_changes==count
+        save_frames(db,{("BINANCE:BTCUSDT",60):(120,{("rsi",60):31.})})
+        assert load_frame(db,"BINANCE:BTCUSDT",60)[("rsi",60)]==31.
+    finally:db.close()

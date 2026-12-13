@@ -34,7 +34,7 @@ def write_excursions(db, values):
         chunk = rows[start:start+250]
         db.execute(
             "INSERT INTO research_position_excursions VALUES " + ",".join(["(?,?,?)"]*len(chunk)) +
-            " ON CONFLICT(id) DO UPDATE SET mfe_pct=CASE WHEN excluded.mfe_pct>research_position_excursions.mfe_pct THEN excluded.mfe_pct ELSE research_position_excursions.mfe_pct END, mae_pct=CASE WHEN excluded.mae_pct>research_position_excursions.mae_pct THEN excluded.mae_pct ELSE research_position_excursions.mae_pct END",
+            " ON CONFLICT(id) DO UPDATE SET mfe_pct=CASE WHEN excluded.mfe_pct>research_position_excursions.mfe_pct THEN excluded.mfe_pct ELSE research_position_excursions.mfe_pct END, mae_pct=CASE WHEN excluded.mae_pct>research_position_excursions.mae_pct THEN excluded.mae_pct ELSE research_position_excursions.mae_pct END WHERE excluded.mfe_pct>research_position_excursions.mfe_pct OR excluded.mae_pct>research_position_excursions.mae_pct",
             tuple(v for position_id, pair in chunk for v in (position_id, *pair)),
         )
 

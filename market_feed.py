@@ -115,22 +115,27 @@ end
 return 1
 """
 
+MAX_GAP_RECOVERY_TICKS=2000
+
 async def recover_binance_gap(client,symbol,previous,next_id):
-    """Only replay a fully verified, bounded contiguous aggregate-trade gap."""
+    """All-or-nothing contiguous aggregate-ID repair, with a total time budget."""
     count=next_id-previous-1
-    if not 1<=count<=1000: return []
-    response=await client.get("https://fapi.binance.com/fapi/v1/aggTrades",params={"symbol":symbol,"fromId":previous+1,"limit":count})
-    response.raise_for_status()
-    payload=response.json()
-    if not isinstance(payload,list) or [int(x["a"]) for x in payload]!=list(range(previous+1,next_id)):
-        return []
+    if not 1<=count<=MAX_GAP_RECOVERY_TICKS:return []
     result=[]
-    for x in payload:
-        row=trade("BINANCE",symbol,x["a"],x["T"]/1000,x["p"],x["q"],"sell" if x["m"] else "buy")
-        row["recovered"]="1"
-        row["collector_received_ts"]=time.time()
-        result.append(row)
-    if any(a["ts"]>b["ts"] for a,b in zip(result,result[1:])): return []
+    async with asyncio.timeout(2):
+        for start in range(previous+1,next_id,1000):
+            size=min(1000,next_id-start)
+            response=await client.get("https://fapi.binance.com/fapi/v1/aggTrades",params={"symbol":symbol,"fromId":start,"limit":size})
+            response.raise_for_status()
+            payload=response.json()
+            if not isinstance(payload,list) or [int(x["a"]) for x in payload]!=list(range(start,start+size)):
+                return []
+            for x in payload:
+                row=trade("BINANCE",symbol,x["a"],x["T"]/1000,x["p"],x["q"],"sell" if x["m"] else "buy")
+                row["recovered"]="1"
+                row["collector_received_ts"]=time.time()
+                result.append(row)
+    if any(a["ts"]>b["ts"] for a,b in zip(result,result[1:])):return []
     return result
 
 async def collect_group(venue,group,bus,entry_watchdog=None):
@@ -161,7 +166,7 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                     symbol=row["symbol"]; old=cursors[symbol]; current=int(row["id"])
                     if old is not None and current>int(old)+1:
                         recovered=[]
-                        if time.monotonic()>=next_recovery and 1<=current-int(old)-1<=1000:
+                        if time.monotonic()>=next_recovery and 1<=current-int(old)-1<=MAX_GAP_RECOVERY_TICKS:
                             # Share the recovery budget across all collector groups.
                             if await bus.set("shortedge:binance_gap_recovery_budget","1",nx=True,ex=2):
                                 next_recovery=time.monotonic()+2
@@ -318,7 +323,7 @@ async def warm_venue(venue,universe,path):
 
 async def warm_loop(venue,universe,path):
     while True:
-        await warm_venue(venue,universe,path)
+        await warm_venue(venue,list(universe),path)
         await asyncio.sleep(60)
 
 async def provider_health(venue):
@@ -604,7 +609,30 @@ async def expanded_universe(bus,eligible,base):
 class UniverseChanged(RuntimeError):
     """Expected membership rotation, not a venue outage."""
 
-async def universe_refresh(venue,universe,bus,path):
+async def primary_subscription_loop(venue,universe,bus,watchdog):
+    """Opt-in incremental socket management for the primary entry session."""
+    from entry_feed_health import cancel_tasks
+    groups={}
+    try:
+        while True:
+            planned=stable_subscription_groups(groups,set(universe))
+            obsolete={g:t for g,t in groups.items() if g not in planned or t.done()}
+            if obsolete and not await cancel_tasks(obsolete.values(),timeout=10):
+                raise RuntimeError("Primary subscription group teardown timed out")
+            for g in obsolete:groups.pop(g,None)
+            new=planned-set(groups)
+            for group in sorted(new):
+                groups[group]=asyncio.create_task(monitor_group(venue,list(group),bus,watchdog))
+            if new or obsolete:
+                logging.info("PRIMARY SUBSCRIPTION UPDATE | venue=%s markets=%d retained=%d added=%d removed=%d",venue,len(universe),len(groups)-len(new),len(new),len(obsolete))
+            await asyncio.sleep(.5)
+    finally:
+        if not await cancel_tasks(groups.values(),timeout=10):
+            logging.critical("Primary group shutdown timed out")
+            import os
+            os._exit(1)
+
+async def universe_refresh(venue,universe,bus,path,incremental=False,backup_universe=None):
     while True:
         await asyncio.sleep(300)
         eligible=await bitunix_universe()
@@ -612,9 +640,17 @@ async def universe_refresh(venue,universe,bus,path):
         pump_watch=await pump_watch_universe(path,eligible)
         selected=await expanded_universe(bus,eligible,top25 | pump_watch)
         current=intersect_universe(venue,await discover(venue),selected)
+        if not current:raise RuntimeError("No shared Bitunix contracts")
         if current!=universe:
-            await bus.delete("shortedge:eligible_symbols")
-            raise UniverseChanged("Tradable universe changed; rebuilding subscriptions")
+            if not incremental:
+                await bus.delete("shortedge:eligible_symbols")
+                raise UniverseChanged("Tradable universe changed; rebuilding subscriptions")
+            before=set(universe)
+            if backup_universe is not None:
+                backup_universe[:]=intersect_universe("MEXC",await discover("MEXC"),{s.replace("_","") for s in current})
+            # Changed groups may still reconnect; this is not gap-free handoff.
+            universe[:]=current
+            logging.info("FEED INCREMENTAL MEMBERSHIP | venue=%s added=%d removed=%d retained=%d",venue,len(set(current)-before),len(before-set(current)),len(before&set(current)))
         await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in current]),ex=420)
         from native_paper import enabled as native_enabled
         if native_enabled():await bus.set("shortedge:native_reference_symbols",json.dumps(sorted(set(pump_watch)|{s.replace("_","") for s in current})),ex=420)
@@ -664,7 +700,9 @@ async def production():
                     if not universe: raise RuntimeError("No shared Bitunix contracts")
                     await bus.set("shortedge:eligible_symbols",json.dumps([venue+":"+s.replace("_","") for s in universe]),ex=420)
                     await bus.set("shortedge:active_venue",venue)
-                    tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus,os.environ["DATABASE_URL"])))
+                    incremental=(os.getenv("RESEARCH_INCREMENTAL_PRIMARY","false").lower()=="true" and native_enabled() and venue=="BINANCE")
+                    backup_universe=[]
+                    tasks.append(asyncio.create_task(universe_refresh(venue,universe,bus,os.environ["DATABASE_URL"],incremental=incremental,backup_universe=backup_universe if incremental else None)))
                     tasks.append(asyncio.create_task(ranking_loop(venue,universe,bus,os.environ["DATABASE_URL"])))
                     tasks.append(asyncio.create_task(entry_health_loop(bus,venue,watchdog)))
                     logging.info("ACTIVE FEED | venue=%s markets=%d",venue,len(universe))
@@ -683,15 +721,18 @@ async def production():
                             await asyncio.sleep(.5)
                     if reference_symbols:
                         logging.info("BITUNIX PUMP REFERENCE | markets=%d",len(reference_symbols))
-                    for i in range(0,len(universe),50):
-                        tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus,watchdog)))
-                        await asyncio.sleep(2)
+                    if incremental:
+                        tasks.append(asyncio.create_task(primary_subscription_loop(venue,universe,bus,watchdog)))
+                    else:
+                        for i in range(0,len(universe),50):
+                            tasks.append(asyncio.create_task(monitor_group(venue,universe[i:i+50],bus,watchdog)))
+                            await asyncio.sleep(2)
                     tasks.append(asyncio.create_task(warm_loop(venue,universe,os.environ["DATABASE_URL"])))
                     # Keep a separate MEXC candle cache warm while Binance is
                     # primary; it is consulted only when Binance readiness fails.
                     if venue=="BINANCE":
                         try:
-                            backup_universe=intersect_universe("MEXC",await discover("MEXC"),{s.replace("_","") for s in universe})
+                            backup_universe[:]=intersect_universe("MEXC",await discover("MEXC"),{s.replace("_","") for s in universe})
                             if backup_tasks and not backup_tasks[-1].done():
                                 if not await cancel_tasks(backup_tasks):
                                     logging.critical("BACKUP WARMER TEARDOWN TIMEOUT")

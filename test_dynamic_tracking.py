@@ -29,3 +29,19 @@ def test_expiry_closes_position(tmp_path):
     assert row["exit_ts"] == 150
     assert row["reason"] == "expiry"
     worker.db.close()
+
+
+def test_excursion_checkpoint_skips_unchanged_values(tmp_path):
+    from storage import connect
+    from research_position_excursions import ensure_schema,write_excursions
+    db=connect(tmp_path/"excursion.sqlite")
+    try:
+        ensure_schema(db)
+        write_excursions(db,{"p":(2.,3.)})
+        count=db.total_changes
+        write_excursions(db,{"p":(1.,3.)})
+        assert db.total_changes==count
+        write_excursions(db,{"p":(4.,1.)})
+        row=db.execute("SELECT mfe_pct,mae_pct FROM research_position_excursions WHERE id='p'").fetchone()
+        assert tuple(row)==(4.,3.)
+    finally:db.close()

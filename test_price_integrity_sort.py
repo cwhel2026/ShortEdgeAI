@@ -67,4 +67,4 @@ def test_binance_gap_requires_exact_contiguous_ids():
     assert [r["id"] for r in result]==["11","12"]
     assert all(r["recovered"]=="1" for r in result)
     assert asyncio.run(recover_binance_gap(Client([11,13]),"BTCUSDT",10,13))==[]
-    assert asyncio.run(recover_binance_gap(Client([]),"BTCUSDT",10,2000))==[]
+    assert asyncio.run(recover_binance_gap(Client([]),"BTCUSDT",10,2012))==[]

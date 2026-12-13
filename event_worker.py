@@ -29,6 +29,9 @@ def entry_is_fresh(ts, now, max_age=5.0):
 def shard_symbols(symbols,shard):
     return {s for s in symbols if owns_symbol(s,shard.worker_id,shard.worker_count)}
 
+def maintenance_allowed(backlog,limit,now=None,deadline=None):
+    return backlog<limit or (deadline is not None and now is not None and now>=deadline)
+
 def priority_symbols(symbols,open_symbols,pending_symbols):
     """Risk-bearing symbols precede pending entries and research-only work."""
     return sorted(symbols,key=lambda sym:(0 if sym in open_symbols else 1 if sym in pending_symbols else 2,sym))
@@ -255,7 +258,10 @@ def main():
     live_group=group+"-live"
     name=consumer_name(shard)
     guard=connect(path)
-    from research_partition import advisory_lock_key
+    from research_partition import advisory_lock_key,acquire_topology_lock
+    if not acquire_topology_lock(guard,shard):
+        log.warning("Paper writer topology lock busy; waiting for prior worker to release")
+        acquire_topology_lock(guard,shard,wait=True)
     lock_key=advisory_lock_key(shard)
     if not guard.execute("SELECT pg_try_advisory_lock(?)", (lock_key,)).fetchone()[0]:
         log.warning("Another execution worker holds partition lock %s; waiting", lock_key)
@@ -370,6 +376,9 @@ def main():
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.,candle=0.)
     last=time.monotonic()
     snapshot_at=last+10
+    snapshot_deadline=last+60
+    pump_report_at=0.
+    deferred_maintenance=0
     history_trim_at=last+300
     history_maxlen=max(10000,int(os.environ.get("RESEARCH_HISTORY_STREAM_MAXLEN","500000")))
     lease_at=last+min(10,leases.ttl/3)
@@ -386,6 +395,8 @@ def main():
     # first can starve current prices and delay exits indefinitely.
     pending_turns = 0
     pending_batch_limit = max(100, int(os.environ.get("PENDING_BATCH_LIMIT", "250")))
+    live_batch_limit=max(100,min(1000,int(os.getenv("RESEARCH_LIVE_BATCH_LIMIT","1000"))))
+    pressure_limit=max(250,int(os.getenv("RESEARCH_MAINTENANCE_BACKLOG_LIMIT","1000")))
     def request_shutdown(signum, frame):
         nonlocal stopping
         stopping=True
@@ -399,7 +410,7 @@ def main():
             # safe replay of our own unacknowledged live deliveries first.
             incoming=bus.xreadgroup(live_group,name,{live_stream:"0"},count=pending_batch_limit)
             if not incoming or not incoming[0][1]:
-                incoming=bus.xreadgroup(live_group,name,{live_stream:">"},count=1000,block=1000)
+                incoming=bus.xreadgroup(live_group,name,{live_stream:">"},count=live_batch_limit,block=1000)
             rows=incoming[0][1] if incoming else []
             active_stream=live_stream
             active_group=live_group
@@ -435,12 +446,12 @@ def main():
                 if time.monotonic()>=refresh_at:
                     legacy_exposed={r[0] for r in worker.db.execute("SELECT symbol FROM paper_positions WHERE exit_ts IS NULL UNION SELECT symbol FROM pending_signals")}
                     refresh_at=time.monotonic()+5
-                active_venue=bus.get("shortedge:active_venue") or "BITUNIX"
-                eligible_raw=bus.get("shortedge:eligible_symbols")
+                active_raw,eligible_raw,rank_raw=bus.mget(["shortedge:active_venue","shortedge:eligible_symbols","shortedge:market_ranks"])
+                active_venue=active_raw or "BITUNIX"
                 eligible=set(json.loads(eligible_raw)) if eligible_raw else set()
-                rank_raw=bus.get("shortedge:market_ranks")
                 market_ranks=json.loads(rank_raw) if rank_raw else {}
-                if market_ranks.get("pump_swing_levels"):
+                if market_ranks.get("pump_swing_levels") and time.monotonic()>=pump_report_at:
+                    pump_report_at=time.monotonic()+30
                     pump_accounts=sum(
                         1 for spec, _ in dynamic.catalog.values()
                         if spec.get("execution", {}).get("market") == "pump_swings"
@@ -576,10 +587,14 @@ def main():
                         count+=1
                 timings["execute"]+=time.monotonic()-started
                 started=time.monotonic()
-                worker.flush()
-                dynamic.flush_prices()
-                features.flush_indicators()
-                continuity.flush() # commit accepted ID ranges before acknowledging stream
+                for stage,flush in (("checkpoint_legacy",worker.flush),
+                                    ("checkpoint_prices",dynamic.flush_prices),
+                                    ("checkpoint_indicators",features.flush_indicators),
+                                    ("checkpoint_continuity",continuity.flush)):
+                    checkpoint_started=time.monotonic()
+                    flush()
+                    latency.observe(stage,(time.monotonic()-checkpoint_started)*1000)
+                # All durable checkpoints complete before Redis acknowledgement.
                 timings["checkpoint"]+=time.monotonic()-started
                 started=time.monotonic()
                 ids=[event_id for event_id,_,_,_ in batch]
@@ -594,12 +609,16 @@ def main():
                 # Do not let missing indicators delay exits in this batch.
                 if time.monotonic()>=repair_at:
                     repair_at=time.monotonic()+1
+                    repair_allowed=maintenance_allowed(bus.xlen(live_stream),pressure_limit)
+                    if not repair_allowed:
+                        deferred_maintenance+=1
+                        repair_at=time.monotonic()+2
                     repair_started=time.monotonic()
                     repair_as_of=time.time()
                     repair_limit=max(1,int(os.environ.get("RESEARCH_REPAIR_SYMBOLS_PER_CYCLE","8")))
                     repair_budget=max(.02,float(os.environ.get("RESEARCH_REPAIR_BUDGET_SECONDS",".25")))
                     targets=sorted(shard_symbols(research_symbols,shard))
-                    if targets and any(entry_is_fresh(t.ts,repair_as_of) for _,_,_,t in batch):
+                    if repair_allowed and targets and any(entry_is_fresh(t.ts,repair_as_of) for _,_,_,t in batch):
                         offset=repair_cursor%len(targets)
                         chosen=(targets[offset:]+targets[:offset])[:repair_limit]
                         repaired_series=0
@@ -612,7 +631,8 @@ def main():
                     timings["candle"]+=time.monotonic()-repair_started
             if time.monotonic()>=snapshot_at:
                 snapshot_at=time.monotonic()+10
-                if dirty_symbols:
+                if dirty_symbols and maintenance_allowed(bus.xlen(live_stream),pressure_limit,time.monotonic(),snapshot_deadline):
+                    snapshot_deadline=time.monotonic()+60
                     by_symbol={}
                     for (sym,frame),bars in features.history.items():
                         if sym in dirty_symbols and bars: by_symbol.setdefault(sym,[]).append([frame,list(bars)])
@@ -655,6 +675,8 @@ def main():
                 history_unread=group_backlog(bus,stream,group)
                 latency_summary=latency.snapshot()
                 log.info("ENGINE LATENCY | worker=%d live_unread=%s live_pending=%d history_unread=%s percentiles=%s",shard.worker_id,live_unread,live_pending_count,history_unread,latency_summary)
+                log.info("ENGINE MAINTENANCE | deferred_repairs=%d live_batch_limit=%d pressure_limit=%d",deferred_maintenance,live_batch_limit,pressure_limit)
+                deferred_maintenance=0
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",rate,lag,stage)
                 now=time.time()
                 readiness=readiness_snapshot(features,now)
