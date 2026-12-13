@@ -45,3 +45,15 @@ def test_excursion_checkpoint_skips_unchanged_values(tmp_path):
         row=db.execute("SELECT mfe_pct,mae_pct FROM research_position_excursions WHERE id='p'").fetchone()
         assert tuple(row)==(4.,3.)
     finally:db.close()
+
+
+def test_pump_diagnostic_rate_limit_does_not_suppress_state_change():
+    from dynamic import diagnostic_due
+    cache={}
+    assert diagnostic_due(cache,"a","armed",100,limit=2)
+    assert not diagnostic_due(cache,"a","armed",101,limit=2)
+    assert diagnostic_due(cache,"a","changed",102,limit=2)
+    assert diagnostic_due(cache,"a","changed",132,limit=2)
+    assert diagnostic_due(cache,"b","armed",133,limit=2)
+    assert diagnostic_due(cache,"c","armed",134,limit=2)
+    assert len(cache)==2
