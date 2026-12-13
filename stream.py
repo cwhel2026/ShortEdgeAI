@@ -53,11 +53,19 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
     events=0
     active=set()
     last_report=time.monotonic()
+    from collections import deque
+    from native_paper import enabled as native_enabled
+    use_books=reference_only and native_enabled() and bus is not None
     while True:
         try:
             async with connect(URL, ping_interval=20, max_queue=128) as ws:
+                book_history={s:deque(maxlen=24) for s in group};book_published={}
+                if use_books:
+                    await bus.delete(*["shortedge:native_book:BITUNIX:"+s for s in group])
                 for start in range(0, len(group), 50):
                     await ws.send(json.dumps({"op":"subscribe","args":[{"symbol":s,"ch":"trade"} for s in group[start:start+50]]}))
+                    if use_books:
+                        await ws.send(json.dumps({"op":"subscribe","args":[{"symbol":s,"ch":"depth_book15"} for s in group[start:start+50]]}))
                     await asyncio.sleep(0.5)
                 log.info("Subscription requests sent | markets=%d | sample=%s",len(group),",".join(group[:5]))
                 last_trade=time.monotonic()
@@ -78,6 +86,19 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                     except TimeoutError:
                         continue
                     message = json.loads(raw)
+                    if use_books and message.get("ch")=="depth_book15":
+                        s=message.get("symbol");now=time.time()
+                        if s in book_history and now-book_published.get(s,0)>=.25:
+                            try:
+                                from research_liquidity import normalise
+                                data=message["data"]
+                                book=normalise("BITUNIX:"+s,data["b"],data["a"],now,int(message["ts"])/1000,"provisional_base_amount")
+                                book["source"]="BITUNIX_WS_BOOK15"
+                                book_history[s].append(book)
+                                await bus.set("shortedge:native_book:BITUNIX:"+s,json.dumps(list(book_history[s]),separators=(",",":")),ex=5)
+                                book_published[s]=now
+                            except (ValueError,KeyError,TypeError,IndexError):pass
+                        continue
                     if message.get("op")=="subscribe" or message.get("event")=="subscribe":
                         log.info("Subscription response | %s",str(message)[:500])
                     # Feed has no documented unique trade ID. Preserve each
@@ -111,6 +132,9 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                             dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
                     delay = 1
         except Exception:
+            if use_books:
+                try:await bus.delete(*["shortedge:native_book:BITUNIX:"+s for s in group])
+                except Exception:pass
             log.exception("Collector disconnected; possible data gap")
             await asyncio.sleep(delay)
             delay = min(delay*2, 60)
