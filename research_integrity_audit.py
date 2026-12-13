@@ -16,6 +16,7 @@ def ensure(db):
       trade_id TEXT NOT NULL,leg TEXT NOT NULL,status TEXT NOT NULL,
       checked_ts REAL NOT NULL,attempts INTEGER NOT NULL,payload TEXT NOT NULL,
       PRIMARY KEY(trade_id,leg))""")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_fill_audit_status_checked ON research_fill_audit(status,checked_ts)")
     db.commit()
 
 def finite(v):return isinstance(v,(int,float)) and math.isfinite(v)
@@ -74,6 +75,7 @@ def reconcile(e,position,client,local=None,origin=None):
     bar=official_bar(client,symbol,ts);ticks,truncated=official_ticks(client,symbol,ts)
     report.update(official_bar=bar,official_range=check_range(price,bar),tick_page_truncated=truncated,
         tick_sample=sorted(sorted(ticks,key=lambda x:abs(x["ts"]-ts))[:120],key=lambda x:(x["ts"],int(x["id"]))))
+    report["local_candle_discrepancy"]=bool(local and bar and any(not same(local[k],bar[k]) for k in ("open","high","low","close")))
     ident=origin.get("exchange_trade_id")
     matches=[t for t in ticks if abs(t["ts"]-ts)<=.001 and same(t["price"],price) and (ident is None or t["id"]==str(ident))]
     if report["official_range"]=="outside_range":
