@@ -124,6 +124,15 @@ def main():
         try:
             logging.info("Retired overexposed accounts: %s",retire_overexposed(path))
             logging.info("Forward admissions: %s",admit_forward(path))
+            from native_paper import provision,expire
+            added=provision(path)
+            if added:logging.info("NATIVE PAPER COHORT | created=%s",[s[:12] for s in added])
+            from storage import connect
+            native_db=connect(path)
+            try:
+                expired=expire(native_db,time.time())
+                if expired:logging.info("NATIVE PAPER EXPIRED | count=%d",expired)
+            finally:native_db.close()
         except Exception:
             logging.exception("Forward admission failed")
         try:
