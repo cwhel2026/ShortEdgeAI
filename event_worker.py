@@ -601,6 +601,14 @@ def main():
                 with bus.pipeline(transaction=True) as pipe:
                     pipe.xack(active_stream,active_group,*ids)
                     pipe.xdel(active_stream,*ids)
+                    if active_stream==live_stream:
+                        from paper_position_monitor import RESEARCH_WATERMARK_PREFIX,redis_id
+                        # This identifies the latest acknowledged batch, not a
+                        # contiguous proof: a replay may be older than prior ACKs.
+                        pipe.set(RESEARCH_WATERMARK_PREFIX+str(shard.worker_id),
+                                 json.dumps({"stream":live_stream,"event_id":max(ids,key=redis_id),"ts":time.time(),
+                                             "worker_id":shard.worker_id,"fence_token":dynamic.fence_token,
+                                             "scope":"durably processed batch, not continuity proof"}),ex=45)
                     pipe.execute()
                 timings["redis"]+=time.monotonic()-started
                 if active_stream==live_stream:

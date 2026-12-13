@@ -133,3 +133,18 @@ def test_retained_comparison_summary_preserves_distinct_evidence_classes():
     assert result["retained_comparisons"]==2 and result["missing_records"]==1
     assert result["timed_matches"]==1 and result["shadow_earlier"]==1
     assert result["evidence_counts"]=={"exact_tick_match":1,"evidence_mismatch":1}
+
+
+def test_watermark_comparison_uses_primary_identity_not_shadow_cursor():
+    from paper_position_monitor import record_linked_watermark,compare_watermark
+    stream="shortedge:trades:live"
+    marks={}
+    assert not record_linked_watermark(marks,{"primary_stream":stream,"primary_event_id":"broken"})
+    assert not record_linked_watermark(marks,{"id":"1"})
+    assert record_linked_watermark(marks,{"primary_stream":stream,"primary_event_id":"100-10"})
+    assert not record_linked_watermark(marks,{"primary_stream":stream,"primary_event_id":"100-9"})
+    assert compare_watermark({"stream":stream,"event_id":"100-9","ts":101},marks,102)["status"]=="observed_ahead"
+    assert compare_watermark({"stream":stream,"event_id":"100-10","ts":101},marks,102)["status"]=="same_event"
+    assert compare_watermark({"stream":stream,"event_id":"101-0","ts":101},marks,102)["status"]=="observed_behind"
+    assert compare_watermark({"stream":stream,"event_id":"101-0","ts":101},marks,200)["status"]=="stale_research"
+    assert compare_watermark({"stream":stream+":p1","event_id":"100-10","ts":101},marks,102)["status"]=="unlinked_stream"

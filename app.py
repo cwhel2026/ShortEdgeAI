@@ -105,7 +105,7 @@ def research_infrastructure_status():
         try:
             workers = list_heartbeats(bus, worker_count)
             shard_metrics=read_shard_metrics(bus,worker_count)
-            from paper_position_monitor import HEALTH,comparison_summary
+            from paper_position_monitor import HEALTH,comparison_summary,compare_watermark,RESEARCH_WATERMARK_PREFIX
             import json
             shadow_raw=bus.get(HEALTH)
             if shadow_raw:
@@ -113,6 +113,8 @@ def research_infrastructure_status():
                 age=time.time()-shadow["ts"]
                 position_shadow={**shadow,"status":"fresh" if 0<=age<=45 else "stale"}
             position_shadow["validation"]=comparison_summary(bus)
+            watermarks=bus.mget([RESEARCH_WATERMARK_PREFIX+str(i) for i in range(worker_count)])
+            position_shadow["watermark_comparison"]=[{"worker_id":i,**compare_watermark(json.loads(raw),position_shadow.get("primary_stream_watermarks",{}),time.time())} if raw and position_shadow.get("status")=="fresh" else {"worker_id":i,"status":"unavailable"} for i,raw in enumerate(watermarks)]
             raw=bus.get("shortedge:bitunix_full_radar")
             if raw:
                 import json

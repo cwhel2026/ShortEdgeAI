@@ -20,6 +20,7 @@ HEALTH = STREAM + ":health"
 COMPARISONS = STREAM + ":comparisons"
 COMPARISON_IDS = STREAM + ":comparison_ids"
 COMPARISON_LIMIT = 1000
+RESEARCH_WATERMARK_PREFIX = STREAM + ":research_watermark:"
 MAXLEN = 100000
 log = logging.getLogger("paper.position.shadow")
 
@@ -32,7 +33,10 @@ def mirror_enabled():
 # not suppress the original stream event. One Redis round trip per event.
 MIRROR_PUBLISH = """
 local result=redis.call('XADD',KEYS[1],'*',unpack(ARGV))
-local shadow=redis.pcall('XADD',KEYS[2],'MAXLEN','~',100000,'*',unpack(ARGV))
+local fields={unpack(ARGV)}
+table.insert(fields,'primary_stream');table.insert(fields,KEYS[1])
+table.insert(fields,'primary_event_id');table.insert(fields,result)
+local shadow=redis.pcall('XADD',KEYS[2],'MAXLEN','~',100000,'*',unpack(fields))
 if type(shadow)=='table' and shadow.err then
   redis.pcall('INCR',KEYS[3])
 end
@@ -155,7 +159,8 @@ class PositionObserver:
             candidate = {"id":key,"symbol":symbol,"reason":result[0],
                          "trigger":result[1],"ts":ts,"price":price,
                          "event_id":event_id,"observed_at":received_at,
-                         "recovered":row.get("recovered")=="1"}
+                         "recovered":row.get("recovered")=="1",
+                         "primary_stream":row.get("primary_stream"),"primary_event_id":row.get("primary_event_id")}
             self.candidates[key] = candidate
             self.counts["candidates"] += 1
             found.append(candidate)
@@ -237,6 +242,38 @@ def redis_id(value):
     return tuple(int(part) for part in value.split("-", 1))
 
 
+def linked_event(row):
+    stream=row.get("primary_stream")
+    event=row.get("primary_event_id")
+    if not isinstance(stream,str) or not isinstance(event,str):return None
+    if stream!="shortedge:trades:live" and not stream.startswith("shortedge:trades:live:p"):return None
+    try:
+        parts=redis_id(event)
+        if len(parts)!=2 or min(parts)<0:return None
+    except (ValueError,TypeError):return None
+    return stream,event
+
+def record_linked_watermark(watermarks,row):
+    link=linked_event(row)
+    if link is None:return False
+    stream,event=link
+    previous=watermarks.get(stream)
+    if previous is not None and redis_id(event)<=redis_id(previous):return False
+    watermarks[stream]=event
+    return True
+
+def compare_watermark(research,shadow,now,max_age=45):
+    """Ordering diagnostic, never a continuity or transfer authorization."""
+    try:
+        if not 0<=now-float(research["ts"])<=max_age:return {"status":"stale_research"}
+        stream=research["stream"];event=research["event_id"]
+        observed=shadow.get(stream)
+        if observed is None:return {"status":"unlinked_stream"}
+        order=(redis_id(observed)>redis_id(event))-(redis_id(observed)<redis_id(event))
+        return {"status":"observed_ahead" if order>0 else "same_event" if order==0 else "observed_behind",
+                "stream":stream,"research_event":event,"shadow_event":observed}
+    except (KeyError,ValueError,TypeError,AttributeError):return {"status":"unavailable"}
+
 def stream_gap(cursor, first):
     return cursor != "0-0" and bool(first) and redis_id(first) > redis_id(cursor)
 
@@ -316,6 +353,8 @@ def run():
         initial = bus.xrevrange(STREAM, count=1)
         cursor = initial[0][0] if initial else "0-0"
         next_refresh = next_health = 0.
+        linked_watermarks={}
+        linked_ticks=unlinked_ticks=nonmonotonic_links=0
         started = time.time()
         while True:
             now = time.monotonic()
@@ -331,6 +370,9 @@ def run():
             incoming = bus.xread({STREAM:cursor}, count=256, block=100)
             for _, rows in incoming:
                 for event, row in rows:
+                    if linked_event(row) is None:unlinked_ticks+=1
+                    elif record_linked_watermark(linked_watermarks,row):linked_ticks+=1
+                    else:nonmonotonic_links+=1
                     for candidate in observer.observe(row, time.time(),event):
                         log.info("PAPER SHADOW TRIGGER | %s", json.dumps(candidate, separators=(",",":")))
                     cursor = event
@@ -345,6 +387,8 @@ def run():
                           "open_positions":len(observer.positions)-len(observer.closing),"closing_comparisons":len(observer.closing),"cursor":cursor,
                           "mirror_errors":int(bus.get(MIRROR_ERRORS) or 0),
                           "counts":dict(observer.counts),"latency":observer.latency.snapshot(),
+                          "primary_stream_watermarks":dict(linked_watermarks),"linked_ticks":linked_ticks,
+                          "unlinked_ticks":unlinked_ticks,"nonmonotonic_links":nonmonotonic_links,
                           "coverage":"sampled position snapshots; not proof of full tick coverage"}
                 bus.setex(HEALTH, 45, json.dumps(health, allow_nan=False))
                 log.info("PAPER SHADOW HEALTH | %s",json.dumps(health,separators=(",",":")))
