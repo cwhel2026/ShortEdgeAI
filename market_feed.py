@@ -138,6 +138,29 @@ async def recover_binance_gap(client,symbol,previous,next_id):
     if any(a["ts"]>b["ts"] for a,b in zip(result,result[1:])):return []
     return result
 
+async def group_publish_loop(queue,flush,batch_size=512,flush_interval=.05):
+    """Single ordered publisher. WebSocket receipt is independent of Redis I/O."""
+    while True:
+        first=await queue.get()
+        if first is None:return
+        batch=[first]
+        closing=False
+        deadline=time.monotonic()+flush_interval
+        while len(batch)<batch_size:
+            remaining=deadline-time.monotonic()
+            if remaining<=0:break
+            try:
+                item=queue.get_nowait()
+            except asyncio.QueueEmpty:
+                try:item=await asyncio.wait_for(queue.get(),remaining)
+                except TimeoutError:break
+            if item is None:
+                closing=True
+                break
+            batch.append(item)
+        await flush(batch)
+        if closing:return
+
 async def collect_group(venue,group,bus,entry_watchdog=None):
     url=("wss://fstream.binance.com/market/stream?streams="+"/".join(s.lower()+"@aggTrade" for s in group)) if venue=="BINANCE" else "wss://contract.mexc.com/edge"
     async with connect(url,open_timeout=45,ping_interval=None,max_queue=256) as ws:
@@ -150,11 +173,10 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
         report=last
         received=0
         active=set()
-        pending=[]
-        flush_at=time.monotonic()
+        queue=asyncio.Queue(maxsize=4096)
         next_recovery=0.
         last_health=0.
-        async def flush():
+        async def flush(pending):
             nonlocal next_recovery,last_health
             if not pending: return
             publish=pending
@@ -200,14 +222,15 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                 if entry_watchdog.published() and time.monotonic()-last_health>=10:
                     await bus.set("shortedge:entry_feed_health",json.dumps({"venue":venue,"published_at":time.time()}),ex=90)
                     last_health=time.monotonic()
-            pending.clear()
+            # No replay on uncertain Redis delivery: cursor recovery remains authoritative.
+        publisher=asyncio.create_task(group_publish_loop(queue,flush))
         try:
             while True:
-                if pending and (len(pending)>=128 or time.monotonic()-flush_at>=.1):
-                    await flush()
-                    flush_at=time.monotonic()
+                if publisher.done():
+                    publisher.result()
+                    raise RuntimeError("Trade publisher stopped unexpectedly")
                 if time.monotonic()-report>=30:
-                    logging.info("LIVE GROUP | venue=%s subscribed=%d active=%d trades=%d",venue,len(group),len(active),received)
+                    logging.info("LIVE GROUP | venue=%s subscribed=%d active=%d trades=%d publish_queue=%d",venue,len(group),len(active),received,queue.qsize())
                     report=time.monotonic()
                     received=0
                     active.clear()
@@ -215,23 +238,33 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                 if venue=="MEXC" and time.monotonic()-ping>15:
                     await ws.send(json.dumps({"method":"ping"}))
                     ping=time.monotonic()
-                try: raw=await asyncio.wait_for(ws.recv(),.1 if pending else 5)
+                try: raw=await asyncio.wait_for(ws.recv(),.5)
                 except TimeoutError: continue
                 msg=json.loads(raw)
                 rows=[binance_trade(msg)] if venue=="BINANCE" else mexc_trades(msg)
                 for row in rows:
                     if row and abs(time.time()-row["ts"])<30:
                         row["collector_received_ts"]=time.time()
-                        pending.append(row)
+                        try:await asyncio.wait_for(queue.put(row),.25)
+                        except TimeoutError:
+                            logging.error("TRADE PUBLISH QUEUE FULL | venue=%s symbol=%s possible data gap",venue,row["symbol"])
+                            raise RuntimeError("Trade publisher backlog exceeded bound")
                         last=time.monotonic()
                         received+=1
                         active.add(row["symbol"])
         finally:
-            if pending:
+            if not publisher.done():
                 try:
-                    await asyncio.wait_for(flush(),5)
+                    async with asyncio.timeout(5):
+                        await queue.put(None)
+                        await publisher
                 except Exception:
-                    logging.exception("TRADE BUFFER FLUSH FAILED | venue=%s buffered=%d",venue,len(pending))
+                    logging.exception("TRADE BUFFER FLUSH FAILED | venue=%s buffered=%d possible data gap",venue,queue.qsize())
+            if not publisher.done():
+                publisher.cancel()
+            results=await asyncio.gather(publisher,return_exceptions=True)
+            if isinstance(results[0],BaseException) and not isinstance(results[0],asyncio.CancelledError):
+                logging.error("TRADE PUBLISHER FAILED | venue=%s buffered=%d possible data gap error=%s",venue,queue.qsize(),type(results[0]).__name__)
 
 
 def persist_candles(path,symbol,frame,rows,end):
