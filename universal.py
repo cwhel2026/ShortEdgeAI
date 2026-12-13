@@ -112,10 +112,15 @@ class UniversalLedger:
                     return False
                 qty=config.get("risk_pct",.05)*a["balance"]/risk_per_unit
                 from native_paper import is_native
-                if is_native(self.db,account) and (not symbol.startswith("BITUNIX:") or not price_evidence or not price_evidence.get("native_policy")):
+                native=is_native(self.db,account)
+                if native and (not symbol.startswith("BITUNIX:") or not price_evidence or not price_evidence.get("native_policy")):
                     self._log_rejection(account,"native_paper_only")
                     return False
                 if price_evidence and price_evidence.get("native_policy"):
+                    if not native:return False
+                    import time
+                    guard=self.db.execute("UPDATE native_paper_intents SET status=status WHERE id=? AND account_id=? AND execution_symbol=? AND status='pending' AND expires_ts>=?",(id,account,symbol,time.time()))
+                    if guard.rowcount!=1:return False
                     from native_paper import size_guard
                     qty=size_guard(price_evidence.get("native_contract"),price_evidence.get("book"),side,qty,price,stop,leverage,symbol,ts,price_evidence["price"])
                     if qty is None:
@@ -140,6 +145,9 @@ class UniversalLedger:
                 record(self.db,id,"entry",price_evidence,price)
                 self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/leverage,leverage))
                 self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))
+                if native:
+                    self.db.execute("UPDATE native_paper_intents SET status='filled' WHERE id=?",(id,))
+                    self.db.execute("DELETE FROM dynamic_pending WHERE id=?",(id,))
                 return True
             finally:
                 release_strategy_account_lock(entry_lock)
