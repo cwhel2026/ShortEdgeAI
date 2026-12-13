@@ -115,6 +115,7 @@ class DynamicWorker:
         self.pump_cached_skips=0
         self.dirty_prices={}
         self.dirty_excursions={}
+        self.exit_observations=__import__("collections").Counter()
         self.open_cache={}
         self.pending_cache={}
         self.flush_at=time.monotonic()
@@ -172,8 +173,8 @@ class DynamicWorker:
             rows=sorted(self.dirty_prices.items())
             for start in range(0,len(rows),250):
                 chunk=rows[start:start+250]
-                self.db.execute("INSERT INTO research_prices VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts,price=excluded.price WHERE excluded.ts>=research_prices.ts",tuple(v for symbol,(ts,price) in chunk for v in (symbol,ts,price)))
-                self.db.execute("INSERT INTO dynamic_marks VALUES "+",".join(["(?,?)"]*len(chunk))+" ON CONFLICT(symbol) DO UPDATE SET ts=excluded.ts WHERE excluded.ts>=dynamic_marks.ts",tuple(v for symbol,(ts,price) in chunk for v in (symbol,ts)))
+                from research_checkpoint import write_marks
+                write_marks(self.db,chunk)
             clocks=sorted(self.dirty_clocks.items())
             for start in range(0,len(clocks),250):
                 chunk=clocks[start:start+250]
@@ -402,7 +403,10 @@ class DynamicWorker:
         high = price if bar_high is None else max(price, bar_high)
         low = price if bar_low is None else min(price, bar_low)
         for p in self.positions(symbol):
-            if ts<=p["entry_ts"]: continue
+            if ts<=p["entry_ts"]:
+                self.exit_observations["pre_entry"]+=1
+                continue
+            self.exit_observations["position_ticks"]+=1
             long=p["side"]=="long"
             from research_position_excursions import excursion_values, write_excursions
             excursion=excursion_values(p["side"],float(p["entry"]),high,low)
@@ -414,6 +418,7 @@ class DynamicWorker:
             from paper_exit_policy import evaluate_exit
             decision=evaluate_exit(p,ts,price,bar_high,bar_low)
             if decision:
+                self.exit_observations["trigger_"+decision.reason]+=1
                 reason,level,fill=decision.reason,decision.trigger,decision.fill
                 if p["id"] in self.dirty_excursions:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
@@ -429,7 +434,11 @@ class DynamicWorker:
                     evidence.update(book=book,native_policy=True,local_event_id=trade_id,exchange_trade_id=None,native_exit_depth="sampled" if vwap is not None else "unverified")
                 close_started=time.monotonic()
                 closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence=evidence,expected_position=p)
+                if not closed:
+                    self.exit_observations["close_rejected"]+=1
+                    log.warning("PAPER EXIT REJECTED | id=%s symbol=%s reason=%s",p["id"][:12],symbol,reason)
                 if closed:
+                    self.exit_observations["closed"]+=1
                     # An account capped by open positions can scan again.
                     self.refresh_at=0
                     log.info("PAPER EXIT | id=%s strategy=%s symbol=%s reason=%s observed=%.10g fill=%.10g",p["id"][:12],p["account_id"][:12],symbol,reason,price,fill)
@@ -503,7 +512,9 @@ class DynamicWorker:
         if not self.buffered or symbol not in self.marks:
             last=self.db.execute("SELECT ts FROM dynamic_marks WHERE symbol=?",(symbol,)).fetchone()
             self.marks[symbol]=last[0] if last else float("-inf")
-        if ts<self.marks[symbol]: return
+        if ts<self.marks[symbol]:
+            self.exit_observations["older_than_mark"]+=1
+            return
         self.marks[symbol]=ts
         self.dirty_prices[symbol]=(ts,price)
         if not self.buffered or time.monotonic()-self.flush_at>=2: self.flush_prices()
