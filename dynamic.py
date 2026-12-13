@@ -448,7 +448,7 @@ class DynamicWorker:
                         fill=min(fill,vwap*(1-SLIPPAGE),q[0]) if long else max(fill,vwap*(1+SLIPPAGE),q[0])
                     evidence.update(book=book,native_policy=True,local_event_id=trade_id,exchange_trade_id=None,native_exit_depth="sampled" if vwap is not None else "unverified")
                 close_started=time.monotonic()
-                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence=evidence)
+                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence=evidence,expected_position=p)
                 if closed:
                     # An account capped by open positions can scan again.
                     self.refresh_at=0
@@ -470,7 +470,7 @@ class DynamicWorker:
                 proposed=max(candidates) if long else min(candidates)
                 if sign*(proposed-stop)>0 and sign*(price-proposed)>0:
                     with self.db:
-                        self.db.execute("UPDATE research_positions SET stop=? WHERE id=? AND exit_ts IS NULL",(proposed,p["id"]))
+                        self.db.execute("UPDATE research_positions SET stop=? WHERE id=? AND exit_ts IS NULL AND stop=?",(proposed,p["id"],stop))
                     self.open_cache.pop(symbol,None)
 
     def record_warming(self,symbol,ts,ready_frames,market_ranks):
