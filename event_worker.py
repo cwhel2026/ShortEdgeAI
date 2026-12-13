@@ -335,6 +335,8 @@ def main():
     refresh_at=0
     log.info("Legacy scanner enabled=%s; existing positions and pending signals remain monitored",legacy_enabled)
     count=0
+    entry_ticks=0
+    last_entry_evaluations=0
     stale_entries=0
     skipped_symbols=0
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.,candle=0.)
@@ -524,6 +526,7 @@ def main():
                             dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True)
                             count+=1
                             continue
+                        if fresh and entries_ok: entry_ticks+=1
                         feature_values=features.observe(symbol,trade,feature_frames)
                         # The stream contains individual trades. A cumulative candle
                         # range may include prices before a position was opened.
@@ -599,6 +602,14 @@ def main():
                     frame_key=str(frame)
                     backup_ready[frame_key]=backup_ready.get(frame_key,0)+1
                 log.info("INDICATOR READINESS | %s | backup_source_ready=%s",readiness,backup_ready)
+                evaluations=dynamic.entry_evaluations_total-last_entry_evaluations
+                last_entry_evaluations=dynamic.entry_evaluations_total
+                venue_now=bus.get("shortedge:active_venue") or "NONE"
+                eligible_now=bus.get("shortedge:eligible_symbols")
+                eligible_count=len(json.loads(eligible_now)) if eligible_now else 0
+                log.info("ENTRY SCANNER HEALTH | venue=%s eligible=%d entry_ticks=%d evaluations=%d active_scanners=%d",venue_now,eligible_count,entry_ticks,evaluations,len(dynamic.routing_index.specs))
+                if dynamic.routing_index.specs and (not eligible_count or not entry_ticks or not evaluations):
+                    log.warning("ENTRY SCANNER DEGRADED | venue=%s eligible=%d entry_ticks=%d evaluations=%d",venue_now,eligible_count,entry_ticks,evaluations)
                 log.info("ENTRY FRESHNESS | suppressed_ticks=%d | skipped_inactive_symbols=%d",stale_entries,skipped_symbols)
                 log.info("CANDLE RECOVERY | refreshed_series=%d",warm_recovered)
                 if time.monotonic()>=history_trim_at and pending_count==0:
@@ -608,7 +619,7 @@ def main():
                 capacity_summary=dynamic.capacity.summary()
                 last_metrics={"queue_depth":live_depth,"live_pending":live_pending_count,"history_pending":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
                     "active_scanners":len(dynamic.routing_index.specs),"sleeping_scanners":len(dynamic.scan_sleeping),"catalog_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
-                    "entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
+                    "entry_ticks":entry_ticks,"entry_evaluations":evaluations,"eligible_markets":eligible_count,"active_venue":venue_now,"entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
                     "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,
                     "worker_shard":{"worker_id":shard.worker_id,"worker_count":shard.worker_count,"stream":stream},
                     "partition_lease":read_lease_status(dynamic.db,partition_id)}
@@ -618,6 +629,7 @@ def main():
                 except Exception as exc:
                     log.warning("METRICS PERSIST | failed=%s",exc)
                 BACKUP_CANDLE_KEYS.clear()
+                entry_ticks=0
                 stale_entries=0
                 skipped_symbols=0
                 warm_recovered=0
