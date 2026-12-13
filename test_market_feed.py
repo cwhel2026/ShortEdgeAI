@@ -109,9 +109,9 @@ def test_primary_incremental_supervisor_preserves_unchanged_group(monkeypatch):
     import market_feed
     async def check():
         universe=["A","B"]
-        started=[];stopped=[]
+        started=[];stopped=[];memberships=[]
         async def monitor(venue,group,bus,watchdog):
-            started.append(tuple(group))
+            started.append(tuple(group));memberships.append(group)
             try:await asyncio.Future()
             finally:stopped.append(tuple(group))
         monkeypatch.setattr(market_feed,"monitor_group",monitor)
@@ -120,13 +120,15 @@ def test_primary_incremental_supervisor_preserves_unchanged_group(monkeypatch):
             await asyncio.sleep(.05)
             universe.append("C")
             await asyncio.sleep(.6)
-            assert ("A","B") in started and ("C",) in started
-            assert ("A","B") not in stopped
-            assert started.count(("A","B"))==1
+            assert started==[("A","B")]
+            assert memberships[0]==["A","B","C"] and not stopped
+            universe[:]=["B","C"]
+            await asyncio.sleep(.6)
+            assert memberships[0]==["B","C"] and not stopped
         finally:
             task.cancel()
             await asyncio.gather(task,return_exceptions=True)
-        assert set(stopped)=={("A","B"),("C",)}
+        assert stopped==[("B","C")]
     asyncio.run(check())
 
 
@@ -224,5 +226,36 @@ def test_gap_recovery_budget_charges_pages_not_gap_count():
         assert await reserve_gap_pages(bus,100,102)
         assert not await reserve_gap_pages(bus,100,1102)
         assert not await reserve_gap_pages(bus,100,2102)
-        assert bus.calls==[(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,1),(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,2)]
+        assert not await reserve_gap_pages(bus,100,102,exposed=True)
+        assert bus.calls==[(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,1,"0"),(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,2,"0"),(GAP_PAGE_BUDGET,1,GAP_BUDGET_KEY,1,"1")]
     asyncio.run(check())
+
+
+def test_binance_live_membership_subscribes_before_unsubscribe_and_checks_ack():
+    import asyncio,json
+    from market_feed import BinanceMembership
+    class WS:
+        def __init__(self):self.sent=[]
+        async def send(self,data):self.sent.append(json.loads(data))
+    async def check():
+        ws=WS();m=BinanceMembership(["A","B"])
+        await m.sync(ws,["B","C"],100)
+        assert ws.sent==[{"method":"SUBSCRIBE","params":["c@aggTrade"],"id":1}]
+        await m.sync(ws,["B","C"],101)
+        assert len(ws.sent)==1
+        assert not m.acknowledge({"id":999,"result":None})
+        assert m.acknowledge({"id":1,"result":None})
+        assert m.active=={"A","B","C"}
+        await m.sync(ws,["B","C"],102)
+        assert ws.sent[-1]=={"method":"UNSUBSCRIBE","params":["a@aggTrade"],"id":2}
+        assert m.acknowledge({"id":2,"result":None})
+        assert m.active=={"B","C"}
+        await m.sync(ws,["B","C","D"],103)
+        with pytest.raises(RuntimeError,match="rejected"):m.acknowledge({"id":3,"code":2})
+        with pytest.raises(RuntimeError,match="timeout"):await m.sync(ws,["B","C","D"],114)
+    asyncio.run(check())
+
+def test_membership_slots_keep_existing_markets_in_place():
+    from market_feed import membership_slots
+    assert membership_slots([["A","B"],["C","D"]],{"B","C","D","E"},2)==[["B","E"],["C","D"]]
+    assert membership_slots([["A","B"],["C","D"]],{"B","C","D"},2)==[["B"],["C","D"]]
