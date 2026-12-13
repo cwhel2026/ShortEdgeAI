@@ -69,7 +69,7 @@ def request_trade(db,owner,identifier,p,now=None):
     trade=p["trade"]
     cutoff=trade.get("exit_ts") if p["kind"]=="closed" else trade["entry_ts"]
     with db:return enqueue(db,owner,"manual_chart",identifier+":"+str(int(now//5)),"",priority=1,
-        extra={"trade":trade,"lab":p.get("lab",False),"as_of":cutoff},now=now)
+        extra={"trade":trade,"lab":p.get("lab",False),"as_of":cutoff,"reply_to":p.get("reply_to")},now=now)
 
 def request(db,owner,spec,now=None):
     now=time.time() if now is None else now
