@@ -66,7 +66,23 @@ def check_capacity(db,owner,now):
 def request_trade(db,owner,identifier,p,now=None):
     now=time.time() if now is None else now
     check_capacity(db,owner,now)
-    trade=p["trade"]
+    trade=dict(p["trade"])
+    # Refresh the original entry notification from the authoritative ledger.
+    # If the trade has since closed, show its complete recorded lifecycle.
+    from assistant_queries import _exists
+    if trade.get("id"):
+        if p.get("lab") and _exists(db,"oflab_paper_orders"):
+            row=db.execute("SELECT payload FROM oflab_paper_orders WHERE id=?",(trade["id"],)).fetchone()
+            if row:
+                latest=json.loads(row["payload"])
+                if latest.get("symbol")==trade["symbol"] and latest.get("state")=="closed" and latest.get("exit_ts") is not None and latest["exit_ts"]<=now:
+                    trade.update(latest)
+                    p={**p,"kind":"closed"}
+        elif not p.get("lab") and _exists(db,"research_positions"):
+            row=db.execute("SELECT * FROM research_positions WHERE id=?",(trade["id"],)).fetchone()
+            if row and row["symbol"]==trade["symbol"] and row["exit_ts"] is not None and row["exit_ts"]<=now:
+                trade.update(dict(row))
+                p={**p,"kind":"closed"}
     cutoff=trade.get("exit_ts") if p["kind"]=="closed" else trade["entry_ts"]
     with db:return enqueue(db,owner,"manual_chart",identifier+":"+str(int(now//5)),"",priority=1,
         extra={"trade":trade,"lab":p.get("lab",False),"as_of":cutoff,"reply_to":p.get("reply_to")},now=now)
@@ -95,7 +111,7 @@ def cache_key(p):
     else:
         trade=p["trade"]
         value={"type":"trade","lab":p.get("lab",False),"as_of":p.get("as_of"),
-               "trade":{k:trade.get(k) for k in ("id","symbol","side","entry","stop","target","entry_ts","exit_ts","exit_price","realized","net_pnl","strategy_name","name","account_id")}}
+               "trade":{k:trade.get(k) for k in ("id","symbol","side","entry","stop","target","entry_ts","exit_ts","exit_price","realized","net_pnl","reason","entry_fee","exit_fee","strategy_name","name","account_id")}}
     return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest()
 
 def render(db,p):
