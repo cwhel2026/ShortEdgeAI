@@ -573,6 +573,8 @@ def stable_subscription_groups(previous,desired,limit=50):
 async def exit_monitor(bus,path,exposure_cache=None):
     from stream import collect
     tasks={}
+    binance_universe=[]
+    binance_task=None
     try:
         while True:
             try:
@@ -594,6 +596,12 @@ async def exit_monitor(bus,path,exposure_cache=None):
                     raw=await bus.get("shortedge:native_reference_symbols")
                     refs=json.loads(raw) if raw else []
                     desired.setdefault("BITUNIX_REFERENCE",[]).extend(refs)
+                # Binance supports in-place subscription updates. Exit-only
+                # membership changes must not reconnect unrelated exposed markets.
+                binance_universe[:]=sorted(set(desired.pop("BINANCE",[])))
+                if binance_universe and (binance_task is None or binance_task.done()):
+                    if binance_task is not None and not binance_task.cancelled():binance_task.exception()
+                    binance_task=asyncio.create_task(primary_subscription_loop("BINANCE",binance_universe,bus,None))
                 for venue in set(tasks)|set(desired):
                     members=set(desired.get(venue,[]))
                     old=tasks.get(venue,{})
@@ -618,6 +626,7 @@ async def exit_monitor(bus,path,exposure_cache=None):
             await asyncio.sleep(5)
     finally:
         workers=[t for group in tasks.values() for t in group.values()]
+        if binance_task is not None:workers.append(binance_task)
         for t in workers: t.cancel()
         await asyncio.gather(*workers,return_exceptions=True)
 
@@ -833,7 +842,7 @@ async def primary_subscription_loop(venue,universe,bus,watchdog,exposures=None):
                         group[:]=[]
                         continue
                     if group!=wanted:
-                        logging.info("PRIMARY LIVE MEMBERSHIP | slot=%d added=%d removed=%d",i,len(set(wanted)-set(group)),len(set(group)-set(wanted)))
+                        logging.info("BINANCE LIVE MEMBERSHIP | lane=%s slot=%d added=%d removed=%d","entry" if watchdog is not None else "exit",i,len(set(wanted)-set(group)),len(set(group)-set(wanted)))
                         group[:]=wanted
                     if task is None or task.done():
                         if task is not None and not task.cancelled():task.exception()
@@ -841,7 +850,7 @@ async def primary_subscription_loop(venue,universe,bus,watchdog,exposures=None):
                 elif wanted:
                     group=list(wanted)
                     groups.append((group,asyncio.create_task(monitor_group(venue,group,bus,watchdog))))
-                    logging.info("PRIMARY SOCKET START | slot=%d markets=%d",i,len(group))
+                    logging.info("BINANCE SOCKET START | lane=%s slot=%d markets=%d","entry" if watchdog is not None else "exit",i,len(group))
             while groups and groups[-1][1] is None:groups.pop()
             await asyncio.sleep(.5)
     finally:

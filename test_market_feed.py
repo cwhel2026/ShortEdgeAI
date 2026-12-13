@@ -259,3 +259,29 @@ def test_membership_slots_keep_existing_markets_in_place():
     from market_feed import membership_slots
     assert membership_slots([["A","B"],["C","D"]],{"B","C","D","E"},2)==[["B","E"],["C","D"]]
     assert membership_slots([["A","B"],["C","D"]],{"B","C","D"},2)==[["B"],["C","D"]]
+
+
+def test_exit_only_binance_socket_keeps_remaining_exposure_on_rotation(monkeypatch):
+    import asyncio
+    import market_feed as m
+    async def check():
+        universe=["A","B"]
+        connections=[]
+        stopped=[]
+        async def monitor(venue,group,bus,watchdog):
+            connections.append(group)
+            try:await asyncio.Future()
+            finally:stopped.append(tuple(group))
+        monkeypatch.setattr(m,"monitor_group",monitor)
+        task=asyncio.create_task(m.primary_subscription_loop("BINANCE",universe,None,None))
+        try:
+            await asyncio.sleep(.05)
+            universe[:]=["B","C"]
+            await asyncio.sleep(.6)
+            assert len(connections)==1
+            assert connections[0]==["B","C"]
+            assert not stopped
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+    asyncio.run(check())
