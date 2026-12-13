@@ -156,7 +156,7 @@ def level_labels(d,p,as_of,y):
         d.line((RIGHT,yy,RIGHT+12,yy,RIGHT+28,label_y),fill=col,width=2)
         d.rounded_rectangle((RIGHT+30,label_y-26,W-38,label_y+26),radius=6,fill="#213044",outline=col,width=1)
         text(d,(RIGHT+40,label_y-23),name,18,col,True)
-        label(d,(RIGHT+40,label_y-1),price(v),W-RIGHT-84,21,col,True)
+        label(d,(RIGHT+40,label_y-1),price(v),W-RIGHT-84,19,col,True)
 def evidence_markers(d,p,evidence,as_of,t0,t1,x,y):
     for leg,r in evidence.items():
         t,v=r["observed_ts"],r["observed_price"]
@@ -175,7 +175,7 @@ def trade_footer(d,p,evidence,as_of,coverage):
     duration=f"{elapsed//3600}h {elapsed%3600//60}m {elapsed%60}s" if elapsed is not None else "N/A"
     lines=[
       "Entry: "+uk(p["entry_ts"],"%d %b %H:%M:%S")+" UK   |   Exit: "+(uk(end,"%d %b %H:%M:%S")+" UK" if closed else "not shown"),
-      "Holding: "+duration+"   |   Fees: "+usd(sum(p[k] for k in (("entry_fee","exit_fee") if closed else ("entry_fee",)) if finite(p.get(k)))) if finite(p.get("entry_fee")) else "Holding: "+duration+"   |   Fees: unavailable",
+      "Holding: "+duration+"   |   Fees: "+usd(sum(p[k] for k in (("entry_fee","exit_fee") if closed else ("entry_fee",)) if finite(p.get(k)))) if finite(p.get("entry_fee")) and (not closed or finite(p.get("exit_fee"))) else "Holding: "+duration+"   |   Fees: unavailable",
     ]
     m=stop_metrics(p,evidence,as_of)
     if "stop_overrun_pct" in m:lines.append(f"Stop-to-fill adverse difference: {m['stop_overrun_pct']:+.3f}%")
@@ -312,6 +312,7 @@ def execution_only(db,p,as_of,lab=False):
 def chart(db,p,lab=False,as_of=None):
     as_of=float(as_of if as_of is not None else p.get("exit_ts") or p["entry_ts"])
     if not all(positive(p.get(k)) for k in ("entry","stop","target")):return None
+    if p.get("side") not in ("long","short"):return None
     if not finite(p.get("entry_ts")) or p["entry_ts"]>as_of:return None
     if lab:
         image=lab_image(db,p["symbol"],as_of,p)
