@@ -98,7 +98,14 @@ async def feed(venue,queue,stop):
                     except TimeoutError:continue
                     received=time.time()
                     msg=json.loads(raw)
-                    events=parse(venue,msg)
+                    try: events=parse(venue,msg)
+                    except (ValueError,KeyError,TypeError,OverflowError):
+                        symbol=msg.get("symbol") or msg.get("data",{}).get("s") if isinstance(msg.get("data"),dict) else msg.get("symbol")
+                        if symbol in MARKETS:
+                            await put(queue,{"kind":"invalid_channel","venue":venue,"symbol":symbol,"channel":msg.get("ch","trade")})
+                        else:
+                            await put(queue,{"kind":"reset","venue":venue,"reason":"unidentified_invalid_message"})
+                        continue
                     for event in events:
                         serial+=1
                         event.update(received=received,connection=connection,occurrence=serial)
@@ -191,6 +198,8 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                 log.info("OFLAB MARKET | venue=%s symbol=%s fresh=%s age=%s received=%d segment=%d gaps=%d",
                          snap["venue"],snap["symbol"],snap["trade_fresh"],
                          round(now-snap["last_trade"],2) if snap["last_trade"] else None,snap["received_trades"],snap["segment"],snap["gaps"])
+                if snap["venue"]=="BITUNIX":
+                    log.info("OFLAB CALIBRATION | symbol=%s side=%s rest_mark=%s stream_price=%s",snap["symbol"],snap["side_consistency"],bool(snap.get("mark")),bool(snap.get("reported_stream_price")))
             last_report=mono;evaluated=accepted=received=0
     while not stop.is_set() or not queue.empty():
         try:e=await asyncio.wait_for(queue.get(),.5)
@@ -202,6 +211,12 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                     for (v,s),m in markets.items():
                         if v==e["venue"]:m.reset(e["reason"])
                     if e["venue"]=="BITUNIX":stream_marks.clear()
+                elif e["kind"]=="invalid_channel":
+                    m=markets.get((e["venue"],e["symbol"]))
+                    if m:
+                        if e["channel"]=="depth_book15":m.book=None
+                        elif e["channel"]=="price":stream_marks.pop(e["symbol"],None)
+                        else:m.reset("invalid_trade_message")
                 elif e["kind"]=="specs":
                     specs.update(e["data"])
                     for s,x in e["data"].items():
@@ -209,7 +224,8 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                         bucket=x["price_step"]*10
                         if key not in markets or markets[key].bucket!=bucket:markets[key]=Market(*key,bucket)
                 elif e["kind"]=="mark":marks[e["symbol"]]=e["data"]
-                elif e["kind"]=="stream_price":stream_marks[e["symbol"]]=e
+                elif e["kind"]=="stream_price":
+                    if 0<=e["received"]-e["ts"]<=10:stream_marks[e["symbol"]]=e
                 elif e["kind"]=="binance_specs":
                     for s,b in e["data"].items():
                         key=("BINANCE",s)
