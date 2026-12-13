@@ -24,7 +24,8 @@ def test_forward_funding_evidence_signed_idempotent_and_not_applied(tmp_path):
         assert record_settlements(l.db,"BTCUSDT",[event()],120,160)["inserted"]==0
         assert record_settlements(l.db,"BTCUSDT",[event(rate="0.002")],120,160)["conflicts"]==2
         costs={r[0]:Decimal(r[1]) for r in l.db.execute("SELECT position_id,modeled_cost FROM native_funding_evidence")}
-        assert costs=={"a":Decimal(".11"),"b":Decimal("-.11")}
+        quantities={r[0]:Decimal(str(r[1])) for r in l.db.execute("SELECT id,qty FROM research_positions")}
+        assert costs=={"a":quantities["a"]*Decimal(".11"),"b":-quantities["b"]*Decimal(".11")}
         assert l.db.execute("SELECT SUM(balance) FROM research_accounts").fetchone()[0]==before
         assert read_summary(l.db)["ledger_applied"] is False
         assert read_summary(l.db)["sample_records"]==2
