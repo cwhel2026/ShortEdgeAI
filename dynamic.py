@@ -153,6 +153,7 @@ class DynamicWorker:
         CREATE TABLE IF NOT EXISTS research_prices(symbol TEXT PRIMARY KEY, ts REAL NOT NULL, price REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS dynamic_signal_clock(account_id TEXT NOT NULL,symbol TEXT NOT NULL,bar_ts REAL NOT NULL,PRIMARY KEY(account_id,symbol));
         CREATE TABLE IF NOT EXISTS dynamic_marks(symbol TEXT PRIMARY KEY, ts REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS research_entry_context(id TEXT PRIMARY KEY, context TEXT NOT NULL);
         """)
         self.db.execute("CREATE INDEX IF NOT EXISTS dynamic_pending_symbol ON dynamic_pending(symbol)")
         self.db.execute("CREATE INDEX IF NOT EXISTS research_open_symbol ON research_positions(symbol,account_id) WHERE exit_ts IS NULL")
@@ -846,7 +847,6 @@ class DynamicWorker:
                     if account in self.reverse_created:
                         self.reverse_signals[account]={"symbol":symbol,"side":side,"ts":ts}
                     self.record_reverse_activity(account,symbol,ts,"signal_"+side)
-                    self.db.execute("CREATE TABLE IF NOT EXISTS research_entry_context(id TEXT PRIMARY KEY, context TEXT NOT NULL)")
                     context={"signal_ts":ts,"signal_price":price,"regimes":sorted(regimes),"rules":[{**rule,"observed":features.get((rule["feature"],rule["frame"])),"bar_end":features.get(("_bar_end",rule["frame"]))} for rule in spec["entries"][side]],"sequence_definition":spec.get("sequence",{}).get(side,[])}
                     context["signal_symbol"]=symbol
                     if account in self.native_accounts:context["execution_policy"]="bitunix_native_post_signal"
