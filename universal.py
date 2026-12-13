@@ -39,6 +39,8 @@ class UniversalLedger:
         ensure_stats(self.db)
         ensure_profiles(self.db)
         ensure_pending_schema(self.db)
+        from research_exit_ownership import ensure_schema as ensure_exit_fence
+        ensure_exit_fence(self.db)
         self._rejection_log={}
         self.last_entry_rejection=None
 
@@ -173,10 +175,11 @@ class UniversalLedger:
         if not all(math.isfinite(x) for x in (ts,price,fee,funding)) or price<=0 or fee<0 or not reason:
             raise ValueError("Invalid exit")
         with self.db:
-            sql="SELECT * FROM research_positions WHERE id=?"
-            if hasattr(self.db,"conn"):sql+=" FOR UPDATE"
-            p=self.db.execute(sql,(id,)).fetchone()
+            from research_exit_ownership import lock_position,research_authorized
+            p=lock_position(self.db,id)
             if p is None or p["exit_ts"] is not None or ts<p["entry_ts"]:
+                return False
+            if not research_authorized(self.db,id):
                 return False
             if expected_position is not None and any(p[k]!=expected_position[k] for k in ("stop","target","expires","entry_ts","side","symbol")):
                 return False

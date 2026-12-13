@@ -469,8 +469,8 @@ class DynamicWorker:
                     candidates.append((p["entry"]+sign*p["entry_fee"]/p["qty"])/((1-sign*.0006)*(1-sign*.0005)))
                 proposed=max(candidates) if long else min(candidates)
                 if sign*(proposed-stop)>0 and sign*(price-proposed)>0:
-                    with self.db:
-                        self.db.execute("UPDATE research_positions SET stop=? WHERE id=? AND exit_ts IS NULL AND stop=?",(proposed,p["id"],stop))
+                    from research_exit_ownership import update_research_stop
+                    update_research_stop(self.db,p["id"],stop,proposed)
                     self.open_cache.pop(symbol,None)
 
     def record_warming(self,symbol,ts,ready_frames,market_ranks):
