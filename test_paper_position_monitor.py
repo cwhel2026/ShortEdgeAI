@@ -164,3 +164,35 @@ def test_shadow_base_fill_comparison_is_scoped_to_exact_tick(native,fill,expecte
     result=obs.drain_reconciliation(105)[0]
     assert result["evidence_status"]=="exact_tick_match"
     assert result["base_fill_status"]==expected
+
+
+def test_shadow_trailing_protection_does_not_inherit_later_ledger_stop():
+    p=position(management={"trail_pct":.05},qty=1.,entry_fee=.06)
+    obs=PositionObserver()
+    obs.replace_positions([p],101)
+    assert not obs.observe(tick(102,108),102.1)
+    assert obs.protection["p"]["stop"]==pytest.approx(102.6)
+    obs.replace_positions([{**p,"stop":104}],103)
+    assert not obs.protection_snapshot["p"]["matches"]
+    assert not obs.observe(tick(104,103,"2"),104.1)
+    result=obs.observe(tick(105,102,"3"),105.1)[0]
+    assert result["reason"]=="stop"
+    assert result["trigger"]==pytest.approx(102.6)
+    assert result["shadow_stop_updates"]==1
+
+def test_shadow_refuses_comparison_after_management_definition_changes():
+    p=position(management={"trail_pct":.05},qty=1.,entry_fee=.06)
+    obs=PositionObserver()
+    obs.replace_positions([p],101)
+    obs.replace_positions([{**p,"management":{"trail_pct":.02}}],102)
+    assert obs.protection_snapshot["p"]["state_changed"]
+    assert not obs.observe(tick(103,90),103.1)
+
+def test_recovered_latency_reported_separately_from_current_ticks():
+    obs=PositionObserver()
+    obs.replace_positions([position()],101)
+    obs.observe({**tick(102,100),"recovered":"1"},110)
+    obs.observe(tick(110,100,"2"),110.1)
+    snap=obs.latency.snapshot()
+    assert snap["recovered_exchange_to_shadow_ms"]["p95_ms"]==8000
+    assert snap["fresh_exchange_to_shadow_ms"]["p95_ms"]==100
