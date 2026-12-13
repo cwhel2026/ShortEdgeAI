@@ -47,3 +47,7 @@ release: it intentionally does not exist.
 
 Rollback: stop the observer and unset the producer mirror flag. Primary paper
 execution never transfers ownership in this release.
+
+## Ownership fence foundation
+
+The new research_exit_ownership table is empty in normal production. Missing rows mean research epoch zero. The close and trailing-stop paths check the fence under the same position row lock (PostgreSQL). Reserved nonzero epochs and independent owners deliberately reject the old writer; there is no production transition API and no independent write path. Do not populate this table manually: that could leave a position without a writer. Future handoff must coordinate both consumers at a verified common event watermark and atomically transfer protection state, excursion coverage and ownership. A future failback must use a new epoch rather than resetting the fence. Mixed-version deploys cannot enforce the fence until all legacy writers run fence-aware code.
