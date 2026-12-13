@@ -128,3 +128,44 @@ def test_primary_incremental_supervisor_preserves_unchanged_group(monkeypatch):
             await asyncio.gather(task,return_exceptions=True)
         assert set(stopped)=={("A","B"),("C",)}
     asyncio.run(check())
+
+
+def test_group_publisher_preserves_order_while_receiver_continues():
+    import asyncio
+    from market_feed import group_publish_loop
+    async def check():
+        queue=asyncio.Queue(maxsize=10)
+        sent=[]
+        busy=asyncio.Event()
+        release=asyncio.Event()
+        async def flush(batch):
+            sent.extend(batch)
+            if len(sent)==2:
+                busy.set()
+                await release.wait()
+        task=asyncio.create_task(group_publish_loop(queue,flush,batch_size=2,flush_interval=.01))
+        for item in (1,2):queue.put_nowait(item)
+        await asyncio.wait_for(busy.wait(),1)
+        # The independent reader can receive even while Redis publishing waits.
+        for item in (3,4,5,None):queue.put_nowait(item)
+        assert queue.qsize()==4
+        release.set()
+        await asyncio.wait_for(task,1)
+        assert sent==[1,2,3,4,5]
+    asyncio.run(check())
+
+def test_group_publisher_propagates_uncertain_delivery_without_replay():
+    import asyncio
+    from market_feed import group_publish_loop
+    async def check():
+        queue=asyncio.Queue()
+        queue.put_nowait(1)
+        queue.put_nowait(2)
+        calls=[]
+        async def flush(batch):
+            calls.append(batch)
+            raise RuntimeError("uncertain delivery")
+        with pytest.raises(RuntimeError,match="uncertain delivery"):
+            await group_publish_loop(queue,flush,batch_size=2)
+        assert calls==[[1,2]]
+    asyncio.run(check())
