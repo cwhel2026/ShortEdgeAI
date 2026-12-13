@@ -48,6 +48,52 @@ async def symbols():
         log.info("Top-gainer universe | selected=%d | top=%s",len(result),",".join(result[:5]))
         return result
 
+# The native feed must not await a cross-region Redis round trip per depth or
+# trade frame. Keep websocket receipt independent of Redis publishing.
+NATIVE_PUBLISH_QUEUE = 4096
+NATIVE_PUBLISH_BATCH = 512
+NATIVE_BOOK_HISTORY = 16
+NATIVE_BOOK_TTL = 15
+
+async def flush_native_reference(bus, items, now):
+    books, references, trades = {}, {}, []
+    for item in items:
+        if item[0] == "book":
+            _, symbol, history = item
+            books[symbol] = history
+        else:
+            _, symbol, stream, payload = item
+            trades.append((stream, payload))
+            if 0 <= now - payload["ts"] <= 10:
+                old = references.get(symbol)
+                if old is None or payload["ts"] >= old["ts"]:
+                    references[symbol] = {"ts":payload["ts"],"price":payload["price"]}
+    # Evidence is published before ticks. Execution still selects only a
+    # snapshot that predates the tick and independently checks its freshness.
+    async with bus.pipeline(transaction=False) as pipe:
+        for symbol, history in books.items():
+            pipe.set("shortedge:native_book:BITUNIX:"+symbol, history, ex=NATIVE_BOOK_TTL)
+        for symbol, ref in references.items():
+            pipe.set("shortedge:bitunix_reference:"+symbol,json.dumps(ref),ex=15)
+        for stream, payload in trades:
+            pipe.xadd(stream,payload)
+        await pipe.execute()
+
+async def publish_native_reference(bus, queue):
+    while True:
+        items = [await queue.get()]
+        # Allow a small bounded batching window; no historical replay.
+        await asyncio.sleep(.05)
+        while len(items) < NATIVE_PUBLISH_BATCH:
+            try: items.append(queue.get_nowait())
+            except asyncio.QueueEmpty: break
+        await flush_native_reference(bus,items,time.time())
+
+async def stop_native_publisher(task):
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+
 async def collect(group, recorder, worker, dynamic, features, bus=None, reference_only=False):
     delay = 1
     events=0
@@ -57,9 +103,14 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
     from native_paper import enabled as native_enabled
     use_books=reference_only and native_enabled() and bus is not None
     while True:
+        publisher=None
         try:
             async with connect(URL, ping_interval=20, max_queue=128) as ws:
-                book_history={s:deque(maxlen=8) for s in group};book_published={}
+                book_history={s:deque(maxlen=NATIVE_BOOK_HISTORY) for s in group};book_published={}
+                publish_queue=asyncio.Queue(maxsize=NATIVE_PUBLISH_QUEUE) if use_books else None
+                book_valid=book_invalid=trade_stale=0
+                if use_books:
+                    publisher=asyncio.create_task(publish_native_reference(bus,publish_queue))
                 if use_books:
                     await bus.delete(*["shortedge:native_book:BITUNIX:"+s for s in group])
                 for start in range(0, len(group), 50):
@@ -71,10 +122,16 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                 last_trade=time.monotonic()
                 next_ping = time.monotonic() + 20
                 while True:
+                    if publisher is not None and publisher.done():
+                        publisher.result()
+                        raise RuntimeError("Native reference publisher stopped")
                     if time.monotonic()-last_trade>=90:
                         raise RuntimeError("No trade messages for 90 seconds; reconnecting")
                     if time.monotonic()-last_report>=60:
                         log.info("SCAN | subscribed=%d | active_last_minute=%d | received_trades=%d",len(group),len(active),events)
+                        if use_books:
+                            log.info("NATIVE REFERENCE HEALTH | markets=%d books=%d invalid_books=%d stale_trades=%d publish_queue=%d",len(group),book_valid,book_invalid,trade_stale,publish_queue.qsize())
+                            book_valid=book_invalid=trade_stale=0
                         active.clear()
                         events=0
                         last_report=time.monotonic()
@@ -95,9 +152,11 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                                 book=normalise("BITUNIX:"+s,data["b"],data["a"],now,int(message["ts"])/1000,"provisional_base_amount")
                                 book["source"]="BITUNIX_WS_BOOK15"
                                 book_history[s].append(book)
-                                await bus.set("shortedge:native_book:BITUNIX:"+s,json.dumps(list(book_history[s]),separators=(",",":")),ex=5)
+                                publish_queue.put_nowait(("book",s,json.dumps(list(book_history[s]),separators=(",",":"))))
                                 book_published[s]=now
-                            except (ValueError,KeyError,TypeError,IndexError):pass
+                                book_valid+=1
+                            except (ValueError,KeyError,TypeError,IndexError):
+                                book_invalid+=1
                         continue
                     if message.get("op")=="subscribe" or message.get("event")=="subscribe":
                         log.info("Subscription response | %s",str(message)[:500])
@@ -108,11 +167,17 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                         last_trade=time.monotonic()
                         if reference_only:
                             if abs(time.time()-trade.ts)<=10:
-                                await bus.set("shortedge:bitunix_reference:"+symbol,json.dumps({"ts":trade.ts,"price":trade.price}),ex=15)
                                 from research_partition import publish_worker_count, live_stream_for_symbol
                                 payload={"symbol":"BITUNIX:"+symbol,"id":f"{batch}:{i}","ts":trade.ts,"price":trade.price,"size":trade.size,"aggressor":trade.aggressor}
                                 sc=publish_worker_count()
-                                await bus.xadd(live_stream_for_symbol(payload["symbol"],sc),payload)
+                                target=live_stream_for_symbol(payload["symbol"],sc)
+                                if use_books:
+                                    publish_queue.put_nowait(("trade",symbol,target,payload))
+                                else:
+                                    await bus.set("shortedge:bitunix_reference:"+symbol,json.dumps({"ts":trade.ts,"price":trade.price}),ex=15)
+                                    await bus.xadd(target,payload)
+                            elif use_books:
+                                trade_stale+=1
                             events+=1
                             active.add(symbol)
                             continue
@@ -132,12 +197,17 @@ async def collect(group, recorder, worker, dynamic, features, bus=None, referenc
                             dynamic.observe(symbol,trade.ts,trade.price,features.observe(symbol,trade))
                     delay = 1
         except Exception:
+            # On a publisher error or bounded queue overflow reconnect rather
+            # than silently discard evidence or replay uncertain writes.
+            await stop_native_publisher(publisher)
             if use_books:
                 try:await bus.delete(*["shortedge:native_book:BITUNIX:"+s for s in group])
                 except Exception:pass
             log.exception("Collector disconnected; possible data gap")
             await asyncio.sleep(delay)
             delay = min(delay*2, 60)
+        finally:
+            await stop_native_publisher(publisher)
 
 async def main():
     if os.getenv("NEW_FEED_ENABLED")=="true":
