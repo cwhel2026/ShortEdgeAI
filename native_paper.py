@@ -79,7 +79,7 @@ def geometry(spec,features,ts):
 def prepare(db,id,account,symbol,side,ts,spec,features,now):
     from factory import canonical
     g=geometry(spec,features,ts)
-    if not g or not symbol.startswith(("BINANCE:","MEXC:")) or not 0<=now-ts<=5:return False
+    if not enabled() or not g or not symbol.startswith(("BINANCE:","MEXC:")) or not 0<=now-ts<=5:return False
     deadline=ts+min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1))
     if deadline<=now:return False
     native=native_symbol(symbol)
@@ -158,7 +158,7 @@ def fill(worker,p,meta,spec,symbol,ts,price,fresh,trade_id):
     if ts>meta["expires_ts"] or time.time()>meta["expires_ts"]:return "expired_no_native_evidence"
     if ts<=max(meta["created_ts"],meta["signal_ts"]) or not fresh:return "awaiting_native_tick"
     if not spec or canonical(spec)!=meta["definition"]:return "definition_changed"
-    book=worker.native_book_lookup(symbol);contract=worker.native_contract_lookup(symbol)
+    book=worker.native_book_lookup(symbol,ts);contract=worker.native_contract_lookup(symbol)
     lev=spec.get("execution",{}).get("leverage",10)
     if not contract_ok(contract,symbol,lev,ts):return "awaiting_native_contract"
     q=quote(book,symbol,ts,p["side"],price)
@@ -229,3 +229,9 @@ async def contract_loop(bus,path):
             except asyncio.CancelledError:raise
             except Exception:log.warning("NATIVE CONTRACT REFRESH unavailable",exc_info=True)
             await asyncio.sleep(2)
+
+
+def book_at(books,ts):
+    if not isinstance(books,list):return None
+    qualified=[b for b in books if isinstance(b,dict) and positive(b.get("received_ts")) and positive(b.get("exchange_ts")) and 0<=ts-b["received_ts"]<=3 and 0<=ts-b["exchange_ts"]<=3]
+    return max(qualified,key=lambda b:b["received_ts"],default=None)
