@@ -17,6 +17,9 @@ from execution_metrics import LatencyWindow,transport_timings
 STREAM = "shortedge:paper_position_shadow:v1"
 MIRROR_ERRORS = STREAM + ":errors"
 HEALTH = STREAM + ":health"
+COMPARISONS = STREAM + ":comparisons"
+COMPARISON_IDS = STREAM + ":comparison_ids"
+COMPARISON_LIMIT = 1000
 MAXLEN = 100000
 log = logging.getLogger("paper.position.shadow")
 
@@ -206,7 +209,8 @@ class PositionObserver:
             result.append({"id":key,"status":status,"evidence_status":evidence,"candidate":candidate,
                            "first_seen":first_seen,
                            "ledger_exit_ts":p["exit_ts"] if p else None,
-                           "ledger_reason":p["reason"] if p else None})
+                           "ledger_reason":p["reason"] if p else None,
+                           "ledger_recorded_at":p.get("recorded_ts") if p else None})
         return result
 
 
@@ -222,7 +226,7 @@ def read_closed(db, ids):
     for i in range(0, len(ids), 200):
         chunk = ids[i:i+200]
         result.extend(dict(r) for r in db.execute(
-            """SELECT p.id,p.exit_ts,p.reason,e.source_symbol,e.observed_ts,e.observed_price,o.payload AS origin
+            """SELECT p.id,p.exit_ts,p.reason,e.source_symbol,e.observed_ts,e.observed_price,e.recorded_ts,o.payload AS origin
             FROM research_positions p LEFT JOIN research_fill_evidence e ON e.trade_id=p.id AND e.leg='exit'
             LEFT JOIN research_fill_origin o ON o.trade_id=p.id AND o.leg='exit' WHERE p.id IN ("""+
             ",".join("?" for _ in chunk)+")", tuple(chunk)))
@@ -236,6 +240,65 @@ def redis_id(value):
 def stream_gap(cursor, first):
     return cursor != "0-0" and bool(first) and redis_id(first) > redis_id(cursor)
 
+
+# A bounded audit log survives observer restarts. Redis is diagnostic storage,
+# not the authoritative ledger. One record per closed paper trade, first
+# comparison wins; no attempt to infer coverage during monitor downtime.
+STORE_COMPARISON = """
+if redis.call('ZSCORE',KEYS[1],ARGV[1]) then return 0 end
+redis.call('ZADD',KEYS[1],ARGV[2],ARGV[1])
+redis.call('HSET',KEYS[2],ARGV[1],ARGV[3])
+local extra=redis.call('ZCARD',KEYS[1])-tonumber(ARGV[4])
+if extra>0 then
+  local ids=redis.call('ZRANGE',KEYS[1],0,extra-1)
+  for _,id in ipairs(ids) do
+    redis.call('HDEL',KEYS[2],id)
+    redis.call('ZREM',KEYS[1],id)
+  end
+end
+return 1
+"""
+
+def comparison_record(result,now):
+    item={**result,"compared_at":now}
+    candidate=result.get("candidate")
+    recorded=result.get("ledger_recorded_at")
+    if result.get("evidence_status")=="exact_tick_match" and candidate and recorded is not None:
+        observed=candidate["observed_at"]
+        tick=candidate["ts"]
+        if all(math.isfinite(v) for v in (observed,tick,recorded)) and min(observed,recorded)>=tick:
+            item["timings_ms"]={"exchange_to_shadow":round((observed-tick)*1000,3),
+                                "exchange_to_ledger_record":round((recorded-tick)*1000,3),
+                                "shadow_lead":round((recorded-observed)*1000,3)}
+    return item
+
+def store_comparison(bus,result,now=None):
+    now=time.time() if now is None else now
+    item=comparison_record(result,now)
+    bus.eval(STORE_COMPARISON,2,COMPARISON_IDS,COMPARISONS,item["id"],now,
+             json.dumps(item,separators=(",",":"),allow_nan=False),COMPARISON_LIMIT)
+    return item
+
+def comparison_summary(bus):
+    ids=bus.zrange(COMPARISON_IDS,0,-1)
+    values=bus.hmget(COMPARISONS,ids) if ids else []
+    counts=defaultdict(int)
+    timings=LatencyWindow(limit=COMPARISON_LIMIT)
+    leads=[]
+    missing=0
+    for raw in values:
+        try:
+            item=json.loads(raw)
+            counts[item["evidence_status"]]+=1
+            for k in ("exchange_to_shadow","exchange_to_ledger_record"):
+                if k in item.get("timings_ms",{}):timings.observe(k,item["timings_ms"][k])
+            if "shadow_lead" in item.get("timings_ms",{}):leads.append(item["timings_ms"]["shadow_lead"])
+        except (ValueError,TypeError,KeyError,AttributeError):missing+=1
+    return {"retained_comparisons":sum(counts.values()),"missing_records":missing,
+            "evidence_counts":dict(counts),"matched_event_latency":timings.snapshot(),
+            "shadow_earlier":sum(v>0 for v in leads),"shadow_later":sum(v<0 for v in leads),
+            "timed_matches":len(leads),
+            "scope":"retained observed comparisons only; excludes closures missed during downtime; no automatic handover"}
 
 def run():
     """Run independently of strategy workers. Only reads the paper ledger."""
@@ -272,6 +335,10 @@ def run():
                         log.info("PAPER SHADOW TRIGGER | %s", json.dumps(candidate, separators=(",",":")))
                     cursor = event
             for result in observer.drain_reconciliation(time.monotonic()):
+                try:
+                    result=store_comparison(bus,result)
+                except redis.RedisError:
+                    log.exception("PAPER SHADOW AUDIT STORE FAILED")
                 log.info("PAPER SHADOW RECONCILE | %s",json.dumps(result,separators=(",",":")))
             if time.monotonic() >= next_health:
                 health = {"mode":"read_only_shadow","started_at":started,"ts":time.time(),
