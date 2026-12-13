@@ -62,6 +62,8 @@ def trigger(position, ts, price):
 class PositionObserver:
     def __init__(self):
         self.positions = {}
+        self.protection = {}
+        self.protection_snapshot = {}
         self.by_symbol = {}
         self.first_seen = {}
         self.candidates = {}
@@ -75,8 +77,21 @@ class PositionObserver:
         """Load currently open positions. Missing rows are reconciled separately."""
         rows = {r["id"]: dict(r) for r in rows}
         disappeared = set(self.positions) - set(rows) - set(self.closing)
-        for key in rows.keys() - self.positions.keys():
-            self.first_seen[key] = now
+        for key,p in rows.items():
+            if key not in self.positions:
+                self.first_seen[key]=now
+                self.protection[key]={"stop":p["stop"],"management":dict(p.get("management",{})),
+                                      "updates":0,"state_changed":False}
+            local=self.protection[key]
+            old=self.positions.get(key)
+            if old and (any(old.get(k)!=p.get(k) for k in ("entry_ts","entry","side","symbol","target","expires","qty","entry_fee","risk_leverage")) or
+                        local["management"]!=p.get("management",{})):
+                local["state_changed"]=True
+            # Snapshots may lag the independent observer. Record disagreement,
+            # never copy the newer ledger stop into the independent path.
+            self.protection_snapshot[key]={"ledger_stop":p["stop"],"shadow_stop":local["stop"],
+                 "matches":math.isclose(p["stop"],local["stop"],rel_tol=1e-12,abs_tol=0.),
+                 "state_changed":local["state_changed"]}
         # Keep disappeared snapshots for a short reconciliation drain; never
         # use their newly recorded exit as a candidate trigger.
         rows.update({key:self.positions[key] for key in disappeared | set(self.closing) if key in self.positions})
@@ -125,6 +140,7 @@ class PositionObserver:
         self.counts["exposed_ticks"] += 1
         if stream_id is not None and row.get("recovered")!="1":transport_timings(self.latency,row,stream_id,received_at)
         self.latency.observe("exposed_exchange_to_shadow_ms", (received_at-ts)*1000)
+        self.latency.observe("recovered_exchange_to_shadow_ms" if row.get("recovered")=="1" else "fresh_exchange_to_shadow_ms",(received_at-ts)*1000)
         found = []
         for p in self.by_symbol[symbol]:
             key = p["id"]
@@ -137,12 +153,21 @@ class PositionObserver:
                 closed, _ = self.closing[key]
                 if closed is None or closed["exit_ts"] is None or ts>closed["exit_ts"]:
                     continue
-            from paper_exit_policy import evaluate_exit
-            decision=evaluate_exit(p,ts,price)
+            from paper_exit_policy import evaluate_exit,proposed_stop
+            local=self.protection[key]
+            if local["state_changed"]:continue
+            independent={**p,"stop":local["stop"]}
+            decision=evaluate_exit(independent,ts,price)
             if decision is None:
+                updated=proposed_stop(independent,price,local["management"])
+                if updated is not None:
+                    local["stop"]=updated
+                    local["updates"]+=1
+                    self.counts["independent_stop_updates"]+=1
                 continue
             candidate = {"id":key,"symbol":symbol,"reason":decision.reason,
                          "trigger":decision.trigger,"predicted_base_fill":decision.fill,"ts":ts,"price":price,
+                         "shadow_stop":local["stop"],"shadow_stop_updates":local["updates"],
                          "event_id":event_id,"observed_at":received_at,
                          "recovered":row.get("recovered")=="1",
                          "primary_stream":row.get("primary_stream"),"primary_event_id":row.get("primary_event_id")}
@@ -162,6 +187,8 @@ class PositionObserver:
         for key in keys:
             self.closing.pop(key,None)
             self.positions.pop(key,None)
+            self.protection.pop(key,None)
+            self.protection_snapshot.pop(key,None)
         if keys:
             self.by_symbol={s:[p for p in ps if p["id"] not in keys] for s,ps in self.by_symbol.items()}
             self.by_symbol={s:ps for s,ps in self.by_symbol.items() if ps}
@@ -213,9 +240,18 @@ class PositionObserver:
 
 
 def load_positions(db):
-    return [dict(r) for r in db.execute("""SELECT p.*, r.leverage AS risk_leverage
+    rows=[]
+    for r in db.execute("""SELECT p.*, r.leverage AS risk_leverage,
+        COALESCE(a.definition,s.definition) AS strategy_definition
         FROM research_positions p LEFT JOIN research_position_risk r ON r.id=p.id
-        WHERE p.exit_ts IS NULL""")]
+        LEFT JOIN strategy_registry s ON s.id=p.account_id
+        LEFT JOIN dynamic_active a ON a.id=p.account_id
+        WHERE p.exit_ts IS NULL"""):
+        p=dict(r)
+        definition=p.pop("strategy_definition")
+        p["management"]=json.loads(definition).get("management",{}) if definition else {}
+        rows.append(p)
+    return rows
 
 
 def read_closed(db, ids):
@@ -384,6 +420,11 @@ def run():
                           "counts":dict(observer.counts),"latency":observer.latency.snapshot(),
                           "primary_stream_watermarks":dict(linked_watermarks),"linked_ticks":linked_ticks,
                           "unlinked_ticks":unlinked_ticks,"nonmonotonic_links":nonmonotonic_links,
+                          "protection_snapshot":{"positions":len(observer.protection_snapshot),
+                              "matching":sum(v["matches"] for v in observer.protection_snapshot.values()),
+                              "different":sum(not v["matches"] for v in observer.protection_snapshot.values()),
+                              "state_changed":sum(v["state_changed"] for v in observer.protection_snapshot.values()),
+                              "note":"asynchronous snapshots; differences may be processing lag"},
                           "coverage":"sampled position snapshots; not proof of full tick coverage"}
                 bus.setex(HEALTH, 45, json.dumps(health, allow_nan=False))
                 log.info("PAPER SHADOW HEALTH | %s",json.dumps(health,separators=(",",":")))

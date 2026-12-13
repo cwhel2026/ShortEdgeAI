@@ -438,17 +438,10 @@ class DynamicWorker:
             else:
                 spec=self.catalog.get(p["account_id"])
                 management=spec[0].get("management",{}) if spec else p["management"]
-                sign=1 if long else -1
+                from paper_exit_policy import proposed_stop
                 stop=p["stop"]
-                trail=management.get("trail_pct")
-                trigger=management.get("breakeven_trigger_pct")
-                candidates=[stop]
-                if trail: candidates.append(price*(1-sign*trail))
-                if trigger and sign*(price/p["entry"]-1)>=trigger:
-                    # Include entry and exit fees and assumed exit slippage.
-                    candidates.append((p["entry"]+sign*p["entry_fee"]/p["qty"])/((1-sign*.0006)*(1-sign*.0005)))
-                proposed=max(candidates) if long else min(candidates)
-                if sign*(proposed-stop)>0 and sign*(price-proposed)>0:
+                proposed=proposed_stop(p,price,management)
+                if proposed is not None:
                     from research_exit_ownership import update_research_stop
                     update_research_stop(self.db,p["id"],stop,proposed)
                     self.open_cache.pop(symbol,None)

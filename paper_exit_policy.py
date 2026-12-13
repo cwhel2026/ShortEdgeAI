@@ -32,3 +32,17 @@ def evaluate_exit(position,ts,price,bar_high=None,bar_low=None):
     level=position["stop"] if reason=="stop" else position["target"] if reason=="target" else boundary if reason=="simulated_liquidation" else price
     base=min(level,price) if long else max(level,price)
     return ExitDecision(reason,level,base*(.9995 if long else 1.0005))
+
+
+def proposed_stop(position,price,management):
+    """Existing monotonic trailing and fee-aware breakeven policy."""
+    sign=1 if position["side"]=="long" else -1
+    stop=position["stop"]
+    candidates=[stop]
+    trail=management.get("trail_pct")
+    trigger=management.get("breakeven_trigger_pct")
+    if trail:candidates.append(price*(1-sign*trail))
+    if trigger and sign*(price/position["entry"]-1)>=trigger:
+        candidates.append((position["entry"]+sign*position["entry_fee"]/position["qty"])/((1-sign*.0006)*(1-sign*.0005)))
+    proposed=max(candidates) if sign==1 else min(candidates)
+    return proposed if sign*(proposed-stop)>0 and sign*(price-proposed)>0 else None

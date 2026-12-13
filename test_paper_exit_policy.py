@@ -20,3 +20,14 @@ def test_range_priority_expiry_and_liquidation():
     assert evaluate_exit(position(),100,80) is None
     assert evaluate_exit(position(),101,float("nan")) is None
     assert evaluate_exit(position(),101,100) is None
+
+
+def test_protection_policy_preserves_long_short_monotonicity_and_breakeven():
+    from paper_exit_policy import proposed_stop
+    p=position(qty=1.,entry_fee=.06)
+    assert proposed_stop(p,108,{"trail_pct":.05})==pytest.approx(102.6)
+    assert proposed_stop({**p,"stop":103},108,{"trail_pct":.05}) is None
+    p=position("short",qty=1.,entry_fee=.06)
+    assert proposed_stop(p,92,{"trail_pct":.05})==pytest.approx(96.6)
+    assert proposed_stop({**p,"stop":96},92,{"trail_pct":.05}) is None
+    assert proposed_stop(p,98,{"breakeven_trigger_pct":.01})==pytest.approx((100-.06)/(1.0006*1.0005))
