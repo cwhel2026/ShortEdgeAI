@@ -132,12 +132,17 @@ def reject(db,p,now,reason):
     save(db,p,"rejected",now,"rejected")
 
 def queue_signals(db,candidates,now):
+    queued=[]
+    if not candidates:return queued
+    accounts={a["strategy"]:a for a in db.execute("SELECT * FROM oflab_paper_accounts WHERE blocked=0 AND risk=?",(RISK_TIERS[0],))}
+    busy={r[0] for r in db.execute("SELECT DISTINCT account_id FROM oflab_paper_orders WHERE state IN ('pending','open','uncertain')")}
     for c in candidates:
         if c.get("policy")!=POLICY or c.get("venue")!="BITUNIX" or c["symbol"] not in MARKETS:continue
         if not 0<=now-c["observed_ts"]<=1 or not 0<=now-c["bar_end"]<=SIGNAL_MAX_AGE:continue
-        for a in db.execute("SELECT * FROM oflab_paper_accounts WHERE strategy=? AND blocked=0 AND risk=?",(c["strategy"],RISK_TIERS[0])).fetchall():
+        account=accounts.get(c["strategy"])
+        for a in ([account] if account else []):
             # One position or pending order per independent account across correlated markets.
-            if db.execute("SELECT 1 FROM oflab_paper_orders WHERE account_id=? AND state IN ('pending','open','uncertain')",(a["id"],)).fetchone():continue
+            if a["id"] in busy:continue
             last=db.execute("SELECT MAX(updated_at) FROM oflab_paper_orders WHERE account_id=? AND state='closed'",(a["id"],)).fetchone()[0]
             if last is not None and now-last<60:continue
             order_id=key(a["id"],c["symbol"],c["bar_end"])
@@ -146,6 +151,8 @@ def queue_signals(db,candidates,now):
                 "queued_at":now,"expires_at":min(now+3,c["bar_end"]+SIGNAL_MAX_AGE),
                 "model":"provisional_observed_depth_sampled_mark","fee_rate":FEE}
             save(db,p,"pending",now,"signal")
+            queued.append(order_id);busy.add(a["id"])
+    return queued
 
 def close(db,p,now,reason,price=None,quote=None,mark=None):
     sign=1 if p["side"]=="long" else -1
@@ -176,10 +183,12 @@ def loss_today(db,account,now):
         x=json.loads(r[0]);total+=min(0.,x["net_pnl"])
     return -total
 
-def advance(db,observations,now,enabled):
+def advance(db,observations,now,enabled,decision_barriers=None):
+    decision_barriers=decision_barriers or {}
     # Only observations received after the signal's durable decision can fill.
     active={}
     for p in orders(db):active.setdefault(p["symbol"],[]).append(p)
+    if not active:return
     for e in observations:
         if e.get("venue")!="BITUNIX":continue
         t=e["received"];symbol=e.get("symbol")
@@ -195,9 +204,10 @@ def advance(db,observations,now,enabled):
                 if p["risk_pct"] not in RISK_TIERS:reject(db,p,t,"legacy_risk_cohort_retired");continue
                 if not enabled:reject(db,p,t,"paper_disabled");continue
                 if t>p["expires_at"]:reject(db,p,t,"signal_expired");continue
-                if e["kind"]!="book" or t<p["queued_at"]+ENTRY_LATENCY:continue
+                barrier=max(p["queued_at"],decision_barriers.get(p["id"],p["queued_at"]))
+                if e["kind"]!="book" or t<barrier+ENTRY_LATENCY:continue
                 book=e["book"]
-                if book["ts"]<p["queued_at"]:continue
+                if book["ts"]<barrier:continue
                 if not fresh_mark(mark,t) or not 0<=t-book["ts"]<=BOOK_MAX_AGE:reject(db,p,t,"stale_mark_or_book");continue
                 if mark["nextFundingTime"]/1000-t<=60:reject(db,p,t,"funding_boundary_too_close");continue
                 sign=1 if p["side"]=="long" else -1
