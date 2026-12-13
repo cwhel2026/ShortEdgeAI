@@ -224,7 +224,34 @@ def markers(d,p,as_of,t0,t1,x,y):
             label(d,(bx+10,by+5),name,bw-20,23,col,True)
             label(d,(bx+10,by+35),price(v),bw-20,26,TEXT,True)
             text(d,(bx+10,by+68),uk(t,"%H:%M:%S")+" UK · paper fill",20,TEXT)
-def trade_candle_window(db,symbol,frame,as_of,p,review_as_of=None):
+def missing_candle_slots(rows,frame,as_of):
+    """Count actual missing closed intervals, including the unrecorded tail."""
+    if not rows:return []
+    end=int(as_of//frame)*frame
+    present={r["ts"] for r in rows}
+    return [t for t in range(int(rows[0]["ts"]),end,frame) if t not in present]
+
+def refresh_trade_candles(symbol,frame,end):
+    """Bounded read-only chart refresh; never writes strategy candle history."""
+    import httpx
+    from market_feed import valid_candles
+    venue,raw=symbol.split(":",1)
+    if venue not in ("BINANCE","BITUNIX") or frame not in (60,300,900):
+        return []
+    interval={60:"1m",300:"5m",900:"15m"}[frame]
+    with httpx.Client(timeout=3,follow_redirects=False) as client:
+        if venue=="BINANCE":
+            response=client.get("https://fapi.binance.com/fapi/v1/klines",params={"symbol":raw,"interval":interval,"endTime":int(end*1000)-1,"limit":100})
+            response.raise_for_status()
+            rows=valid_candles([(x[0]/1000,*x[1:6]) for x in response.json()],frame,end)
+        else:
+            from native_paper import parse_chart_candles
+            response=client.get("https://fapi.bitunix.com/api/v1/futures/market/kline",params={"symbol":raw,"interval":interval,"endTime":int(end*1000),"limit":100,"type":"LAST_PRICE"})
+            response.raise_for_status()
+            rows,_,_=parse_chart_candles(response.json(),frame,end)
+    return [dict(zip(("ts","open","high","low","close","volume"),r)) for r in rows]
+
+def trade_candle_window(db,symbol,frame,as_of,p,review_as_of=None,refresh=None):
     """Zoom to execution and never draw an unfinished bar as completed.
     A closed review may include its completed exit bar, explicitly retrospective.
     The execution cutoff is unchanged and never used to alter the ledger.
@@ -233,6 +260,26 @@ def trade_candle_window(db,symbol,frame,as_of,p,review_as_of=None):
     if not p or not finite(p.get("entry_ts")) or p["entry_ts"]>as_of:
         return rows,False
     start=int(p["entry_ts"]//frame)*frame-6*frame
+    refreshed={}
+    exit_end=int(p["exit_ts"]//frame)*frame+frame if closed_at(p,as_of) else None
+    end=int(as_of//frame)*frame
+    review_end=exit_end if exit_end and finite(review_as_of) and exit_end<=review_as_of else end
+    needs_refresh=not rows or bool(missing_candle_slots([r for r in rows if r["ts"]>=start],frame,as_of)) or rows[-1]["ts"]+frame<end
+    if review_end>end and not any(r["ts"]==exit_end-frame for r in read_candles(db,symbol,frame,review_end,limit=1)):
+        needs_refresh=True
+    if refresh and needs_refresh:
+        try:
+            refreshed={r["ts"]:r for r in refresh(symbol,frame,review_end)
+                       if start<=r["ts"] and r["ts"]+frame<=review_end and r["ts"]%frame==0
+                       and all(positive(r.get(k)) for k in ("open","high","low","close"))
+                       and r["low"]<=min(r["open"],r["close"])<=max(r["open"],r["close"])<=r["high"]
+                       and finite(r.get("volume")) and r["volume"]>=0}
+            merged={t:r for t,r in refreshed.items() if t+frame<=as_of}
+            merged.update({r["ts"]:r for r in rows})
+            rows=[merged[t] for t in sorted(merged)]
+            log.info("CHART CANDLE REFRESH | symbol=%s frame=%d valid=%d",symbol,frame,len(refreshed))
+        except Exception as exc:
+            log.warning("CHART CANDLE REFRESH unavailable | symbol=%s frame=%d error=%s",symbol,frame,type(exc).__name__)
     zoom=[r for r in rows if r["ts"]>=start]
     if len(zoom)>=3 and zoom[0]["ts"]<=p["entry_ts"]:
         rows=zoom
@@ -242,13 +289,14 @@ def trade_candle_window(db,symbol,frame,as_of,p,review_as_of=None):
         exit_end=exit_start+frame
         if exit_end>as_of and exit_end<=review_as_of:
             extra=read_candles(db,symbol,frame,exit_end,limit=1)
-            if extra and extra[0]["ts"]==exit_start:
-                rows=rows+[extra[0]]
+            row=extra[0] if extra and extra[0]["ts"]==exit_start else refreshed.get(exit_start)
+            if row:
+                rows=rows+[row]
                 retrospective=True
     return rows,retrospective
 
-def candle_image(db,symbol,frame,as_of,p=None,indicators=(),review_as_of=None):
-    rows,retrospective=trade_candle_window(db,symbol,frame,as_of,p,review_as_of)
+def candle_image(db,symbol,frame,as_of,p=None,indicators=(),review_as_of=None,refresh=None):
+    rows,retrospective=trade_candle_window(db,symbol,frame,as_of,p,review_as_of,refresh=refresh)
     if len(rows)<3 or as_of-(rows[-1]["ts"]+frame)>2*frame:return None
     if p and (not finite(p.get("entry_ts")) or p["entry_ts"]>as_of):return None
     t0=rows[0]["ts"];t1=max(rows[-1]["ts"]+frame,as_of+(frame*.6 if p else 0))
@@ -271,6 +319,11 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=(),review_as_of=None):
     x,y=axis(d,vals,t0,t1,trade=bool(p))
     if p and closed_at(p,as_of) and retrospective:
         d.rectangle((x(p["exit_ts"]),TOP,RIGHT,BOTTOM),fill="#202b3c")
+    coverage_end=max(as_of,rows[-1]["ts"]+frame) if retrospective else as_of
+    missing=missing_candle_slots(rows,frame,coverage_end)
+    for ts in missing:
+        d.rectangle((x(ts),TOP,x(ts+frame),BOTTOM),fill="#202736")
+        d.line((x(ts),BOTTOM-12,x(ts+frame),BOTTOM-12),fill=GOLD,width=3)
     overlays(d,p,as_of,t0,t1,x,y)
     half=max(2,min(11,(RIGHT-LEFT)*frame/max(frame,t1-t0)*.34))
     for r in rows:
@@ -295,7 +348,7 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=(),review_as_of=None):
             xx=x(r["ts"]+frame/2);h=78*r["volume"]/maximum
             d.rectangle((xx-half,825-h,xx+half,825),fill=GREEN if r["close"]>=r["open"] else RED)
         text(d,(LEFT,733),"RECORDED VOLUME",20,MUTED)
-    gaps=sum(b["ts"]-a["ts"]!=frame for a,b in zip(rows,rows[1:]))
+    gaps=len(missing)
     lines=[]
     if p:
         lines.append("ENTRY "+price(p.get("entry"))+"    STOP "+price(p.get("stop"))+"    TARGET "+price(p.get("target")))
@@ -304,8 +357,10 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=(),review_as_of=None):
     else:lines.extend(["Market chart · completed bars only","No exchange substitution · no trade simulated"])
     lines.append(f"{len(rows)} candles  |  {gaps} discontinuities  |  UK timestamps")
     if p:
-        note=" | exit bar completed after exit (review only)" if retrospective else " | incomplete candle not drawn"
-        trade_footer(d,p,evidence,as_of,f"{len(rows)} completed {tf} candles | {gaps} missing bar intervals"+note)
+        note=" | exit bar review only" if retrospective else " | open bar excluded"
+        status=f"{len(rows)} closed {tf} bars | {gaps} missing"
+        if gaps:status+=" (gold baseline)"
+        trade_footer(d,p,evidence,as_of,status+note)
     else:footer(d,lines)
     return png(im)
 def lab_image(db,symbol,as_of,p=None):
@@ -370,7 +425,7 @@ def execution_only(db,p,as_of,lab=False):
     text(d,(LEFT,760),"Recorded execution points and planned levels only",28,MUTED,True)
     trade_footer(d,p,evidence,as_of,"No sufficient matching market history at cutoff · no candles drawn")
     return png(im)
-def chart(db,p,lab=False,as_of=None,review_as_of=None):
+def chart(db,p,lab=False,as_of=None,review_as_of=None,refresh=None):
     as_of=float(as_of if as_of is not None else p.get("exit_ts") or p["entry_ts"])
     if not all(positive(p.get(k)) for k in ("entry","stop","target")):return None
     if p.get("side") not in ("long","short"):return None
@@ -381,7 +436,7 @@ def chart(db,p,lab=False,as_of=None,review_as_of=None):
     else:
         frame=next((f for f in FRAMES.values() if (as_of-p["entry_ts"])/f<=80),86400)
         for candidate in (f for f in FRAMES.values() if f>=frame):
-            image=candle_image(db,p["symbol"],candidate,as_of,p,review_as_of=review_as_of)
+            image=candle_image(db,p["symbol"],candidate,as_of,p,review_as_of=review_as_of,refresh=refresh if candidate==frame else None)
             if image:
                 log.info("CHART PRO SOURCE | symbol=%s requested_frame=%s actual_frame=%s",p["symbol"],frame,candidate)
                 return image
