@@ -44,6 +44,14 @@ def ensure_indexes(db):
             """CREATE INDEX IF NOT EXISTS idx_historical_candles_lookup
                ON historical_candles(symbol, frame, ts)"""
         )
+    # IF NOT EXISTS still takes PostgreSQL relation locks. Query the
+    # index catalogue first, and avoid DDL entirely for valid existing indexes.
+    if hasattr(db,"conn") and statements:
+        existing={row[0] for row in db.execute("""SELECT c.relname
+            FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname=current_schema() AND i.indisvalid AND i.indisready""").fetchall()}
+        statements=[sql for sql in statements if sql.split()[5] not in existing]
     for sql in statements:
         db.execute(sql)
     if statements:
