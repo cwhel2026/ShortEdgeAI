@@ -84,6 +84,8 @@ class DynamicWorker:
         self.notional=notional
         self.buffered=buffered
         self.marks={}
+        self.sequence_observer=None
+        self.book_lookup=lambda symbol:None
         self.dirty_prices={}
         self.dirty_excursions={}
         self.open_cache={}
@@ -401,7 +403,7 @@ class DynamicWorker:
                 if p["id"] in self.dirty_excursions:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
                     self.dirty_excursions.pop(p["id"])
-                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":level,"exchange_trade_id":trade_id,"recovered":recovered,"bar_high":bar_high,"bar_low":bar_low})
+                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":level,"exchange_trade_id":trade_id,"recovered":recovered,"bar_high":bar_high,"bar_low":bar_low,"book":self.book_lookup(symbol)})
                 if closed:
                     # An account capped by open positions can scan again.
                     self.refresh_at=0
@@ -489,6 +491,7 @@ class DynamicWorker:
         if not catalog_refreshed:
             self.refresh_catalog()
         self.monitor_positions(symbol,ts,price,bar_high,bar_low,trade_id,recovery_only)
+        if self.sequence_observer:self.sequence_observer(symbol,trade_id,ts)
         if recovery_only: return
         pending_due=[p for p in self.pending(symbol) if ts>p["ts"]]
         # Fetch current definitions in bounded batches, not once per signal.
@@ -563,7 +566,7 @@ class DynamicWorker:
                         stop_pct=target_pct=0
                         outcome="atr_unavailable"
                 execution_symbol=symbol
-                evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":limit_entry if pump_limit and limit_entry>0 else None,"exchange_trade_id":trade_id,"recovered":False}
+                evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":limit_entry if pump_limit and limit_entry>0 else None,"exchange_trade_id":trade_id,"recovered":False,"book":self.book_lookup(symbol),"limit_entry":bool(pump_limit and limit_entry>0)}
                 if spec.get("execution",{}).get("pricing")=="bitunix":
                     raw=symbol.split(":",1)[-1].replace("_","")
                     ref=reference_lookup(raw) if reference_lookup else None
@@ -573,7 +576,7 @@ class DynamicWorker:
                     else:
                         fill=ref["price"]*(1+sign*.0005)
                         execution_symbol="BITUNIX:"+raw
-                        evidence={"symbol":execution_symbol,"ts":ref["ts"],"price":ref["price"],"trigger":None}
+                        evidence={"symbol":execution_symbol,"ts":ref["ts"],"price":ref["price"],"trigger":None,"book":self.book_lookup(execution_symbol)}
                 if 0<stop_pct<1 and 0<target_pct<1:
                     from research_leases import open_claim_key, try_claim
                     if self.lease_holder and not try_claim(self.db,open_claim_key(p["id"]),self.lease_holder,self.fence_token):
