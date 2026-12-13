@@ -135,7 +135,7 @@ def queue_signals(db,candidates,now):
     for c in candidates:
         if c.get("policy")!=POLICY or c.get("venue")!="BITUNIX" or c["symbol"] not in MARKETS:continue
         if not 0<=now-c["observed_ts"]<=1 or not 0<=now-c["bar_end"]<=SIGNAL_MAX_AGE:continue
-        for a in db.execute("SELECT * FROM oflab_paper_accounts WHERE strategy=? AND blocked=0",(c["strategy"],)).fetchall():
+        for a in db.execute("SELECT * FROM oflab_paper_accounts WHERE strategy=? AND blocked=0 AND risk=?",(c["strategy"],RISK_TIERS[0])).fetchall():
             # One position or pending order per independent account across correlated markets.
             if db.execute("SELECT 1 FROM oflab_paper_orders WHERE account_id=? AND state IN ('pending','open','uncertain')",(a["id"],)).fetchone():continue
             last=db.execute("SELECT MAX(updated_at) FROM oflab_paper_orders WHERE account_id=? AND state='closed'",(a["id"],)).fetchone()[0]
@@ -192,6 +192,7 @@ def advance(db,observations,now,enabled):
                 uncertain(db,p,now,"processing_delay");continue
             mark=e.get("mark")
             if p["state"]=="pending":
+                if p["risk_pct"] not in RISK_TIERS:reject(db,p,t,"legacy_risk_cohort_retired");continue
                 if not enabled:reject(db,p,t,"paper_disabled");continue
                 if t>p["expires_at"]:reject(db,p,t,"signal_expired");continue
                 if e["kind"]!="book" or t<p["queued_at"]+ENTRY_LATENCY:continue
@@ -267,7 +268,7 @@ def summary(db,limit=100):
         records=[json.loads(r[0]) for r in db.execute("SELECT payload FROM oflab_paper_orders WHERE account_id=? AND state IN ('closed','open','uncertain')",(a["id"],))]
         closed=[p for p in records if p["state"]=="closed"]
         pnl=[p["net_pnl"] for p in closed];wins=[x for x in pnl if x>0];loss=[x for x in pnl if x<0]
-        accounts.append({**dict(a),"closed":len(closed),"open":sum(p["state"]=="open" for p in records),
+        accounts.append({**dict(a),"entry_enabled":a["risk"] in RISK_TIERS and not a["blocked"],"cohort":"active_5_percent" if a["risk"] in RISK_TIERS else "legacy_read_only","closed":len(closed),"open":sum(p["state"]=="open" for p in records),
             "uncertain":sum(p["state"]=="uncertain" for p in records),"net_closed_pnl":sum(pnl),
             "win_rate":len(wins)/len(pnl) if pnl else None,"profit_factor":sum(wins)/-sum(loss) if loss else None,
             "evidence":"provisional_not_exchange_reconciled"})
