@@ -90,8 +90,10 @@ def read_summary(db):
     if not cutoff:return {"status":"not_started","ledger_applied":False}
     # Aggregate decimal strings without silently casting/rounding in SQL.
     # Bound API work; the total is explicitly for the returned sample only.
-    rows=db.execute("""SELECT position_id,modeled_cost FROM native_funding_evidence
-        ORDER BY funding_ms DESC,position_id LIMIT 1001""").fetchall()
+    rows=db.execute("""SELECT e.position_id,e.modeled_cost FROM native_funding_evidence e
+        JOIN research_positions p ON p.id=e.position_id
+        WHERE p.entry_ts<e.funding_ms/1000.0 AND (p.exit_ts IS NULL OR p.exit_ts>e.funding_ms/1000.0)
+        ORDER BY e.funding_ms DESC,e.position_id LIMIT 1001""").fetchall()
     costs={}
     for r in rows[:1000]:costs[r[0]]=costs.get(r[0],Decimal(0))+Decimal(r[1])
     return {"status":"observing","activated_ts":cutoff[0],"ledger_applied":False,
