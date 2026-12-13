@@ -160,6 +160,7 @@ def research_infrastructure_status():
             "shard_metrics":shard_metrics,
             "bitunix_market_radar":radar,
             "native_mark_evidence":native_marks,
+            "native_funding_evidence":{"health":funding_health,"summary":funding_summary},
             "paper_position_shadow":position_shadow,
             "paper_exit_handoff":handoff,
             "partition_leases": [l for l in leases if l],
