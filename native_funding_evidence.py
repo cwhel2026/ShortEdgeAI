@@ -81,7 +81,7 @@ def record_settlements(db,symbol,rows,after,now):
 def symbols_for_poll(db,after):
     return sorted({r[0].split(":",1)[1] for r in db.execute("""SELECT DISTINCT p.symbol
         FROM research_positions p JOIN native_paper_accounts n ON n.id=p.account_id
-        WHERE p.symbol LIKE 'BITUNIX:%' AND (p.exit_ts IS NULL OR p.exit_ts>?)""",(after,))})
+        WHERE p.symbol LIKE ? AND (p.exit_ts IS NULL OR p.exit_ts>?)""",("BITUNIX:%",after))})
 
 def read_summary(db):
     from assistant_queries import _exists
