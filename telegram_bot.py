@@ -557,18 +557,24 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
-                    lab_modes={"📡 OF Market radar":"radar","🔎 OF Setups":"setups","⚙️ OF Risk":"risk","🛠 OF Health":"health","/oflab":"radar"}
+                    lab_modes={"📡 OF Market radar":"radar","🔎 OF Setups":"setups","⚙️ OF Risk":"risk","🛠 OF Health":"health","/oflab":"radar","📂 OF Paper trades":"trades","🏆 OF Rankings":"rankings"}
                     if raw=="🌊 Order Flow Lab" or raw in lab_modes:
                         if owner!=chat:
                             tg("sendMessage",{"chat_id":owner,"text":"Order Flow Lab is restricted to the project owner."})
                             continue
                         assistant_mode.discard(owner)
-                        lab_keyboard=menu_keyboard([["📡 OF Market radar","🔎 OF Setups"],["⚙️ OF Risk","🛠 OF Health"],["🏠 Main menu"]])
+                        lab_keyboard=menu_keyboard([["📡 OF Market radar","🔎 OF Setups"],["⚙️ OF Risk","🛠 OF Health"],["📂 OF Paper trades","🏆 OF Rankings"],["🏠 Main menu"]])
                         try:
                             from orderflow_ui import telegram_summary
                             response=client.get(base+"/research/orderflow/status",headers=auth)
                             response.raise_for_status()
-                            reply=telegram_summary(response.json(),lab_modes.get(raw,"radar"))
+                            data=response.json()
+                            mode=lab_modes.get(raw,"radar")
+                            if mode in ("trades","rankings"):
+                                paper=client.get(base+"/research/orderflow/paper",headers=auth,params={"limit":50})
+                                paper.raise_for_status()
+                                data["paper"]=paper.json()
+                            reply=telegram_summary(data,mode)
                         except Exception:
                             reply="Order Flow Lab data unavailable. No market or trade health claim can be made."
                         tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":lab_keyboard})
