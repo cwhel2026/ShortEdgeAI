@@ -29,3 +29,5 @@ jobs:
       - run: python -m pip install -e '.[dev]'
       - run: python -m compileall -q .
       - run: python -m pytest -q
+      - name: Synthetic compiled-rule scale benchmark
+        run: python -m pytest -q -s tests/benchmark_actual_rule_scale.py
