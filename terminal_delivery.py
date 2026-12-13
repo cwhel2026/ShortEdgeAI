@@ -42,20 +42,18 @@ def capture_lab(db,owner,now):
     if not _exists(db,"oflab_paper_events"):return
     with db:
         start=cutoff(db,"lab",now)
-        for row in db.execute("""SELECT id,ts,kind,payload FROM oflab_paper_events e WHERE ts>=? AND ts<=? AND kind IN ('opened','closed','uncertain') ORDER BY ts,id LIMIT 500""",(start,now)).fetchall():
+        for row in db.execute("""SELECT id,ts,kind,payload FROM oflab_paper_events e WHERE ts>=? AND ts<=? AND kind IN ('opened','closed','uncertain') AND NOT EXISTS (SELECT 1 FROM terminal_captured c WHERE c.source='lab' AND c.id=e.id) ORDER BY ts,id LIMIT 100""",(start,now)).fetchall():
             p=json.loads(row["payload"]);kind="entry" if row["kind"]=="opened" else row["kind"]
             enqueue(db,owner,"lab",row["id"],trade_card(p,kind,True,now),row["ts"],priority=3,extra={"trade":p,"kind":kind,"lab":True},now=now)
-            # Timestamp overlap avoids losing rows with equal timestamps.
-            start=max(start,row["ts"])
-        db.execute("UPDATE terminal_cursor SET ts=? WHERE name='lab'",(max(0,start-1),))
+            db.execute("INSERT INTO terminal_captured VALUES(?,?) ON CONFLICT DO NOTHING",("lab",row["id"]))
 
 def capture_live(db,now):
     if not _exists(db,"live_execution_notices"):return
     with db:
-        for r in db.execute("SELECT id,telegram_id,created_ts,body FROM live_execution_notices WHERE delivered_ts IS NULL ORDER BY id LIMIT 50").fetchall():
+        for r in db.execute("SELECT id,telegram_id,created_ts,body FROM live_execution_notices n WHERE delivered_ts IS NULL AND NOT EXISTS (SELECT 1 FROM terminal_captured c WHERE c.source='live' AND c.id=CAST(n.id AS TEXT)) ORDER BY id LIMIT 50").fetchall():
             # Keep original notice semantics; never relabel submitted orders as fills.
-            enqueue(db,r["telegram_id"],"live",str(r["id"]),title("SHORT EDGE AI  /  LIVE EXECUTION")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(r["body"]),r["created_ts"],priority=0,now=now)
-            db.execute("UPDATE live_execution_notices SET delivered_ts=? WHERE id=?",(now,r["id"]))
+            enqueue(db,r["telegram_id"],"live",str(r["id"]),title("SHORT EDGE AI  /  LIVE EXECUTION")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(r["body"]),r["created_ts"],priority=0,now=now,extra={"live_notice_id":r["id"]})
+            db.execute("INSERT INTO terminal_captured VALUES(?,?) ON CONFLICT DO NOTHING",("live",str(r["id"])))
 
 def capture_briefing(db,owner,now):
     from assistant_analytics import performance,format_report
@@ -90,10 +88,22 @@ def capture_research(db,owner,now):
     if not _exists(db,"architect_runs"):return
     with db:
         rows=db.execute("SELECT day,status FROM architect_runs ORDER BY day DESC LIMIT 10").fetchall()
+        first=not db.execute("SELECT 1 FROM terminal_cursor WHERE name='research'").fetchone()
+        if first:db.execute("INSERT INTO terminal_cursor VALUES(?,?)",("research",now))
         for r in rows:
             if str(r["status"]).lower() in ("running","queued","pending","started"):continue
             event=str(r["day"])+":"+str(r["status"])
+            if first:
+                db.execute("INSERT INTO terminal_captured VALUES(?,?) ON CONFLICT DO NOTHING",("research",event));continue
+            if db.execute("SELECT 1 FROM terminal_captured WHERE source='research' AND id=?",(event,)).fetchone():continue
             enqueue(db,owner,"research",event,title("RESEARCH FACTORY")+"\n━━━━━━━━━━━━━━━━━━━━\nBatch "+esc(r["day"])+"\nStatus: "+esc(r["status"])+"\nReview strategy results in the research desk.",priority=8,now=now)
+
+def capture_setups(db,owner,now):
+    if not prefs(db,owner)["setups"] or not _exists(db,"pump_swing_candidates"):return
+    with db:
+        for r in db.execute("SELECT symbol,window_seconds,gain_pct,phase,updated_ts FROM pump_swing_candidates WHERE updated_ts>=? AND updated_ts<=? AND reversal_confirmed=1 ORDER BY gain_pct DESC LIMIT 5",(now-120,now)):
+            event=str(r["symbol"])+":"+str(int(now//3600))
+            enqueue(db,owner,"setups",event,title("MARKET RADAR · CONFIRMATION CANDIDATE")+"\n"+esc(r["symbol"])+" · "+num(r["gain_pct"])+"% observed gain\n"+esc(r["phase"])+"\nResearch candidate only; not a fill.",r["updated_ts"],priority=8,now=now)
 
 def send_result(db,client,url,row):
     p=json.loads(row["payload"]);id=row["id"];owner=row["owner"];category=row["category"]
@@ -127,7 +137,7 @@ def send_result(db,client,url,row):
         finish(db,id,"queued",error="rate limited",retry_after=delay);return delay
     if response.is_success and data.get("ok"):
         result=data.get("result") or {}
-        finish(db,id,"delivered",result.get("message_id"))
+        finish(db,id,"delivered",result.get("message_id"),live_notice_id=p.get("live_notice_id"))
         log.info("TERMINAL DELIVERED | category=%s id=%s latency_s=%.2f",category,id,time.time()-row["event_ts"])
         if not chart_job and p.get("trade") and p.get("kind") in ("entry","closed") and prefs(db,owner)["charts"]:
             with db:enqueue(db,owner,"charts",id,"",priority=20,extra={"trade":p["trade"],"lab":p.get("lab",False),"as_of":row["event_ts"]})
@@ -154,7 +164,7 @@ def run(path,owner,url,chart_lane=False):
                             except Exception as exc:log.warning("TERMINAL CAPTURE FAILED | source=%s type=%s",fn.__name__,type(exc).__name__)
                         last_capture=now
                     if not chart_lane and now-last_slow>=60:
-                        for fn in (capture_health,capture_briefing,capture_research):
+                        for fn in (capture_health,capture_briefing,capture_research,capture_setups):
                             try:fn(db,owner,now)
                             except Exception as exc:log.warning("TERMINAL CAPTURE FAILED | source=%s type=%s",fn.__name__,type(exc).__name__)
                         last_slow=now
