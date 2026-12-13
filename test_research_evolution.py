@@ -40,3 +40,20 @@ def test_analyze_forward_closes_from_paper_only(tmp_path):
     ).fetchone()
     assert row[0] == "insufficient_sample"
     ledger.db.close()
+
+def test_profile_outbox_preserves_newer_revision(tmp_path,monkeypatch):
+    import research_evolution as evo
+    ledger=UniversalLedger(tmp_path/"outbox.db")
+    db=ledger.db
+    with db:evo.enqueue_profile(db,"a",now=100.)
+    def refresh(db,strategy_id):
+        with db:evo.enqueue_profile(db,strategy_id,now=101.)
+        return {"ok":True}
+    with monkeypatch.context() as m:
+        m.setattr(evo,"refresh_profile",refresh)
+        result=evo.drain_pending_profiles(db)
+    assert result["remaining"]==1
+    assert db.execute("SELECT revision FROM research_evolution_pending WHERE strategy_id='a'").fetchone()[0]==2
+    monkeypatch.setattr(evo,"refresh_profile",lambda db,strategy_id:{"ok":True})
+    assert evo.drain_pending_profiles(db)["remaining"]==0
+    db.close()
