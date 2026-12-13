@@ -56,12 +56,15 @@ def test_native_fill_waits_for_committed_intent_and_never_substitutes_venue(pilo
     w,parent,sid=pilot
     now=time.time()
     spec,p,meta=queue(w,sid,now-2)
-    monkeypatch.setattr("native_paper.time.time",lambda:now)
+    clock=[now]
+    monkeypatch.setattr("native_paper.time.time",lambda:clock[0])
     w.native_contract_lookup=lambda s:contract(now-4)
     w.native_book_lookup=lambda s,ts:book(ts)
     assert fill(w,p,meta,spec,"BINANCE:BTCUSDT",now,100,True,"x")=="wrong_venue"
     assert fill(w,p,meta,spec,"BITUNIX:BTCUSDT",now-1,100,True,"x")=="awaiting_native_tick"
     assert fill(w,p,meta,spec,"BITUNIX:BTCUSDT",now+1,100,False,"x")=="awaiting_native_tick"
+    assert fill(w,p,meta,spec,"BITUNIX:BTCUSDT",now+1,100,True,"x")=="awaiting_native_tick"
+    clock[0]=now+1.1
     assert fill(w,p,meta,spec,"BITUNIX:BTCUSDT",now+1,100,True,"x")=="filled"
     r=w.db.execute("SELECT * FROM research_positions WHERE id=?",(p["id"],)).fetchone()
     assert r["symbol"]=="BITUNIX:BTCUSDT" and r["entry"]==pytest.approx(100.01*1.0005)
