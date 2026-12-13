@@ -89,6 +89,7 @@ class DynamicWorker:
         self.native_book_lookup=lambda symbol,ts:None
         self.native_contract_lookup=lambda symbol:None
         self.native_accounts=set()
+        self.native_seen={}
         self.dirty_prices={}
         self.dirty_excursions={}
         self.open_cache={}
@@ -332,6 +333,7 @@ class DynamicWorker:
         self.catalog=catalog
         from native_paper import enabled as native_enabled
         self.native_accounts={r[0] for r in self.db.execute("SELECT id FROM native_paper_accounts")}
+        self.native_seen={id:t for id,t in self.native_seen.items() if time.time()-t<=60}
         self.scan_sleeping=sleeping
         self.frame_index=index
         self.refresh_at=now+5
@@ -532,6 +534,7 @@ class DynamicWorker:
                 outcome=native_fill(self,p,native_meta[p["id"]],spec,symbol,ts,price,tick_fresh,trade_id)
                 if outcome in ("awaiting_native_tick","awaiting_native_book","awaiting_native_contract","claim_unavailable","wrong_venue"):continue
                 native_finish(self.db,p["id"],outcome)
+                self.native_seen.pop(p["id"],None)
                 self.pending_cache.pop(symbol,None);self.open_cache.pop(symbol,None)
                 if outcome=="filled":self.refresh_at=0
                 log.info("NATIVE PAPER ENTRY | id=%s strategy=%s symbol=%s outcome=%s signal_age=%.3fs",p["id"][:12],p["account_id"][:12],symbol,outcome,ts-p["ts"])
