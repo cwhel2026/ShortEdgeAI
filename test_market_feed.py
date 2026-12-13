@@ -37,3 +37,20 @@ def test_bitunix_percentage_points(opened,last,expected):
 def test_bitunix_invalid_prices_are_not_zero_gain(row):
     with pytest.raises((KeyError,ValueError)):
         bitunix_change_pct(row)
+
+
+def test_full_bitunix_radar_tracks_both_directions_and_unknown_coverage():
+    from market_feed import bitunix_radar_snapshot
+    rows=[{"symbol":"UPUSDT","open":"10","lastPrice":"12"},
+          {"symbol":"DOWNUSDT","open":"10","lastPrice":"7"},
+          {"symbol":"FLATUSDT","open":"1","lastPrice":"1"},
+          {"symbol":"BADUSDT","open":"0","lastPrice":"1"},
+          {"symbol":"CLOSEDUSDT","open":"1","lastPrice":"9"},
+          {"symbol":"CONFLICTUSDT","open":"1","lastPrice":"2"},
+          {"symbol":"CONFLICTUSDT","open":"1","lastPrice":"3"}]
+    result=bitunix_radar_snapshot(rows,{"UPUSDT","DOWNUSDT","FLATUSDT","BADUSDT","CONFLICTUSDT"},100)
+    assert result["covered"]==3 and result["eligible"]==5
+    assert result["missing"]==["BADUSDT","CONFLICTUSDT"]
+    assert result["gainers"][0]["symbol"]=="UPUSDT"
+    assert result["losers"][0]["symbol"]=="DOWNUSDT"
+    assert result["flat"][0]["symbol"]=="FLATUSDT"
