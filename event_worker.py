@@ -687,6 +687,15 @@ def main():
                 deferred_maintenance=0
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",rate,lag,stage)
                 now=time.time()
+                from research_checkpoint import exit_health
+                try:
+                    exit_report=exit_health(dynamic.db,now,shard.worker_id,shard.worker_count)
+                    exit_report["observations"]=dict(dynamic.exit_observations)
+                    log.info("PAPER EXIT HEALTH | worker=%d %s",shard.worker_id,json.dumps(exit_report))
+                    dynamic.exit_observations.clear()
+                except Exception:
+                    log.exception("PAPER EXIT HEALTH FAILED")
+                    exit_report={"status":"unavailable"}
                 readiness=readiness_snapshot(features,now)
                 # Count actual backup selections during this metrics window.
                 # Do not re-validate against the moving clock here: that caused
@@ -714,7 +723,7 @@ def main():
                 last_metrics={"queue_depth":live_depth,"live_unread":live_unread,"history_unread":history_unread,"latency":latency_summary,"live_pending":live_pending_count,"history_pending":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
                     "active_scanners":len(dynamic.routing_index.specs),"sleeping_scanners":len(dynamic.scan_sleeping),"catalog_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_ticks":entry_ticks,"entry_evaluations":evaluations,"eligible_markets":eligible_count,"active_venue":venue_now,"entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
-                    "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,
+                    "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,"paper_exit_health":exit_report,
                     "worker_shard":{"worker_id":shard.worker_id,"worker_count":shard.worker_count,"stream":stream},
                     "partition_lease":read_lease_status(dynamic.db,partition_id)}
                 try:
