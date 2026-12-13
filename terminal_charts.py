@@ -69,7 +69,7 @@ def axis(d,values,t0,t1,lower=TOP,upper=BOTTOM,trade=False):
     for i in range(5):
         t=t0+(t1-t0)*i/4;xx=x(t)
         d.line((xx,lower,xx,upper),fill=GRID,width=1)
-        text(d,(xx,upper+22),uk(t,"%H:%M" if t1-t0<86400 else "%d %b"),22,MUTED,anchor="ma")
+        text(d,(xx,upper+22),uk(t,"%H:%M:%S" if trade and t1-t0<=1200 else "%H:%M" if t1-t0<86400 else "%d %b"),22,MUTED,anchor="ma")
     return x,y
 def footer(d,lines):
     for i,line in enumerate(lines[:3]):label(d,(42,865+i*48),line,W-84,25,TEXT if i==0 else MUTED,i==0)
@@ -214,19 +214,44 @@ def markers(d,p,as_of,t0,t1,x,y):
             d.line((xx,TOP,xx,BOTTOM),fill=col,width=3)
             # Ring remains visible even when observed-price diamond overlaps.
             d.ellipse((xx-15,yy-15,xx+15,yy+15),outline=col,width=5)
-            name=("BUY" if p["side"]=="long" else "SELL") if leg=="entry" else "EXIT · "+str(p.get("reason") or "recorded").upper()[:14]
-            bw,bh=290,76
+            action=("BUY" if p["side"]=="long" else "SELL") if leg=="entry" else ("SELL" if p["side"]=="long" else "BUY")
+            name=action+" TO OPEN" if leg=="entry" else action+" TO CLOSE"
+            bw,bh=310,100
             bx=max(LEFT+8,min(RIGHT-bw-8,xx-bw-25 if xx>LEFT+bw+30 else xx+25))
-            by=max(TOP+8,min(BOTTOM-bh-8,yy-100 if leg=="entry" else yy+26))
+            by=max(TOP+8,min(BOTTOM-bh-8,yy-124 if leg=="entry" else yy+26))
             d.line((xx,yy,bx+bw if bx<xx else bx,by+bh/2),fill=col,width=3)
             d.rounded_rectangle((bx,by,bx+bw,by+bh),radius=8,fill=BG,outline=col,width=2)
-            label(d,(bx+10,by+6),name+" "+price(v),bw-20,24,col,True)
-            text(d,(bx+10,by+40),uk(t,"%H:%M:%S")+" UK · paper fill",20,TEXT)
-def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
+            label(d,(bx+10,by+5),name,bw-20,23,col,True)
+            label(d,(bx+10,by+35),price(v),bw-20,26,TEXT,True)
+            text(d,(bx+10,by+68),uk(t,"%H:%M:%S")+" UK · paper fill",20,TEXT)
+def trade_candle_window(db,symbol,frame,as_of,p,review_as_of=None):
+    """Zoom to execution and never draw an unfinished bar as completed.
+    A closed review may include its completed exit bar, explicitly retrospective.
+    The execution cutoff is unchanged and never used to alter the ledger.
+    """
     rows=read_candles(db,symbol,frame,as_of)
+    if not p or not finite(p.get("entry_ts")) or p["entry_ts"]>as_of:
+        return rows,False
+    start=int(p["entry_ts"]//frame)*frame-6*frame
+    zoom=[r for r in rows if r["ts"]>=start]
+    if len(zoom)>=3 and zoom[0]["ts"]<=p["entry_ts"]:
+        rows=zoom
+    retrospective=False
+    if closed_at(p,as_of) and finite(review_as_of):
+        exit_start=int(p["exit_ts"]//frame)*frame
+        exit_end=exit_start+frame
+        if exit_end>as_of and exit_end<=review_as_of:
+            extra=read_candles(db,symbol,frame,exit_end,limit=1)
+            if extra and extra[0]["ts"]==exit_start:
+                rows=rows+[extra[0]]
+                retrospective=True
+    return rows,retrospective
+
+def candle_image(db,symbol,frame,as_of,p=None,indicators=(),review_as_of=None):
+    rows,retrospective=trade_candle_window(db,symbol,frame,as_of,p,review_as_of)
     if len(rows)<3 or as_of-(rows[-1]["ts"]+frame)>2*frame:return None
     if p and (not finite(p.get("entry_ts")) or p["entry_ts"]>as_of):return None
-    t0=rows[0]["ts"];t1=max(rows[-1]["ts"]+frame,as_of)
+    t0=rows[0]["ts"];t1=max(rows[-1]["ts"]+frame,as_of+(frame*.6 if p else 0))
     if p and p["entry_ts"]<t0:return None
     evidence=execution_evidence(db,p,as_of) if p else {}
     vals=[r[k] for r in rows for k in ("low","high")]
@@ -242,8 +267,10 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
     if ema:vals.extend(v for v in ema if v is not None)
     name=(p or {}).get("strategy_name") or (p or {}).get("name") or ""
     im,d=canvas(symbol+"  ·  "+tf+(("  ·  "+str(p["side"]).upper()) if p else ""),
-        "Recorded venue-specific completed candles  |  "+uk(as_of)+" UK",name,trade=bool(p))
+        ("Execution zoom · same-venue candles · "+uk(as_of,"%H:%M:%S")+" UK" if p else "Recorded venue-specific completed candles  |  "+uk(as_of)+" UK"),name,trade=bool(p))
     x,y=axis(d,vals,t0,t1,trade=bool(p))
+    if p and closed_at(p,as_of) and retrospective:
+        d.rectangle((x(p["exit_ts"]),TOP,RIGHT,BOTTOM),fill="#202b3c")
     overlays(d,p,as_of,t0,t1,x,y)
     half=max(2,min(11,(RIGHT-LEFT)*frame/max(frame,t1-t0)*.34))
     for r in rows:
@@ -276,7 +303,9 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
         else:lines.append("Paper execution  |  "+str(p.get("account_id",""))[:12]+"  |  no future candles")
     else:lines.extend(["Market chart · completed bars only","No exchange substitution · no trade simulated"])
     lines.append(f"{len(rows)} candles  |  {gaps} discontinuities  |  UK timestamps")
-    if p:trade_footer(d,p,evidence,as_of,f"{len(rows)} completed {tf} candles | {gaps} missing bar intervals | partial candle excluded")
+    if p:
+        note=" | exit bar completed after exit (review only)" if retrospective else " | incomplete candle not drawn"
+        trade_footer(d,p,evidence,as_of,f"{len(rows)} completed {tf} candles | {gaps} missing bar intervals"+note)
     else:footer(d,lines)
     return png(im)
 def lab_image(db,symbol,as_of,p=None):
@@ -341,7 +370,7 @@ def execution_only(db,p,as_of,lab=False):
     text(d,(LEFT,760),"Recorded execution points and planned levels only",28,MUTED,True)
     trade_footer(d,p,evidence,as_of,"No sufficient matching market history at cutoff · no candles drawn")
     return png(im)
-def chart(db,p,lab=False,as_of=None):
+def chart(db,p,lab=False,as_of=None,review_as_of=None):
     as_of=float(as_of if as_of is not None else p.get("exit_ts") or p["entry_ts"])
     if not all(positive(p.get(k)) for k in ("entry","stop","target")):return None
     if p.get("side") not in ("long","short"):return None
@@ -352,7 +381,7 @@ def chart(db,p,lab=False,as_of=None):
     else:
         frame=next((f for f in FRAMES.values() if (as_of-p["entry_ts"])/f<=80),86400)
         for candidate in (f for f in FRAMES.values() if f>=frame):
-            image=candle_image(db,p["symbol"],candidate,as_of,p)
+            image=candle_image(db,p["symbol"],candidate,as_of,p,review_as_of=review_as_of)
             if image:
                 log.info("CHART PRO SOURCE | symbol=%s requested_frame=%s actual_frame=%s",p["symbol"],frame,candidate)
                 return image
