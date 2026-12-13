@@ -109,6 +109,7 @@ def evaluate(snapshot,now):
             level=sequence["level"];stop=sequence["stop"]
         else:
             level=locations[spec["location"]]
+            if spec["location"] in ("val","vah") and daily["vah"]<=daily["val"]:continue
             reaction=c["low"]<=level+tol and c["high"]>=level-tol and sign*(p-level)>=0
             if not reaction or not confirmations[spec["confirmation"]]:continue
             stop=min(c["low"],level)-daily["bucket"] if sign==1 else max(c["high"],level)+daily["bucket"]
