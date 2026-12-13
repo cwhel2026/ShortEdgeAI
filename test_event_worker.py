@@ -69,3 +69,11 @@ def test_sharded_warmup_and_repair_are_disjoint_and_exhaustive():
     assert set.union(*groups)==symbols
     assert sum(map(len,groups))==len(symbols)
     assert shard_symbols(symbols,WorkerShardConfig("single",0,1))==symbols
+
+
+def test_noncritical_maintenance_yields_to_live_backlog_but_snapshot_has_deadline():
+    from event_worker import maintenance_allowed
+    assert maintenance_allowed(999,1000)
+    assert not maintenance_allowed(1000,1000)
+    assert not maintenance_allowed(2000,1000,now=99,deadline=100)
+    assert maintenance_allowed(2000,1000,now=100,deadline=100)
