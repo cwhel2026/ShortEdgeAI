@@ -33,3 +33,22 @@ def test_parallel_account_limits(daily,positions,expected):
         assert balance==pytest.approx(1000-sum(row[0] for row in rows))
     finally:
         verify.db.close()
+
+
+def test_single_and_sharded_topologies_cannot_overlap():
+    from storage import connect
+    from research_partition import WorkerShardConfig,acquire_topology_lock
+    single=WorkerShardConfig("single",0,1)
+    shard0=WorkerShardConfig("shard",0,2)
+    shard1=WorkerShardConfig("shard",1,2)
+    a,b,c=connect(URL),connect(URL),connect(URL)
+    try:
+        assert acquire_topology_lock(a,single)
+        assert not acquire_topology_lock(b,shard0)
+        a.close()
+        assert acquire_topology_lock(b,shard0)
+        assert acquire_topology_lock(c,shard1)
+        a=connect(URL)
+        assert not acquire_topology_lock(a,single)
+    finally:
+        a.close();b.close();c.close()
