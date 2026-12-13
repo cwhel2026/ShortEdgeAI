@@ -146,9 +146,10 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                     # side and fee/mark-liquidation fidelity still unverified.
                     book=snap.get("book")
                     candidate["risk_screen"]=[{"risk_pct":risk,**assess(specs.get(symbol),candidate["side"],
-                        candidate["reference_price"],candidate["stop"],candidate["target"],1000,risk,1000,book,now)}
+                        candidate["reference_price"],candidate["stop"],candidate["target"],1000,risk,1000,book,now,taker_fee=.0006)}
                         for risk in RISK_TIERS]
-                    candidate["execution_block"]="commissioning_unverified_aggressor_fees_and_liquidation"
+                    candidate["fee_assumption"]={"taker":.0006,"source":"Bitunix published VIP0 illustration; not account-specific verification"}
+                    candidate["execution_block"]="commissioning_unverified_aggressor_and_liquidation_model"
                     candidates.append(candidate)
             snapshots.append(snap)
         health={"ts":now,"run_id":run_id,"queue_depth":queue.qsize(),"mode":"commissioning_data_only",
