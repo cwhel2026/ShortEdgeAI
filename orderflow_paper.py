@@ -48,25 +48,63 @@ def fresh_mark(mark,now):
         math.isfinite(mark["nextFundingTime"]) and mark["nextFundingTime"]/1000>now)
 
 def cross_candidates(primary,secondary,now):
-    """A new, explicitly distinct dual-venue hypothesis. Both candidates must
-    match independently at the same closed-bar end, without substituting prices."""
-    from orderflow_clc import evaluate
+    """Independent Binance aggressor confirmation and Bitunix price-only
+    context/location. No Bitunix reported-side metric is an entry predicate."""
+    from orderflow_clc import evaluate,definitions
     if not primary or not secondary or primary["venue"]!="BITUNIX" or secondary["venue"]!="BINANCE":return []
     if primary["symbol"]!=secondary["symbol"] or not secondary.get("aggressor_verified"):return []
     if not primary.get("trade_fresh") or not secondary.get("trade_fresh"):return []
     if not (primary.get("book") or {}).get("fresh") or not fresh_mark(primary.get("mark"),now):return []
     if primary["symbol"] not in MARKETS:return []
-    other={(x["strategy"],x["side"],x["bar_end"]):x for x in evaluate(secondary,now)["matches"]}
+    daily=primary.get("daily")
+    bars=sorted((b for b in primary["closed_bars"] if b["frame"]==60 and b["complete"]),key=lambda b:b["start"])
+    if not daily or len(bars)<3:return []
+    a,b,c=bars[-3:]
+    if not a["end"]==b["start"] or not b["end"]==c["start"] or not 0<=now-c["end"]<=SIGNAL_MAX_AGE:return []
+    regime=primary.get("clc",{}).get("regime")
+    p=c["close"];bucket=daily["bucket"]
+    definitions_by_id={d["id"]:d for d in definitions()}
     result=[]
-    for c in primary.get("clc",{}).get("matches",[]):
-        match=other.get((c["strategy"],c["side"],c["bar_end"]))
-        if not match or not 0<=now-c["bar_end"]<=SIGNAL_MAX_AGE:continue
-        # Do not pass off Bitunix reported-side features as verified aggression.
-        result.append({**c,"base_strategy":c["strategy"],"strategy":version_id(c["strategy"]),
-            "name":c["name"]+" / cross-venue","symbol":primary["symbol"],"venue":"BITUNIX",
-            "policy":POLICY,"observed_ts":now,"segment":primary["segment"],"run_id":primary["run_id"],
-            "contract":primary.get("contract"),"secondary_confirmation":match,
-            "side_semantics":"Bitunix reported side + independently matched Binance aggressor evidence",
+    for confirm in evaluate(secondary,now)["matches"]:
+        spec=definitions_by_id[confirm["strategy"]]
+        if confirm["bar_end"]!=c["end"] or regime not in spec["regimes"]:continue
+        kind=spec["confirmation"];sign=1 if spec["side"]=="long" else -1
+        if kind in ("book_buy","book_sell"):continue
+        sequence=kind in ("sell_sweep_reclaim","buy_sweep_reclaim","trapped_buyers","trapped_sellers")
+        span=max(c["high"]-c["low"],bucket)
+        tol=p*spec["tolerance_bps"]/10000
+        if sequence:
+            level=a["low"] if sign==1 else a["high"]
+            excursion=level-b["low"] if sign==1 else b["high"]-level
+            if excursion<max(bucket,level*spec["min_excursion_bps"]/10000) or b["volume"]<a["volume"]*spec["attempt_volume_ratio"]:continue
+            if sign*(c["close"]-level)<bucket or sign*(c["close"]-b["close"])<=0:continue
+            reclaimed=sign*(b["close"]-level)>=0
+            if reclaimed!=(kind in ("sell_sweep_reclaim","buy_sweep_reclaim")):continue
+            if (sign==1 and c["low"]<b["low"]) or (sign==-1 and c["high"]>b["high"]):continue
+            stop=min(b["low"],c["low"],level)-bucket if sign==1 else max(b["high"],c["high"],level)+bucket
+        else:
+            locations={k:daily[k] for k in ("val","vah","poc","vwap")}
+            locations.update(swing_low=min(a["low"],b["low"]),swing_high=max(a["high"],b["high"]))
+            level=locations[spec["location"]]
+            if spec["location"] in ("val","vah") and daily["vah"]<=daily["val"]:continue
+            if not (c["low"]<=level+tol and c["high"]>=level-tol and sign*(p-level)>=0):continue
+            if kind=="seller_absorption" and p<c["low"]+.65*span:continue
+            if kind=="buyer_absorption" and p>c["high"]-.65*span:continue
+            if kind=="bullish_divergence" and not (c["low"]<b["low"] and p>c["low"]+.5*span):continue
+            if kind=="bearish_divergence" and not (c["high"]>b["high"] and p<c["high"]-.5*span):continue
+            stop=min(c["low"],level)-bucket if sign==1 else max(c["high"],level)+bucket
+        target=p+sign*abs(p-stop)*spec["reward_risk"]
+        if min(stop,target)<=0 or sign*(p-stop)<=0:continue
+        result.append({"base_strategy":spec["id"],"strategy":version_id(spec["id"]),
+            "name":spec["name"]+" / cross-venue","symbol":primary["symbol"],"venue":"BITUNIX",
+            "side":spec["side"],"style":spec["style"],"policy":POLICY,"observed_ts":now,"bar_end":c["end"],
+            "segment":primary["segment"],"run_id":primary["run_id"],"contract":primary.get("contract"),
+            "context":{"regime":regime,"sessions":primary["sessions"],"source":"BITUNIX_PRICE"},
+            "location":{"type":spec["location"],"price":level,"source":"BITUNIX_PRICE","tolerance":tol},
+            "confirmation":{"type":kind,"source":"BINANCE","aggressor_verified":True},
+            "primary_price_evidence":{"bars":[{k:x[k] for k in ("start","end","high","low","close","volume")} for x in (a,b,c)],"profile_bucket":bucket},
+            "secondary_confirmation":confirm,"reference_price":p,"stop":stop,"target":target,
+            "side_semantics":"Bitunix price geometry only; Binance independent aggressor confirmation",
             "state":"provisional_cross_venue_candidate"})
     return result
 
@@ -158,6 +196,7 @@ def advance(db,observations,now,enabled):
                 if t>p["expires_at"]:reject(db,p,t,"signal_expired");continue
                 if e["kind"]!="book" or t<p["queued_at"]+ENTRY_LATENCY:continue
                 book=e["book"]
+                if book["ts"]<p["queued_at"]:continue
                 if not fresh_mark(mark,t) or not 0<=t-book["ts"]<=BOOK_MAX_AGE:reject(db,p,t,"stale_mark_or_book");continue
                 if mark["nextFundingTime"]/1000-t<=60:reject(db,p,t,"funding_boundary_too_close");continue
                 sign=1 if p["side"]=="long" else -1
