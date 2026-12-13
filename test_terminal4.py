@@ -21,7 +21,7 @@ def test_priority_dedup_restart_and_separate_chart_lane(db):
         low=enqueue(db,"owner","paper","one","test",priority=5,now=100)
         assert low==enqueue(db,"owner","paper","one","duplicate",priority=5,now=101)
         high=enqueue(db,"owner","live","two","live",priority=0,now=100)
-        photo=enqueue(db,"owner","charts","three","",priority=1,now=100)
+        photo=enqueue(db,"owner","manual_chart","three","",priority=1,now=100)
     assert claim(db,102)["id"]==high
     assert claim(db,102,chart_lane=True)["id"]==photo
     assert claim(db,103)["id"]==low
