@@ -155,3 +155,10 @@ def test_native_public_evidence_queries_on_postgres():
         assert record_settlements(l.db,"SETTLEUSDT",[event],120,160)["inserted"]==0
         assert read_summary(l.db)["sample_records"]>=1
     finally:l.db.close()
+
+
+def test_combined_postgres_mark_checkpoint_atomic_and_monotonic():
+    from test_research_checkpoint import exercise_marks
+    ledger=UniversalLedger(URL)
+    try:exercise_marks(ledger,"BINANCE:CI-"+uuid.uuid4().hex)
+    finally:ledger.db.close()
