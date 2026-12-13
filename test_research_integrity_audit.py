@@ -76,3 +76,26 @@ def test_persisted_origin_and_audit_panel_without_ledger_rewrite(tmp_path):
     assert Image.open(io.BytesIO(augmented)).height==1790
     assert db.execute("SELECT realized FROM research_positions").fetchone()[0]==p["realized"]
     db.close()
+
+
+def test_indicator_warmup_source_history_is_explicit():
+    from features import Features
+    f=Features()
+    row={"ts":60,"symbol":"MEXC:PORTALUSDT","open":100.,"high":103.,"low":99.,"close":102.,"volume":5.}
+    f.warm("BINANCE:PORTALUSDT",60,[row],120)
+    assert f.source_history[("BINANCE:PORTALUSDT",60)]=={"MEXC:PORTALUSDT"}
+
+def test_audit_summary_never_counts_disputed_trade_as_matched(tmp_path):
+    db=connect(str(tmp_path/"summary.sqlite"));ensure(db)
+    db.execute("CREATE TABLE research_positions(id TEXT PRIMARY KEY,account_id TEXT,symbol TEXT,exit_ts REAL,realized REAL)")
+    for id,pnl in (("matched",10.),("disputed",-50.),("unaudited",100.)):
+        db.execute("INSERT INTO research_positions VALUES(?,?,?,?,?)",(id,"a","BINANCE:PORTALUSDT",1800,pnl))
+    for id in ("matched","disputed"):
+        for leg in ("entry","exit"):
+            status="disputed" if id=="disputed" and leg=="exit" else "matched_observation"
+            db.execute("INSERT INTO research_fill_audit VALUES(?,?,?,?,?,?)",(id,leg,status,1900,1,"{}"))
+    db.commit()
+    s=summary(db)
+    assert s["closed_trade_count"]==3 and s["both_observations_matched"]=={"closed":1,"pnl":10.}
+    assert db.execute("SELECT SUM(realized) FROM research_positions").fetchone()[0]==60.
+    db.close()
