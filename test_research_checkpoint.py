@@ -38,3 +38,35 @@ def test_exit_health_distinguishes_no_trigger_from_stale_and_unhandled_trigger(t
         assert h["stale_or_invalid"]==1 and h["missing"]==1
         assert h["recent_closed"]==0
     finally:l.db.close()
+
+
+def exercise_combined_checkpoint(path,symbol):
+    from dynamic import DynamicWorker
+    from research_continuity import Coverage
+    from research_checkpoint import flush_price_and_continuity
+    import pytest
+    worker=DynamicWorker(path,buffered=True)
+    db=worker.db
+    coverage=Coverage(db)
+    try:
+        worker.dirty_prices[symbol]=(100,10)
+        coverage.observe(symbol,"100",100)
+        original=coverage.write_checkpoint
+        def fail():
+            original()
+            raise RuntimeError("injected checkpoint failure")
+        coverage.write_checkpoint=fail
+        with pytest.raises(RuntimeError,match="injected"):
+            flush_price_and_continuity(worker,coverage)
+        assert db.execute("SELECT ts FROM research_prices WHERE symbol=?",(symbol,)).fetchone() is None
+        assert db.execute("SELECT last_id FROM research_sequence_intervals WHERE symbol=?",(symbol,)).fetchone() is None
+        assert worker.dirty_prices and coverage.dirty
+        coverage.write_checkpoint=original
+        flush_price_and_continuity(worker,coverage)
+        assert db.execute("SELECT ts FROM research_prices WHERE symbol=?",(symbol,)).fetchone()[0]==100
+        assert db.execute("SELECT last_id FROM research_sequence_intervals WHERE symbol=?",(symbol,)).fetchone()[0]==100
+        assert not worker.dirty_prices and not coverage.dirty
+    finally:db.close()
+
+def test_combined_checkpoint_retries_both_buffers_after_rollback(tmp_path):
+    exercise_combined_checkpoint(tmp_path/"combined.db","BINANCE:COMBINED")

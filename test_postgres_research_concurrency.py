@@ -162,3 +162,8 @@ def test_combined_postgres_mark_checkpoint_atomic_and_monotonic():
     ledger=UniversalLedger(URL)
     try:exercise_marks(ledger,"BINANCE:CI-"+uuid.uuid4().hex)
     finally:ledger.db.close()
+
+
+def test_combined_price_continuity_checkpoint_rollback_postgres():
+    from test_research_checkpoint import exercise_combined_checkpoint
+    exercise_combined_checkpoint(URL,"BINANCE:COMBINED-"+uuid.uuid4().hex)

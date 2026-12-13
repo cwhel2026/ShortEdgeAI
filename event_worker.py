@@ -587,10 +587,10 @@ def main():
                         count+=1
                 timings["execute"]+=time.monotonic()-started
                 started=time.monotonic()
+                from research_checkpoint import flush_price_and_continuity
                 for stage,flush in (("checkpoint_legacy",worker.flush),
-                                    ("checkpoint_prices",dynamic.flush_prices),
-                                    ("checkpoint_indicators",features.flush_indicators),
-                                    ("checkpoint_continuity",continuity.flush)):
+                                    ("checkpoint_prices_continuity",lambda:flush_price_and_continuity(dynamic,continuity)),
+                                    ("checkpoint_indicators",features.flush_indicators)):
                     checkpoint_started=time.monotonic()
                     flush()
                     latency.observe(stage,(time.monotonic()-checkpoint_started)*1000)

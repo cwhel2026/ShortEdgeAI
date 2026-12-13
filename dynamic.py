@@ -165,24 +165,29 @@ class DynamicWorker:
         from native_paper import ensure as ensure_native
         ensure_native(self.db)
         self.db.commit()
-    def flush_prices(self):
-        if not self.dirty_prices and not self.dirty_clocks and not self.dirty_excursions: return
-        with self.db:
-            from research_position_excursions import write_excursions
-            write_excursions(self.db,self.dirty_excursions)
-            rows=sorted(self.dirty_prices.items())
-            for start in range(0,len(rows),250):
-                chunk=rows[start:start+250]
-                from research_checkpoint import write_marks
-                write_marks(self.db,chunk)
-            clocks=sorted(self.dirty_clocks.items())
-            for start in range(0,len(clocks),250):
-                chunk=clocks[start:start+250]
-                self.db.execute("INSERT INTO dynamic_signal_clock VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts WHERE excluded.bar_ts>dynamic_signal_clock.bar_ts",tuple(v for (account,symbol),ts in chunk for v in (account,symbol,ts)))
+    def write_price_checkpoint(self):
+        """Write pending state in the caller's transaction; do not clear buffers."""
+        from research_position_excursions import write_excursions
+        write_excursions(self.db,self.dirty_excursions)
+        rows=sorted(self.dirty_prices.items())
+        for start in range(0,len(rows),250):
+            chunk=rows[start:start+250]
+            from research_checkpoint import write_marks
+            write_marks(self.db,chunk)
+        clocks=sorted(self.dirty_clocks.items())
+        for start in range(0,len(clocks),250):
+            chunk=clocks[start:start+250]
+            self.db.execute("INSERT INTO dynamic_signal_clock VALUES "+",".join(["(?,?,?)"]*len(chunk))+" ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts WHERE excluded.bar_ts>dynamic_signal_clock.bar_ts",tuple(v for (account,symbol),ts in chunk for v in (account,symbol,ts)))
+    def clear_price_checkpoint(self):
         self.dirty_excursions.clear()
         self.dirty_clocks.clear()
         self.dirty_prices.clear()
         self.flush_at=time.monotonic()
+    def flush_prices(self):
+        if not self.dirty_prices and not self.dirty_clocks and not self.dirty_excursions:return
+        with self.db:
+            self.write_price_checkpoint()
+        self.clear_price_checkpoint()
     def positions(self,symbol):
         if not self.buffered or symbol not in self.open_cache:
             rows=self.db.execute("""

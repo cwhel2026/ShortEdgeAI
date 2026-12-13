@@ -48,3 +48,20 @@ def exit_health(db,now,worker_id=0,worker_count=1):
     for row in db.execute("SELECT symbol,COUNT(*) FROM research_positions WHERE exit_ts>=? AND exit_ts<=? GROUP BY symbol",(now-3600,now)):
         if worker_count==1 or partition_for_symbol(row[0],worker_count)==worker_id:counts["recent_closed"]+=row[1]
     return {**counts,"venues":venues,"problem_sample":problems,"note":"Current persisted mark only; not evidence of all intratrade prices."}
+
+
+def flush_price_and_continuity(dynamic,coverage):
+    """Commit marks and accepted sequence intervals together.
+
+    Buffers remain intact if either write or COMMIT fails. The caller must
+    not acknowledge stream events until this and other checkpoints succeed.
+    """
+    if dynamic.db is not coverage.db:
+        raise ValueError("Shared database connection required")
+    if not (dynamic.dirty_prices or dynamic.dirty_clocks or dynamic.dirty_excursions or coverage.dirty):
+        return
+    with dynamic.db:
+        dynamic.write_price_checkpoint()
+        coverage.write_checkpoint()
+    dynamic.clear_price_checkpoint()
+    coverage.dirty.clear()
