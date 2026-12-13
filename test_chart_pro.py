@@ -153,3 +153,13 @@ def test_stop_overrun_distinct_from_model_slippage_and_evidence_cutoff(db):
     assert execution_evidence(db,{**p,"symbol":"BINANCE:TNSRUSDT"},1800)=={}
     short={**p,"side":"short","stop":100,"exit_price":101}
     assert stop_metrics(short,{"exit":{"observed_price":100.5}},1800)["stop_overrun_pct"]==1
+
+
+def test_original_entry_button_refreshes_closed_trade(db):
+    db.execute("CREATE TABLE research_positions(id TEXT PRIMARY KEY,symbol TEXT,exit_ts REAL,exit_price REAL,realized REAL)")
+    db.execute("INSERT INTO research_positions VALUES(?,?,?,?,?)",("recorded","BINANCE:BTCUSDT",1800,99,-5));db.commit()
+    p={"trade":{"id":"recorded","symbol":"BINANCE:BTCUSDT","side":"long","entry_ts":1700,"entry":100,"stop":99,"target":102},"kind":"entry","reply_to":42}
+    identifier=chart_pro.request_trade(db,"owner","original",p,now=1900)
+    row=db.execute("SELECT payload FROM terminal_outbox WHERE id=?",(identifier,)).fetchone()
+    payload=json.loads(row[0])
+    assert payload["as_of"]==1800 and payload["trade"]["exit_price"]==99 and payload["reply_to"]==42
