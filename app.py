@@ -150,6 +150,24 @@ def orderflow_history(symbol:str,venue:str="BITUNIX",limit:int=240):
         return {"rows":store.history(symbol,venue,limit)}
     finally: store.close()
 
+@app.get("/research/orderflow/paper")
+def orderflow_paper_status(limit:int=100,sort:str="return",order:str="desc",minimum:int=0):
+    from orderflow_store import Store
+    if not 1<=limit<=200 or sort not in ("return","win","pf","closed","risk","pnl") or order not in ("asc","desc") or minimum not in (0,10,25,50,100):
+        raise HTTPException(422,"Invalid paper ranking options")
+    store=Store(os.environ.get("DATABASE_URL") or os.environ.get("PAPER_DB","paper.sqlite"))
+    try:
+        result=store.paper(limit)
+        keys={"return":"balance","win":"win_rate","pf":"profit_factor","closed":"closed","risk":"risk","pnl":"net_closed_pnl"}
+        def rank(a):
+            v=a.get(keys[sort])
+            # Quarantined or open account balances are not resolved returns.
+            if sort=="return" and (a["open"] or a["uncertain"]):v=None
+            return (v is None,0 if v is None else v if order=="asc" else -v,a["id"])
+        result["accounts"]=sorted((a for a in result["accounts"] if a["closed"]>=minimum),key=rank)
+        return result
+    finally:store.close()
+
 @app.get("/research/orderflow/strategies")
 def orderflow_strategies():
     from orderflow_clc import definitions

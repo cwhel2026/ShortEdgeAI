@@ -17,6 +17,10 @@ from orderflow_core import MARKETS,VENUES,Market,parse
 from orderflow_clc import evaluate
 from orderflow_risk import contract,assess,RISK_TIERS
 from orderflow_store import Store,encode
+from orderflow_paper import cross_candidates,MARK_MAX_AGE
+
+def paper_enabled():
+    return os.getenv("OFLAB_PAPER_ENABLED","false").lower()=="true"
 
 log=logging.getLogger("orderflow")
 BASE="https://fapi.bitunix.com/api/v1/futures"
@@ -45,6 +49,42 @@ async def funding_observation(client,symbol):
     if not all(math.isfinite(v) for v in mark.values()) or min(mark["markPrice"],mark["indexPrice"])<=0:
         raise ValueError("Invalid funding values")
     return {**mark,"observed_ts":time.time(),"source":"BITUNIX_FUNDING_REST"}
+
+async def mark_sampler(queue,stop):
+    """Sample documented mark prices for only four contracts. Funding metadata
+    has its own timestamp; neither REST response has exchange observation time."""
+    from orderflow_core import timestamp
+    funding={};refresh_at=0.
+    async with httpx.AsyncClient(timeout=2) as client:
+        while not stop.is_set():
+            started=time.monotonic()
+            try:
+                if started>=refresh_at:
+                    rows=await get_data(client,"/market/funding_rate/batch",{})
+                    observed=time.time()
+                    updated={}
+                    for row in rows:
+                        if row.get("symbol") not in MARKETS:continue
+                        mark={k:float(row[k]) for k in ("indexPrice","fundingRate")}
+                        mark["nextFundingTime"]=timestamp(row["nextFundingTime"])*1000
+                        if all(math.isfinite(v) for v in mark.values()) and mark["indexPrice"]>0:
+                            updated[row["symbol"]]={**mark,"funding_observed_ts":observed}
+                    funding=updated;refresh_at=started+10
+                sent=time.monotonic()
+                rows=await get_data(client,"/market/tickers",{"symbols":",".join(MARKETS)})
+                received=time.time()
+                if time.monotonic()-sent>1.5:raise ValueError("Slow mark sample")
+                for row in rows:
+                    s=row.get("symbol")
+                    if s not in MARKETS or s not in funding:continue
+                    price=float(row["markPrice"])
+                    if not math.isfinite(price) or price<=0:continue
+                    await put(queue,{"kind":"mark","symbol":s,"data":{**funding[s],"markPrice":price,
+                        "observed_ts":received,"source":"BITUNIX_TICKER_REST"}})
+            except asyncio.CancelledError:raise
+            except Exception as exc:log.warning("OFLAB MARK SAMPLE FAILED | type=%s",type(exc).__name__)
+            try:await asyncio.wait_for(stop.wait(),max(.1,1-(time.monotonic()-started)))
+            except TimeoutError:pass
 
 async def load_specs(client):
     rows=await get_data(client,"/market/trading_pairs",{"symbols":",".join(MARKETS)})
@@ -134,23 +174,16 @@ async def metadata(queue,stop):
                 log.warning("OFLAB BINANCE PRECISION FAILED | type=%s",type(exc).__name__)
             # Mark/index/funding from official public endpoint. Observation age
             # explicitly included; not treated as a tick-level liquidation feed.
-            for _ in range(12):
-                if stop.is_set():return
-                for s in MARKETS:
-                    try:
-                        mark=await funding_observation(client,s)
-                        await put(queue,{"kind":"mark","symbol":s,"data":mark})
-                    except Exception as exc:log.warning("OFLAB MARK FAILED | market=%s type=%s",s,type(exc).__name__)
-                try:await asyncio.wait_for(stop.wait(),10)
-                except TimeoutError:pass
+            try:await asyncio.wait_for(stop.wait(),120)
+            except TimeoutError:pass
 
 async def worker(queue,stop,store,executor,markets,specs,run_id):
     loop=asyncio.get_running_loop()
-    events=[];profiles=[];marks={};stream_marks={};last_flush=last_history=last_report=last_prune=time.monotonic()
-    prev_counts={};evaluated=0;accepted=0;received=0;last_candidates={}
+    events=[];profiles=[];marks={};stream_marks={};paper_obs=[];last_flush=last_history=last_report=last_prune=time.monotonic()
+    prev_counts={};ledger_counts={};evaluated=0;accepted=0;received=0;last_candidates={}
     raw_hours=int(os.getenv("OFLAB_RAW_RETENTION_HOURS","6"))
     async def flush():
-        nonlocal events,profiles,last_flush,last_history,last_prune,last_report,evaluated,accepted,received
+        nonlocal events,profiles,paper_obs,ledger_counts,last_flush,last_history,last_prune,last_report,evaluated,accepted,received
         now=time.time();mono=time.monotonic()
         snapshots=[];candidates=[]
         for (venue,symbol),market in markets.items():
@@ -177,23 +210,33 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                     candidate["execution_block"]="commissioning_unverified_aggressor_and_liquidation_model"
                     candidates.append(candidate)
             snapshots.append(snap)
-        health={"ts":now,"run_id":run_id,"queue_depth":queue.qsize(),"mode":"commissioning_data_only",
-            "paper_orders_enabled":False,"real_orders_enabled":False,"markets":len(markets),"expected_markets":8,
+        by_key={(s["venue"],s["symbol"]):s for s in snapshots}
+        enabled=paper_enabled()
+        paper_candidates=[]
+        if enabled and queue.qsize()<500:
+            for symbol in MARKETS:
+                paper_candidates.extend(cross_candidates(by_key.get(("BITUNIX",symbol)),by_key.get(("BINANCE",symbol)),now))
+        health={"ts":now,"run_id":run_id,"queue_depth":queue.qsize(),"mode":"provisional_paper" if enabled else "commissioning_data_only",
+            "paper_orders_enabled":enabled,"real_orders_enabled":False,"markets":len(markets),"expected_markets":8,
             "fresh_trades":sum(s["trade_fresh"] for s in snapshots),"fresh_books":sum(bool(s.get("book") and s["book"]["fresh"]) for s in snapshots),
-            "candidates_written":len(candidates),"evaluation_checks":evaluated,
+            "fresh_marks":sum(bool(s.get("mark") and 0<=now-s["mark"]["observed_ts"]<=MARK_MAX_AGE) for s in snapshots if s["venue"]=="BITUNIX"),
+            "candidates_written":len(candidates),"paper_candidate_checks":len(paper_candidates),"evaluation_checks":evaluated,
             "raw_retention_hours":raw_hours}
         history=mono-last_history>=15
         # One worker owns one DB connection, with bounded statement timeouts.
-        await asyncio.wait_for(loop.run_in_executor(executor,store.write,snapshots,events,candidates,profiles,health,history),timeout=25)
-        events=[];profiles=[];last_flush=mono
+        counts=await asyncio.wait_for(loop.run_in_executor(executor,store.write,snapshots,events,candidates,profiles,health,history,paper_obs,paper_candidates),timeout=25)
+        if counts!=ledger_counts:
+            log.info("OFLAB PAPER COMMITTED | states=%s",counts)
+            ledger_counts=counts
+        events=[];profiles=[];paper_obs=[];last_flush=mono
         if history:last_history=mono
         if mono-last_prune>=60:
             await asyncio.wait_for(loop.run_in_executor(executor,store.prune,now,raw_hours),timeout=20)
             last_prune=mono
         if mono-last_report>=60:
             elapsed=mono-last_report
-            log.info("OFLAB HEALTH | fresh=%d/%d books=%d/4 queue=%d events_per_s=%.1f accepted=%d evaluations=%d mode=commissioning",
-                     health["fresh_trades"],8,health["fresh_books"],queue.qsize(),received/elapsed,accepted,evaluated)
+            log.info("OFLAB HEALTH | fresh=%d/%d books=%d/4 marks=%d/4 queue=%d events_per_s=%.1f accepted=%d evaluations=%d mode=%s",
+                     health["fresh_trades"],8,health["fresh_books"],health["fresh_marks"],queue.qsize(),received/elapsed,accepted,evaluated,health["mode"])
             for snap in snapshots:
                 log.info("OFLAB MARKET | venue=%s symbol=%s fresh=%s age=%s received=%d segment=%d gaps=%d",
                          snap["venue"],snap["symbol"],snap["trade_fresh"],
@@ -210,10 +253,13 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                 if e["kind"]=="reset":
                     for (v,s),m in markets.items():
                         if v==e["venue"]:m.reset(e["reason"])
-                    if e["venue"]=="BITUNIX":stream_marks.clear()
+                    if e["venue"]=="BITUNIX":
+                        stream_marks.clear();marks.clear()
+                        paper_obs.append({"kind":"gap","venue":"BITUNIX","received":time.time(),"run_id":run_id})
                 elif e["kind"]=="invalid_channel":
                     m=markets.get((e["venue"],e["symbol"]))
                     if m:
+                        if e["venue"]=="BITUNIX":paper_obs.append({"kind":"gap","venue":"BITUNIX","symbol":e["symbol"],"received":time.time(),"run_id":run_id})
                         if e["channel"]=="depth_book15":m.book=None
                         elif e["channel"]=="price":stream_marks.pop(e["symbol"],None)
                         else:m.reset("invalid_trade_message")
@@ -222,8 +268,13 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                     for s,x in e["data"].items():
                         key=("BITUNIX",s)
                         bucket=x["price_step"]*10
-                        if key not in markets or markets[key].bucket!=bucket:markets[key]=Market(*key,bucket)
-                elif e["kind"]=="mark":marks[e["symbol"]]=e["data"]
+                        if key not in markets or markets[key].bucket!=bucket:
+                            if key in markets:paper_obs.append({"kind":"gap","venue":"BITUNIX","symbol":s,"received":time.time(),"run_id":run_id})
+                            markets[key]=Market(*key,bucket)
+                elif e["kind"]=="mark":
+                    marks[e["symbol"]]=e["data"]
+                    m=markets.get(("BITUNIX",e["symbol"]))
+                    if m:paper_obs.append({"kind":"mark","venue":"BITUNIX","symbol":e["symbol"],"received":e["data"]["observed_ts"],"run_id":run_id,"segment":m.segment,"mark":e["data"]})
                 elif e["kind"]=="stream_price":
                     if 0<=e["received"]-e["ts"]<=10:stream_marks[e["symbol"]]=e
                 elif e["kind"]=="binance_specs":
@@ -233,9 +284,15 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                 else:
                     m=markets.get((e["venue"],e["symbol"]))
                     if m:
-                        prior=m.day;previous=m.daily
-                        if m.ingest(e,e["received"]):
+                        prior=m.day;previous=m.daily;segment=m.segment
+                        valid=m.ingest(e,e["received"])
+                        if e["venue"]=="BITUNIX" and (segment!=m.segment or (e["kind"]=="book" and not valid)):
+                            paper_obs.append({"kind":"gap","venue":"BITUNIX","symbol":m.symbol,"received":e["received"],"run_id":run_id})
+                        if valid:
                             accepted+=1
+                            if e["kind"]=="book" and m.venue=="BITUNIX" and m.book:
+                                b=m.book;bid=b["bids"][0][0];ask=b["asks"][0][0]
+                                paper_obs.append({"kind":"book","venue":"BITUNIX","symbol":m.symbol,"received":e["received"],"run_id":run_id,"segment":m.segment,"mark":marks.get(m.symbol),"book":{**b,"spread_bps":10000*(ask-bid)/((ask+bid)/2)}})
                             if e["kind"]=="trade":
                                 events.append(e)
                                 if prior is not None and prior!=m.day and previous:
@@ -244,10 +301,12 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                                         "profile":previous.summary(True)})
             except (KeyError,TypeError,ValueError,OverflowError):
                 m=markets.get((e.get("venue"),e.get("symbol")))
-                if m:m.reset("invalid_event")
+                if m:
+                    m.reset("invalid_event")
+                    if m.venue=="BITUNIX":paper_obs.append({"kind":"gap","venue":"BITUNIX","symbol":m.symbol,"received":time.time(),"run_id":run_id})
                 log.warning("OFLAB INVALID EVENT | venue=%s symbol=%s",e.get("venue"),e.get("symbol"))
             finally:queue.task_done()
-        if len(events)>=MAX_BATCH or time.monotonic()-last_flush>=FLUSH_SECONDS:await flush()
+        if len(events)>=MAX_BATCH or len(paper_obs)>=MAX_BATCH or time.monotonic()-last_flush>=(2 if paper_enabled() else FLUSH_SECONDS):await flush()
     await flush()
 
 async def main():
@@ -273,14 +332,14 @@ async def main():
         for s,x in specs.items():markets[("BITUNIX",s)]=Market("BITUNIX",s,x["price_step"]*10)
         run_id=uuid.uuid4().hex
         log.info("OFLAB START | run=%s paper_only=true mode=commissioning markets=%s",run_id[:12],",".join(MARKETS))
-        tasks=[asyncio.create_task(feed(v,queue,stop)) for v in VENUES]+[asyncio.create_task(metadata(queue,stop))]
+        tasks=[asyncio.create_task(feed(v,queue,stop)) for v in VENUES]+[asyncio.create_task(metadata(queue,stop)),asyncio.create_task(mark_sampler(queue,stop))]
         writer=asyncio.create_task(worker(queue,stop,store,executor,markets,specs,run_id));tasks.append(writer)
         stop_task=asyncio.create_task(stop.wait());tasks.append(stop_task)
         done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
         for task in done:task.result()
         stop.set()
-        for task in tasks[:3]:task.cancel()
-        await asyncio.gather(*tasks[:3],return_exceptions=True)
+        for task in tasks[:4]:task.cancel()
+        await asyncio.gather(*tasks[:4],return_exceptions=True)
         await asyncio.wait_for(writer,30)
     finally:
         for t in tasks:
