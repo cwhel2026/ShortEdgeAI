@@ -111,6 +111,10 @@ class UniversalLedger:
                     self._log_rejection(account,"liquidation_distance")
                     return False
                 qty=config.get("risk_pct",.05)*a["balance"]/risk_per_unit
+                from native_paper import is_native
+                if is_native(self.db,account) and (not symbol.startswith("BITUNIX:") or not price_evidence or not price_evidence.get("native_policy")):
+                    self._log_rejection(account,"native_paper_only")
+                    return False
                 if price_evidence and price_evidence.get("native_policy"):
                     from native_paper import size_guard
                     qty=size_guard(price_evidence.get("native_contract"),price_evidence.get("book"),side,qty,price,stop,leverage,symbol,ts,price_evidence["price"])
