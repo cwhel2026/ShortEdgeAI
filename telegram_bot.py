@@ -6,7 +6,7 @@ import secrets
 import httpx
 from concurrent.futures import ThreadPoolExecutor
 
-COMMANDS={"/today":"/research/leaderboard","/status":"/system/worker","/leaderboard":"/research/leaderboard","/strategies":"/research/leaderboard","/shorts":"/research/leaderboard","/shortleaderboard":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/top5live":"/research/leaderboard/recreate-top5","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate","/snipergenerate":"/research/pump-swing/generate"}
+COMMANDS={"/today":"/research/leaderboard","/status":"/system/worker","/leaderboard":"/research/leaderboard?sort=return&order=desc&status=current&outcome=profitable","/strategies":"/research/leaderboard","/shorts":"/research/leaderboard","/shortleaderboard":"/research/leaderboard","/pumpwatch":"/research/pump-swing/candidates","/pumpleaderboard":"/research/leaderboard?reverse_only=false","/reverseleaderboard":"/research/leaderboard?reverse_only=true","/top5live":"/research/leaderboard/recreate-top5","/accounts":"/research/equity","/data":"/research/data/coverage","/markets":"/market/tickers","/batches":"/research/batches","/generate":"/research/generate","/pumpgenerate":"/research/pump-swing/generate","/snipergenerate":"/research/pump-swing/generate"}
 HELP="Short Edge AI | Paper research\n/status - collector health\n/leaderboard - strategy rankings\n/accounts - paper accounts\n/data - data coverage\n/markets - market count\n/batches - generation history\n/generate - generate up to 20 strategies (API costs apply)"
 
 MENU="⚡ TRADEHUB 2.0\n────────────\nSHORT EDGE AI  |  CONTROL CENTRE\n\n📊 Research — rankings, paper accounts & reversals\n🎯 Market watch — pump swing candidates\n🧠 Strategy lab — research history\n🔴 Live account — exchange & strategy controls\n📡 System — operational diagnostics\n\nChoose a section below."
@@ -105,7 +105,11 @@ def format_result(cmd,d):
     if cmd=="/markets": return f"Bitunix markets: {d['count']}"
     if cmd in ("/leaderboard","/reverseleaderboard"):
         lines=[]
-        for i,x in enumerate(d["strategies"][:10],1):
+        rows=d["strategies"]
+        if cmd=="/leaderboard":
+            from leaderboard_sort import rank_rows
+            rows=rank_rows(rows,outcome="profitable")
+        for i,x in enumerate(rows[:10],1):
             m=x["metrics"]
             account=x.get("account")
             balance=f"${account['balance']:.2f}" if account else "Pending"
@@ -114,8 +118,8 @@ def format_result(cmd,d):
             status = "Retired" if x.get("retirement") else "Paused" if x.get("paused") else ""
             if cmd=="/reverseleaderboard" and not status:
                 status=(x.get("scanner_reason") or "awaiting worker confirmation").replace("_"," ").capitalize()
-            lines.append(f"#{x.get('rank',i)} | {x['name']}\nBalance: {balance} ({change})\nClosed: {m['closed']} · Open: {m['open']}"+(f" · {status}" if status else ""))
-        return "\n\n".join(lines) or ("No reversed strategies yet." if cmd=="/reverseleaderboard" else "No strategies yet.")
+            lines.append(f"#{i if cmd=='/leaderboard' else x.get('rank',i)} | {x['name']}\nBalance: {balance} ({change})\nClosed: {m['closed']} · Open: {m['open']}"+(f" · {status}" if status else ""))
+        return "\n\n".join(lines) or ("No reversed strategies yet." if cmd=="/reverseleaderboard" else "No profitable current strategies with closed trades yet. Losing and untested strategies remain in the full results.")
     if cmd=="/accounts":
         return "\n".join(f"{x['id'][:10]} · ${x['balance']:.2f} · {x['open_positions']} open" for x in d["accounts"][:10]) or "No paper accounts yet."
     return "\n".join(f"{x['day']}: {x['status']}" for x in d["runs"][-15:]) or "No generation runs yet."
@@ -789,7 +793,7 @@ def poll():
                         tg("sendMessage",{"chat_id":owner,"text":reply[:3900],"link_preview_options":{"is_disabled":True},"reply_markup":keyboard})
                         continue
                     # Owner-only sortable leaderboard menu. Plain commands remain supported.
-                    from leaderboard_sort import SORTS,SCOPES
+                    from leaderboard_sort import SORTS,SCOPES,OUTCOMES
                     if raw.startswith("🏆 Sort: ") or raw.startswith("/rank ") or raw.startswith("Rank: "):
                         try:
                             fields=raw.split()[1:] if raw.startswith("/rank ") else raw.split(": ",1)[1].split()
@@ -798,14 +802,15 @@ def poll():
                             order=fields[2] if len(fields)>2 else "desc"
                             minimum=int(fields[3]) if len(fields)>3 else 0
                             page=max(1,int(fields[4])) if len(fields)>4 else 1
-                            if scope not in SCOPES or sort not in SORTS or order not in ("asc","desc") or minimum not in (0,10,25,50,100):
+                            outcome=fields[5] if len(fields)>5 else "profitable"
+                            if scope not in SCOPES or sort not in SORTS or order not in ("asc","desc") or minimum not in (0,10,25,50,100) or outcome not in OUTCOMES:
                                 raise ValueError("Invalid ranking selection")
-                            response=client.get(base+"/research/leaderboard",headers=auth,params={"sort":sort,"scope":scope,"order":order,"minimum":minimum,"status":"current"})
+                            response=client.get(base+"/research/leaderboard",headers=auth,params={"sort":sort,"scope":scope,"order":order,"minimum":minimum,"status":"current","outcome":outcome})
                             response.raise_for_status()
                             rows=response.json()["strategies"]
                             pages=max(1,(len(rows)+7)//8); page=min(page,pages)
                             shown=rows[(page-1)*8:page*8]
-                            lines=[f"🏆 {scope.upper()} LEADERBOARD",f"{SORTS[sort]} · {'highest' if order=='desc' else 'lowest'} first · {minimum}+ closed","Current non-retired paper accounts · before funding",f"Page {page}/{pages} · {len(rows)} strategies",""]
+                            lines=[f"🏆 {scope.upper()} LEADERBOARD",f"{SORTS[sort]} · {'highest' if order=='desc' else 'lowest'} first · {minimum}+ closed",f"Current non-retired paper accounts · {outcome} · before funding",f"Page {page}/{pages} · {len(rows)} strategies",""]
                             for x in shown:
                                 a=x.get("account") or {}; m=x["metrics"]
                                 lines.extend([f"#{x['display_rank']} | {x['name']}",f"ID {x['id'][:12]} · ${a['balance']:.2f} ({x['account_return_pct']:+.2f}%)",
@@ -817,11 +822,12 @@ def poll():
                                 for i,x in reversed(list(enumerate(shown))):
                                     v=x["metrics"].get(METRICS[sort]); lines.insert(5+6*i+5,SORTS[sort]+": "+("Unavailable" if v is None else f"${v:+.2f}"))
                             if not shown: lines.append("No strategies match this filter.")
-                            def rank_label(s=scope,k=sort,o=order,n=minimum,p=1):
-                                return f"Rank: {s} {k} {o} {n} {p}"
+                            def rank_label(s=scope,k=sort,o=order,n=minimum,p=1,f=outcome):
+                                return f"Rank: {s} {k} {o} {n} {p} {f}"
                             keys=[[rank_label(k=k) for k in group] for group in (("return","win"),("pnl","pf"),("closed","open"),("balance","expectancy"),("drawdown","today"),("week","month"))]
                             keys += [[rank_label(o="asc" if order=="desc" else "desc"),rank_label(n=50 if minimum==0 else 0)], [rank_label(n=10),rank_label(n=25),rank_label(n=100)],["🏆 Leaderboard filters"]]
                             if pages>1: keys.insert(0,[rank_label(p=max(1,page-1)),rank_label(p=min(pages,page+1))])
+                            keys.append([rank_label(f="profitable"),rank_label(f="losing"),rank_label(f="all")])
                             keys.append(["🏠 Main menu"])
                             tg("sendMessage",{"chat_id":owner,"text":"\n".join(lines)[:3900],"reply_markup":menu_keyboard(keys)})
                         except Exception:
@@ -898,7 +904,7 @@ def poll():
                             reply="Research API unavailable. Check Railway service logs."
                     if cmd in ("/leaderboard","/reverseleaderboard","/shortleaderboard","/shorts","/strategies"):
                         group="reverse" if cmd=="/reverseleaderboard" else "pump" if cmd in ("/shortleaderboard","/shorts") else "all"
-                        keyboard=menu_keyboard([[f"Rank: {group} return desc 0 1",f"Rank: {group} win desc 0 1"],["🏆 Leaderboard filters","🔎 Price audit"],["🏠 Main menu"]])
+                        keyboard=menu_keyboard([[f"Rank: {group} return desc 0 1",f"Rank: {group} win desc 0 1"],["🏆 Leaderboard filters","🔎 Price audit"],[f"Rank: {group} return asc 0 1 losing",f"Rank: {group} return desc 0 1 all"],["🏠 Main menu"]])
                     if cmd in HEADINGS: reply=HEADINGS[cmd]+"\n────────────\n\n"+reply
                     tg("sendMessage",{"chat_id":chat,"text":reply[:3900],"reply_markup":keyboard})
             except Exception:
