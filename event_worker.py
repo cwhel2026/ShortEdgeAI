@@ -17,6 +17,7 @@ from research_partition import (
     consumer_stream,
     consumer_live_stream,
     load_shard_config,
+    owns_symbol,
     write_heartbeat,
 )
 
@@ -24,6 +25,9 @@ def entry_is_fresh(ts, now, max_age=5.0):
     """Backlogged ticks may update history and exits, never open new positions."""
     return 0 <= now-ts <= max_age
 
+
+def shard_symbols(symbols,shard):
+    return {s for s in symbols if owns_symbol(s,shard.worker_id,shard.worker_count)}
 
 def priority_symbols(symbols,open_symbols,pending_symbols):
     """Risk-bearing symbols precede pending entries and research-only work."""
@@ -328,7 +332,8 @@ def main():
                   or symbol in open_symbols or candle_symbol(symbol) in open_raw]
         if not selected:
             selected=sorted(grouped)[:prewarm_max]
-        selected=selected[:prewarm_max]
+        # Each worker owns a disjoint venue-qualified symbol partition.
+        selected=sorted(shard_symbols(selected,shard))[:prewarm_max]
         for symbol in selected:
             for row in grouped[symbol]:
                 frame=int(row["frame"])
@@ -589,7 +594,7 @@ def main():
                     repair_as_of=time.time()
                     repair_limit=max(1,int(os.environ.get("RESEARCH_REPAIR_SYMBOLS_PER_CYCLE","8")))
                     repair_budget=max(.02,float(os.environ.get("RESEARCH_REPAIR_BUDGET_SECONDS",".25")))
-                    targets=sorted(research_symbols)
+                    targets=sorted(shard_symbols(research_symbols,shard))
                     if targets and any(entry_is_fresh(t.ts,repair_as_of) for _,_,_,t in batch):
                         offset=repair_cursor%len(targets)
                         chosen=(targets[offset:]+targets[:offset])[:repair_limit]
