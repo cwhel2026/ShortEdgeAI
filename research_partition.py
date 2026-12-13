@@ -127,14 +127,47 @@ def list_heartbeats(bus, worker_count):
 # Distinct from every partition lock. Session-scoped: released on disconnect.
 TOPOLOGY_LOCK=734820190
 
-def acquire_topology_lock(db,config,wait=False):
-    """Single and sharded writers must not overlap during a coordinated cutover.
+# One-key gate serializes topology admission. Two-key locks encode the exact
+# worker count and are released automatically with the owning DB session.
+TOPOLOGY_ADMISSION_GATE=734820189
+TOPOLOGY_COUNT_NAMESPACE=734820189
 
-    Same-count shard workers may coexist. Different shard counts still require
-    a coordinated drain/configuration change; this is not a live migration.
-    """
+def try_topology_lock(db,config):
+    count=config.worker_count
+    if not 1<=count<=2147483647:
+        raise ValueError("Invalid worker count for PostgreSQL topology lock")
+    if not db.execute("SELECT pg_try_advisory_lock(?)",(TOPOLOGY_ADMISSION_GATE,)).fetchone()[0]:
+        return False
+    acquired=False
+    accepted=False
     fn="pg_try_advisory_lock_shared" if config.sharded else "pg_try_advisory_lock"
-    if wait:
-        db.execute("SELECT "+fn.replace("pg_try_","pg_")+"(?)",(TOPOLOGY_LOCK,)).fetchone()
-        return True
-    return bool(db.execute("SELECT "+fn+"(?)",(TOPOLOGY_LOCK,)).fetchone()[0])
+    try:
+        # Retain the old single/sharded fence for compatibility during rollout.
+        acquired=bool(db.execute("SELECT "+fn+"(?)",(TOPOLOGY_LOCK,)).fetchone()[0])
+        if not acquired:return False
+        counts={int(row[0]) for row in db.execute("""
+            SELECT objid::bigint FROM pg_locks
+            WHERE locktype='advisory' AND granted AND objsubid=2
+              AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+              AND classid=CAST(? AS oid)
+            """,(TOPOLOGY_COUNT_NAMESPACE,))}
+        if counts-{count}:return False
+        accepted=bool(db.execute("SELECT pg_try_advisory_lock_shared(CAST(? AS INTEGER),CAST(? AS INTEGER))",
+                                 (TOPOLOGY_COUNT_NAMESPACE,count)).fetchone()[0])
+        return accepted
+    finally:
+        if acquired and not accepted:
+            unlock="pg_advisory_unlock_shared" if config.sharded else "pg_advisory_unlock"
+            db.execute("SELECT "+unlock+"(?)",(TOPOLOGY_LOCK,)).fetchone()
+        db.execute("SELECT pg_advisory_unlock(?)",(TOPOLOGY_ADMISSION_GATE,)).fetchone()
+
+def acquire_topology_lock(db,config,wait=False):
+    """Fence incompatible updated writer counts, with no blocking under gate.
+
+    All producer settings must still be coordinated; old workers without the
+    count fence are not covered. Successful locks live for the DB session.
+    """
+    while True:
+        if try_topology_lock(db,config):return True
+        if not wait:return False
+        time.sleep(.25)
