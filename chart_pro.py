@@ -151,7 +151,11 @@ def render(db,p):
             else:raise ValueError("Unknown chart type")
         elif p.get("account"):image=equity_chart(db,p["account"],int(time.time()//30)*30)
         else:
-            image=chart(db,p["trade"],p.get("lab",False),p.get("as_of"),review_as_of=p.get("review_as_of"))
+            # Only the manual chart worker requests public chart data. No writes
+            # into the strategy or execution history, and no network in local tests.
+            from terminal_charts import refresh_trade_candles
+            refresh=refresh_trade_candles if os.getenv("RAILWAY_ENVIRONMENT") and p["trade"].get("id") and not p.get("lab") else None
+            image=chart(db,p["trade"],p.get("lab",False),p.get("as_of"),review_as_of=p.get("review_as_of"),refresh=refresh)
             if image and not p.get("lab"):
                 from terminal_charts import append_integrity_panel
                 cutoff=p.get("as_of") or p["trade"].get("exit_ts") or p["trade"]["entry_ts"]
