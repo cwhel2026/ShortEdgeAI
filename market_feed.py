@@ -634,6 +634,53 @@ async def exit_monitor(bus,path,exposure_cache=None):
         for t in workers: t.cancel()
         await asyncio.gather(*workers,return_exceptions=True)
 
+def stale_binance_marks(path,now):
+    from storage import connect
+    db=connect(path)
+    try:
+        return [(r[0],r[1]) for r in db.execute("""SELECT DISTINCT p.symbol,m.ts
+            FROM research_positions p LEFT JOIN research_prices m ON m.symbol=p.symbol
+            WHERE p.exit_ts IS NULL AND p.symbol LIKE ? AND (m.ts IS NULL OR m.ts<? OR m.ts>?)
+            ORDER BY p.symbol""",("BINANCE:%",now-30,now))]
+    finally:db.close()
+
+def classify_latest_trade(cursor,latest_id,latest_ts,mark_ts,now):
+    if not all(math.isfinite(t) for t in (latest_ts,now)) or latest_ts>now+2:
+        return "invalid_exchange_time"
+    if cursor is None:return "cursor_missing"
+    if latest_id>int(cursor):return "exchange_ahead_of_publisher"
+    if latest_id<int(cursor):return "rest_behind_publisher"
+    if mark_ts is None or latest_ts>mark_ts+.001:return "publisher_ahead_of_ledger"
+    return "quiet_market" if now-latest_ts>30 else "recent_exchange_trade"
+
+async def stale_exit_probe(bus,path):
+    """Read-only exchange cross-check for stale open-position marks.
+    Never inject a ticker or retrospectively invent a fill. Share the general
+    gap budget, leaving its reserved exposure capacity available for repairs.
+    """
+    attempted={}
+    async with httpx.AsyncClient(timeout=3) as client:
+        while True:
+            try:
+                now=time.time()
+                marks=await asyncio.to_thread(stale_binance_marks,path,now)
+                attempted={s:t for s,t in attempted.items() if s in {x[0] for x in marks}}
+                due=sorted((x for x in marks if now-attempted.get(x[0],0)>=60),
+                           key=lambda x:(attempted.get(x[0],0),x[0]))
+                if due and await reserve_gap_pages(bus,0,2):
+                    symbol,mark_ts=due[0];attempted[symbol]=now
+                    response=await client.get("https://fapi.binance.com/fapi/v1/aggTrades",params={"symbol":symbol.split(":",1)[1],"limit":1})
+                    response.raise_for_status()
+                    data=response.json()
+                    if not isinstance(data,list) or len(data)!=1:raise ValueError("Unexpected aggregate trade response")
+                    latest=data[0];latest_id=int(latest["a"]);latest_ts=float(latest["T"])/1000
+                    cursor=await bus.get("shortedge:trade_cursor:"+symbol)
+                    status=classify_latest_trade(cursor,latest_id,latest_ts,mark_ts,time.time())
+                    logging.info("STALE EXIT PROBE | symbol=%s status=%s exchange_age_s=%.2f cursor=%s latest_id=%d",symbol,status,time.time()-latest_ts,cursor,latest_id)
+            except asyncio.CancelledError:raise
+            except Exception as exc:logging.warning("STALE EXIT PROBE FAILED | type=%s",type(exc).__name__)
+            await asyncio.sleep(10)
+
 async def bitunix_universe():
     async with httpx.AsyncClient(timeout=15) as client:
         response=await client.get("https://fapi.bitunix.com/api/v1/futures/market/trading_pairs")
@@ -913,6 +960,7 @@ async def production():
     from native_paper import enabled as native_enabled,contract_loop,candle_loop
     native_tasks=[asyncio.create_task(contract_loop(bus,os.environ["DATABASE_URL"])),asyncio.create_task(candle_loop(os.environ["DATABASE_URL"]))] if native_enabled() else []
     native_tasks.append(asyncio.create_task(bitunix_radar_loop(bus)))
+    native_tasks.append(asyncio.create_task(stale_exit_probe(bus,os.environ["DATABASE_URL"])))
     if native_enabled():
         from native_mark_evidence import run as observe_marks
         native_tasks.append(asyncio.create_task(observe_marks(bus,os.environ["DATABASE_URL"])))
