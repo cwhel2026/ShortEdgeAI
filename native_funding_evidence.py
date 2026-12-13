@@ -27,6 +27,9 @@ def ensure_schema(db,now=None):
         position_id TEXT NOT NULL, funding_ms BIGINT NOT NULL, symbol TEXT NOT NULL,
         mark_price TEXT NOT NULL, funding_rate TEXT NOT NULL, modeled_cost TEXT NOT NULL,
         recorded_ts REAL NOT NULL, PRIMARY KEY(position_id,funding_ms))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS native_funding_conflicts(
+        position_id TEXT NOT NULL, funding_ms BIGINT NOT NULL,
+        detected_ts REAL NOT NULL, PRIMARY KEY(position_id,funding_ms))""")
     db.execute("INSERT INTO native_funding_release VALUES(?,?) ON CONFLICT DO NOTHING",("forward-v1",now))
     db.commit()
     return db.execute("SELECT activated_ts FROM native_funding_release WHERE id=?",("forward-v1",)).fetchone()[0]
@@ -84,7 +87,9 @@ def record_settlements(db,symbol,rows,after,now):
                 if cur.rowcount:inserted+=1
                 else:
                     prior=db.execute("SELECT mark_price,funding_rate,modeled_cost FROM native_funding_evidence WHERE position_id=? AND funding_ms=?",(p["id"],ms)).fetchone()
-                    if tuple(Decimal(prior[i]) for i in range(3))!=(mark,rate,cost):conflicts+=1
+                    if tuple(Decimal(prior[i]) for i in range(3))!=(mark,rate,cost):
+                        conflicts+=1
+                        db.execute("INSERT INTO native_funding_conflicts VALUES(?,?,?) ON CONFLICT DO NOTHING",(p["id"],ms,now))
     return {"settlements":len(records),"inserted":inserted,"conflicts":conflicts,"ambiguous_boundaries":ambiguous}
 
 def symbols_for_poll(db,after):
@@ -129,6 +134,15 @@ def due_symbols(symbols,attempted,now,limit=4):
     return sorted((s for s in symbols if now-attempted.get(s,0)>=60),
                   key=lambda s:(attempted.get(s,0),s))[:limit]
 
+def account_settlements(path):
+    from native_funding_accounting import enabled,ensure_schema,reconcile_batch
+    if not enabled():return {"enabled":False,"applied":0}
+    db=connect(path)
+    try:
+        cutoff=ensure_schema(db)
+        return {"enabled":True,"activated_ts":cutoff,**reconcile_batch(db,cutoff)}
+    finally:db.close()
+
 async def run(bus,path):
     cutoff=await asyncio.to_thread(initialize,path)
     scanned={};attempted={}
@@ -155,10 +169,11 @@ async def run(bus,path):
                         reason=str(exc)[:200] if isinstance(exc,(ValueError,httpx.HTTPStatusError)) else "internal or transport error"
                         log.warning("NATIVE FUNDING SAMPLE FAILED | symbol=%s type=%s reason=%s",s,type(exc).__name__,reason)
                     await asyncio.sleep(.3)
+                accounting=await asyncio.to_thread(account_settlements,path)
                 payload={"as_of":time.time(),"activated_ts":cutoff,"symbols":len(symbols),
                          "recently_polled":sum(now-t<=120 for t in scanned.values()),
                          "recently_attempted":sum(now-t<=120 for t in attempted.values()),**counts,
-                         "ledger_applied":False,"window_seconds":WINDOW}
+                         "ledger_applied":False,"closed_trade_accounting":accounting,"window_seconds":WINDOW}
                 await bus.set(KEY,json.dumps(payload),ex=90)
                 log.info("NATIVE FUNDING SETTLEMENTS | %s",json.dumps(payload))
             except asyncio.CancelledError:raise
