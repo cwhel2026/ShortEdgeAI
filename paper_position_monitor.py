@@ -53,26 +53,10 @@ def enqueue_tick(pipe, stream, row, mirror=False):
 
 
 def trigger(position, ts, price):
-    """Match the ledger's single-tick protection priority; never infer OHLC."""
-    if not all(math.isfinite(v) for v in (ts, price)) or price <= 0 or ts <= position["entry_ts"]:
-        return None
-    long = position["side"] == "long"
-    if position["side"] not in ("long", "short"):
-        return None
-    # This is the existing simplified liquidation model, not mark liquidation.
-    leverage = position.get("risk_leverage")
-    if leverage is not None:
-        from universal import simulated_liquidation_price
-        boundary = simulated_liquidation_price(position["entry"], position["side"], leverage)
-        if (price <= boundary if long else price >= boundary):
-            return "simulated_liquidation", boundary
-    if (price <= position["stop"] if long else price >= position["stop"]):
-        return "stop", position["stop"]
-    if (price >= position["target"] if long else price <= position["target"]):
-        return "target", position["target"]
-    if ts >= position["expires"]:
-        return "expiry", price
-    return None
+    """Compatibility wrapper for the shared single-tick paper policy."""
+    from paper_exit_policy import evaluate_exit
+    decision=evaluate_exit(position,ts,price)
+    return (decision.reason,decision.trigger) if decision else None
 
 
 class PositionObserver:
@@ -153,11 +137,12 @@ class PositionObserver:
                 closed, _ = self.closing[key]
                 if closed is None or closed["exit_ts"] is None or ts>closed["exit_ts"]:
                     continue
-            result = trigger(p, ts, price)
-            if result is None:
+            from paper_exit_policy import evaluate_exit
+            decision=evaluate_exit(p,ts,price)
+            if decision is None:
                 continue
-            candidate = {"id":key,"symbol":symbol,"reason":result[0],
-                         "trigger":result[1],"ts":ts,"price":price,
+            candidate = {"id":key,"symbol":symbol,"reason":decision.reason,
+                         "trigger":decision.trigger,"predicted_base_fill":decision.fill,"ts":ts,"price":price,
                          "event_id":event_id,"observed_at":received_at,
                          "recovered":row.get("recovered")=="1",
                          "primary_stream":row.get("primary_stream"),"primary_event_id":row.get("primary_event_id")}
@@ -199,6 +184,7 @@ class PositionObserver:
                 status = "different_observation"
             self.counts[status] += 1
             evidence="missing"
+            fill_status="unavailable"
             if p and candidate and p.get("observed_price") is not None:
                 try:
                     origin=json.loads(p.get("origin") or "{}")
@@ -209,9 +195,16 @@ class PositionObserver:
                     evidence=("exact_tick_match" if same_tick and event_id is not None and str(event_id)==candidate["event_id"]
                               else "price_time_match_id_missing" if same_tick and event_id is None
                               else "evidence_mismatch")
+                    if evidence=="exact_tick_match":
+                        if origin.get("native_policy") or origin.get("bar_high") is not None or origin.get("bar_low") is not None:
+                            fill_status="outside_base_tick_model"
+                        elif p.get("exit_price") is not None:
+                            fill_status="matched" if math.isclose(candidate["predicted_base_fill"],float(p["exit_price"]),rel_tol=1e-12,abs_tol=0.) else "mismatch"
                 except (ValueError,TypeError,KeyError,AttributeError):evidence="invalid_evidence"
             self.counts["evidence_"+evidence]+=1
-            result.append({"id":key,"status":status,"evidence_status":evidence,"candidate":candidate,
+            self.counts["base_fill_"+fill_status]+=1
+            result.append({"id":key,"status":status,"evidence_status":evidence,"base_fill_status":fill_status,"candidate":candidate,
+                           "ledger_fill_price":p.get("exit_price") if p else None,
                            "first_seen":first_seen,
                            "ledger_exit_ts":p["exit_ts"] if p else None,
                            "ledger_reason":p["reason"] if p else None,
@@ -231,7 +224,7 @@ def read_closed(db, ids):
     for i in range(0, len(ids), 200):
         chunk = ids[i:i+200]
         result.extend(dict(r) for r in db.execute(
-            """SELECT p.id,p.exit_ts,p.reason,e.source_symbol,e.observed_ts,e.observed_price,e.recorded_ts,o.payload AS origin
+            """SELECT p.id,p.exit_ts,p.reason,p.exit_price,e.source_symbol,e.observed_ts,e.observed_price,e.recorded_ts,o.payload AS origin
             FROM research_positions p LEFT JOIN research_fill_evidence e ON e.trade_id=p.id AND e.leg='exit'
             LEFT JOIN research_fill_origin o ON o.trade_id=p.id AND o.leg='exit' WHERE p.id IN ("""+
             ",".join("?" for _ in chunk)+")", tuple(chunk)))
@@ -320,6 +313,7 @@ def comparison_summary(bus):
     ids=bus.zrange(COMPARISON_IDS,0,-1)
     values=bus.hmget(COMPARISONS,ids) if ids else []
     counts=defaultdict(int)
+    fill_counts=defaultdict(int)
     timings=LatencyWindow(limit=COMPARISON_LIMIT)
     leads=[]
     missing=0
@@ -327,12 +321,13 @@ def comparison_summary(bus):
         try:
             item=json.loads(raw)
             counts[item["evidence_status"]]+=1
+            fill_counts[item.get("base_fill_status","unavailable")]+=1
             for k in ("exchange_to_shadow","exchange_to_ledger_record"):
                 if k in item.get("timings_ms",{}):timings.observe(k,item["timings_ms"][k])
             if "shadow_lead" in item.get("timings_ms",{}):leads.append(item["timings_ms"]["shadow_lead"])
         except (ValueError,TypeError,KeyError,AttributeError):missing+=1
     return {"retained_comparisons":sum(counts.values()),"missing_records":missing,
-            "evidence_counts":dict(counts),"matched_event_latency":timings.snapshot(),
+            "evidence_counts":dict(counts),"base_fill_counts":dict(fill_counts),"matched_event_latency":timings.snapshot(),
             "shadow_earlier":sum(v>0 for v in leads),"shadow_later":sum(v<0 for v in leads),
             "timed_matches":len(leads),
             "scope":"retained observed comparisons only; excludes closures missed during downtime; no automatic handover"}
