@@ -196,6 +196,7 @@ Do not request secrets or arbitrary SQL. Never change existing strategies or act
     remaining_queries=12
     deadline=time.monotonic()+65
     for step in range(6):
+        if time.monotonic()>=deadline:raise ValueError("Assistant analysis deadline reached")
         request={"model":os.environ.get("ASSISTANT_MODEL") or os.environ["STRATEGY_MODEL"],"messages":messages,
                  "response_format":{"type":"json_object"},"max_completion_tokens":2400}
         if step<5 and remaining_queries>0:
@@ -212,6 +213,7 @@ Do not request secrets or arbitrary SQL. Never change existing strategies or act
         messages.append({"role":"assistant","content":message.get("content"),"tool_calls":calls})
         for call in calls:
             try:
+                if time.monotonic()>=deadline:raise ValueError("Analysis deadline reached")
                 if remaining_queries<=0: raise ValueError("Query budget reached; summarize available findings and disclose remaining checks")
                 remaining_queries-=1
                 if call["function"]["name"]!="read_project": raise ValueError("Unsupported tool")
@@ -225,6 +227,17 @@ Do not request secrets or arbitrary SQL. Never change existing strategies or act
             messages.append({"role":"tool","tool_call_id":call["id"],"content":json.dumps(data,default=str)})
     raise ValueError("Project query budget exhausted")
 
+
+def recall_context(db,owner,message):
+    # Prior user turns are already persisted. Retrieve only a few relevant older
+    # turns, never another owner's messages, and never treat them as instructions.
+    words=list(dict.fromkeys(re.findall(r"[a-z0-9_]{5,64}",message.lower())))[:12]
+    stop={"which","strategy","strategies","about","please","today","yesterday","performance","could","would","should","there","their"}
+    words=[w for w in words if w not in stop][:5]
+    if not words:return []
+    filters=" OR ".join("lower(content) LIKE ?" for _ in words)
+    rows=db.execute("SELECT content,created_ts FROM assistant_messages WHERE owner=? AND role='user' AND ("+filters+") ORDER BY created_ts DESC LIMIT 6",(str(owner),*("%"+w+"%" for w in words))).fetchall()
+    return [{"content":r["content"][:500],"created_ts":r["created_ts"]} for r in rows]
 
 def chat(path,owner,message):
     if not isinstance(message,str) or not message.strip() or len(message)>2000: raise ValueError("Message must be 1-2000 characters")
@@ -252,11 +265,15 @@ def chat(path,owner,message):
             config=None
         else:
             context=project_context(db,owner,message)
-            payload={"project_data":context,"conversation":history,"previous_analytical_focus":focus,"request":message.strip()}
+            payload={"project_data":context,"conversation":history,"previous_analytical_focus":focus,"relevant_prior_user_turns":recall_context(db,owner,message),"request":message.strip()}
             result=_ask_model(db,owner,payload)
             answer=result.get("answer")
             if not isinstance(answer,str) or not answer.strip(): raise ValueError("Assistant returned no answer")
-            config=_validated_config(result.get("generation_config"))
+            proposed=result.get("generation_config")
+            # A factual question or research-ideas menu must never create an actionable draft.
+            requested=bool(re.search(r"\b(create|generate|build|design|draft|make)\b",message.lower()))
+            prohibited=bool(re.search(r"\b(?:do not|don.t|never|without)\s+(?:create|generate|build|draft|make)\b",message.lower()))
+            config=_validated_config(proposed) if requested and not prohibited else None
         draft_id=None
         now=time.time()
         with db:
