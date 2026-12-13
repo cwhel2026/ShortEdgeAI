@@ -358,7 +358,7 @@ class DynamicWorker:
             for side in ready:
                 self.db.execute("DELETE FROM dynamic_sequence WHERE account_id=? AND symbol=? AND side=?",(account,symbol,side))
         return ready[0] if len(ready)==1 else None
-    def monitor_positions(self,symbol,ts,price,bar_high=None,bar_low=None):
+    def monitor_positions(self,symbol,ts,price,bar_high=None,bar_low=None,trade_id=None,recovered=False):
         # A trade tick is the most precise observation.  When the feed provides
         # a completed/in-progress OHLC range, use it as well so a stop or target
         # touched between two emitted ticks cannot be silently missed.
@@ -401,7 +401,7 @@ class DynamicWorker:
                 if p["id"] in self.dirty_excursions:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
                     self.dirty_excursions.pop(p["id"])
-                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":level})
+                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":level,"exchange_trade_id":trade_id,"recovered":recovered,"bar_high":bar_high,"bar_low":bar_low})
                 if closed:
                     # An account capped by open positions can scan again.
                     self.refresh_at=0
@@ -450,7 +450,7 @@ class DynamicWorker:
         if previous is None or ts>=previous[0]:
             self.reverse_activity[account]=(ts,symbol,outcome,missing)
 
-    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False,recovery_only=False):
+    def observe(self,symbol,ts,price,features,allow_entries=True,market_ranks=None,reference_lookup=None,bar_high=None,bar_low=None,catalog_refreshed=False,recovery_only=False,trade_id=None,tick_fresh=True,indicator_sources=None):
         def pump_level_for(value):
             """Resolve venue/raw/underscore symbol variants from the ranking payload."""
             ranks=market_ranks or {}
@@ -488,7 +488,7 @@ class DynamicWorker:
         if not self.buffered or time.monotonic()-self.flush_at>=2: self.flush_prices()
         if not catalog_refreshed:
             self.refresh_catalog()
-        self.monitor_positions(symbol,ts,price,bar_high,bar_low)
+        self.monitor_positions(symbol,ts,price,bar_high,bar_low,trade_id,recovery_only)
         if recovery_only: return
         pending_due=[p for p in self.pending(symbol) if ts>p["ts"]]
         # Fetch current definitions in bounded batches, not once per signal.
@@ -508,7 +508,7 @@ class DynamicWorker:
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
             pump_pending=bool(spec and spec.get("execution",{}).get("market")=="pump_swings"
                               and ts-p["ts"]<=30)
-            fill_allowed=allow_entries or pump_pending
+            fill_allowed=tick_fresh and (allow_entries or pump_pending)
             outcome="stale_tick" if not fill_allowed else "strategy_unavailable" if not spec else "market_filter" if not market_allowed(spec) else "signal_expired"
             if fill_allowed and spec and market_allowed(spec) and ts-p["ts"]<=max_delay:
                 outcome="invalid_risk"
@@ -563,7 +563,7 @@ class DynamicWorker:
                         stop_pct=target_pct=0
                         outcome="atr_unavailable"
                 execution_symbol=symbol
-                evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":limit_entry if pump_limit and limit_entry>0 else None}
+                evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":limit_entry if pump_limit and limit_entry>0 else None,"exchange_trade_id":trade_id,"recovered":False}
                 if spec.get("execution",{}).get("pricing")=="bitunix":
                     raw=symbol.split(":",1)[-1].replace("_","")
                     ref=reference_lookup(raw) if reference_lookup else None
@@ -753,5 +753,9 @@ class DynamicWorker:
                     self.record_reverse_activity(account,symbol,ts,"signal_"+side)
                     self.db.execute("CREATE TABLE IF NOT EXISTS research_entry_context(id TEXT PRIMARY KEY, context TEXT NOT NULL)")
                     context={"signal_ts":ts,"signal_price":price,"regimes":sorted(regimes),"rules":[{**rule,"observed":features.get((rule["feature"],rule["frame"])),"bar_end":features.get(("_bar_end",rule["frame"]))} for rule in spec["entries"][side]],"sequence_definition":spec.get("sequence",{}).get(side,[])}
+                    context["signal_symbol"]=symbol
+                    context["signal_exchange_trade_id"]=trade_id
+                    context["indicator_source_history"]={str(frame):sorted(indicator_sources.get((symbol,frame),{"unknown"})) for frame in frames} if indicator_sources is not None else {"status":"unknown"}
+                    context["indicator_source_note"]="Conservative source history; may include earlier warmup bars no longer in the active window. Not execution venue."
                     self.db.execute("INSERT INTO research_entry_context VALUES(?,?) ON CONFLICT(id) DO NOTHING",(id,json.dumps(context)))
                     log.info("SIGNAL | strategy=%s | symbol=%s | side=%s",account[:12],symbol,side)

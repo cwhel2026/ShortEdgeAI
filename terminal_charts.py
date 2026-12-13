@@ -399,3 +399,52 @@ def movers_chart(db,symbols,as_of,mode):
             text(d,(W-65,yy),f"{v:+.2f}%",24,GREEN if v>=0 else RED,anchor="ra")
     footer(d,[f"{len(rows)} shown · {len(symbols)} scanner symbols considered","Only symbols with latest completed 1h bars qualify","As of "+uk(as_of)+" UK · no substitution"])
     return png(im)
+
+
+def append_integrity_panel(db,p,image,as_of):
+    """Retrospective independent observation panel, separate from signal chart.
+    No price path is inferred from sampled points; the official exit candle
+    is explicitly post-event data, never passed back into the strategy engine."""
+    from research_integrity_audit import trade_report
+    audits=trade_report(db,p["id"]) if p.get("id") else []
+    audits=[a for a in audits if a["leg"]=="entry" or closed_at(p,as_of)]
+    if not audits:return image
+    original=Image.open(io.BytesIO(image)).convert("RGB")
+    h=original.height
+    im=Image.new("RGB",(W,h+470),BG);im.paste(original,(0,0));d=ImageDraw.Draw(im)
+    d.rounded_rectangle((28,h+12,W-28,h+448),radius=18,fill=PANEL)
+    text(d,(48,h+28),"EXCHANGE RECONCILIATION  /  RETROSPECTIVE",29,TEXT,True)
+    y0=h+76
+    for a in audits:
+        payload=a["payload"];status=a["status"]
+        col=GREEN if status=="matched_observation" else RED if status=="disputed" else GOLD
+        label(d,(50,y0),a["leg"].upper()+" · "+status.replace("_"," ").upper()+" · "+str(payload.get("reason","")).replace("_"," "),W-100,25,col,True)
+        y0+=36
+    a=next((a for a in audits if a["leg"]=="exit"),audits[-1]);payload=a["payload"]
+    bar=payload.get("official_bar");ticks=payload.get("tick_sample") or []
+    obs=payload.get("observed_price");ts=payload.get("observed_ts")
+    if bar:
+        label(d,(50,h+157),"Official completed event-minute OHLC (may include later prices)",W-100,24,MUTED)
+        label(d,(50,h+192),"O "+price(bar["open"])+"   H "+price(bar["high"])+"   L "+price(bar["low"])+"   C "+price(bar["close"]),W-100,24,TEXT)
+    else:label(d,(50,h+157),"Official completed candle unavailable.",W-100,24,MUTED)
+    valid=[r for r in ticks if positive(r.get("price")) and finite(r.get("ts"))]
+    if valid and finite(ts) and positive(obs):
+        left,right,top,bottom=70,W-210,h+249,h+390
+        lo=min([r["price"] for r in valid]+[obs]);hi=max([r["price"] for r in valid]+[obs])
+        pad=max((hi-lo)*.08,abs(hi)*.00001);lo-=pad;hi+=pad
+        x=lambda t:left+(t-(ts-5))/10*(right-left)
+        y=lambda v:bottom-(v-lo)/(hi-lo)*(bottom-top)
+        for yy in (top,(top+bottom)/2,bottom):d.line((left,yy,right,yy),fill=GRID,width=1)
+        for r in valid:
+            if ts-5<=r["ts"]<=ts+5:
+                xx,yy=x(r["ts"]),y(r["price"])
+                d.ellipse((xx-3,yy-3,xx+3,yy+3),fill=BLUE)
+        xx,yy=x(ts),y(obs)
+        d.line((xx,top,xx,bottom),fill=GOLD,width=2)
+        d.polygon([(xx,yy-8),(xx+8,yy),(xx,yy+8),(xx-8,yy)],fill=GOLD,outline=BG)
+        text(d,(right+12,top),price(hi),20,MUTED)
+        text(d,(right+12,bottom),price(lo),20,MUTED)
+        text(d,(left,bottom+9),"-5s",19,MUTED);text(d,(xx,bottom+9),"event",19,GOLD,anchor="ma");text(d,(right,bottom+9),"+5s",19,MUTED,anchor="ra")
+        label(d,(50,h+424),f"{len(valid)} sampled exchange trades · no interpolation · not proof of complete coverage",W-100,22,MUTED)
+    else:label(d,(50,h+285),"No independent tick sample available. No market path inferred.",W-100,24,MUTED)
+    return png(im)

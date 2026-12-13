@@ -133,7 +133,12 @@ def render(db,p):
             elif kind=="movers":image=movers_chart(db,scanner_symbols(),cutoff,spec["mode"])
             else:raise ValueError("Unknown chart type")
         elif p.get("account"):image=equity_chart(db,p["account"],int(time.time()//30)*30)
-        else:image=chart(db,p["trade"],p.get("lab",False),p.get("as_of"))
+        else:
+            image=chart(db,p["trade"],p.get("lab",False),p.get("as_of"))
+            if image and not p.get("lab"):
+                from terminal_charts import append_integrity_panel
+                cutoff=p.get("as_of") or p["trade"].get("exit_ts") or p["trade"]["entry_ts"]
+                image=append_integrity_panel(db,p["trade"],image,cutoff)
         if image and len(image)<=MAX_CACHE_BYTES:
             while CACHE and (len(CACHE)>=MAX_CACHE_ITEMS or CACHE_BYTES+len(image)>MAX_CACHE_BYTES):
                 _,(_,old)=CACHE.popitem(last=False);CACHE_BYTES-=len(old)

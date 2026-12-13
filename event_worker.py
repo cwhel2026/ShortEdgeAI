@@ -121,6 +121,8 @@ def merge_candle_history(features,symbol,frame,rows,end):
     if not contiguous:
         return False
     history.clear()
+    if hasattr(features,"source_history"):
+        features.source_history[key].update(row["symbol"] if "symbol" in row.keys() else "unknown" for row in rows)
     features.zones.pop(key,None)
     features.structure.pop(key,None)
     for feature in list(features.values[symbol]):
@@ -180,6 +182,7 @@ def restore_symbol_from_redis(features,bus,state_key,symbol,trade_ts):
         frame=int(frame)
         key=(symbol,frame)
         h=features.history[key]
+        if hasattr(features,"source_history"):features.source_history[key].add("restored_checkpoint_unknown")
         for bar in bars:
             if (bar[0]+1)*frame<=trade_ts:
                 h.append(bar)
@@ -509,7 +512,7 @@ def main():
                             stale_entries+=1
                         if event_id in recovered_ids:
                             worker.heartbeat()
-                            if run_dynamic: dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True,recovery_only=True)
+                            if run_dynamic: dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True,recovery_only=True,trade_id=trade_id,tick_fresh=False)
                             count+=1
                             continue
                         if (legacy_enabled and active_venue=="BITUNIX" and ":" not in symbol) or symbol in legacy_exposed:
@@ -523,7 +526,7 @@ def main():
                         if not entry_work:
                             # Replay ordered ticks for exits and pending-signal
                             # expiry. Current candles rebuild scanner features.
-                            dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True)
+                            dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True,trade_id=trade_id,tick_fresh=fresh)
                             count+=1
                             continue
                         if fresh and entries_ok: entry_ticks+=1
@@ -534,7 +537,7 @@ def main():
                         dynamic.observe(symbol,trade.ts,trade.price,feature_values,
                             allow_entries=fresh and entries_ok,
                             market_ranks=market_ranks,reference_lookup=reference_lookup,
-                            catalog_refreshed=catalog_refreshed)
+                            catalog_refreshed=catalog_refreshed,trade_id=trade_id,tick_fresh=fresh,indicator_sources=features.source_history)
                         dirty_symbols.add(symbol)
                         count+=1
                 timings["execute"]+=time.monotonic()-started

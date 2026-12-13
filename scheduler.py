@@ -131,6 +131,11 @@ def main():
             logging.info("Equity snapshots: %s",record_history(path,time.time()))
         except Exception:
             logging.exception("Equity history failed")
+        try:
+            from research_integrity_audit import run as reconcile_paper
+            logging.info("PAPER INTEGRITY AUDIT | %s",reconcile_paper(path))
+        except Exception:
+            logging.exception("PAPER INTEGRITY AUDIT failed")
         time.sleep(300)
 
 if __name__=="__main__":

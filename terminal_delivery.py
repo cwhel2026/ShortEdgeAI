@@ -113,6 +113,18 @@ def capture_health(db,owner,now):
                     if now-since>=120:incident(db,owner,"entry_feed",True,"Primary entry publications unverified for at least two minutes. Exit tracking is independent.",now)
             finally:bus.close()
     except Exception:log.warning("TERMINAL ENTRY FEED CHECK unavailable")
+    if _exists(db,"research_fill_audit"):
+        # Persistent deduplication: one warning per disputed observation.
+        with db:
+            rows=db.execute("""SELECT a.trade_id,a.leg,a.payload,p.symbol FROM research_fill_audit a
+                JOIN research_positions p ON p.id=a.trade_id
+                WHERE a.status='disputed' AND NOT EXISTS
+                (SELECT 1 FROM terminal_captured c WHERE c.source='fill_integrity' AND c.id=a.trade_id || ':' || a.leg)
+                ORDER BY a.checked_ts DESC LIMIT 10""").fetchall()
+            for r in rows:
+                payload=json.loads(r["payload"]);event=r["trade_id"]+":"+r["leg"]
+                enqueue(db,owner,"critical","fill_integrity:"+event,title("⚠ PAPER TRADE INTEGRITY REVIEW")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(r["symbol"])+" · "+esc(r["leg"].upper())+"\nTrade "+esc(r["trade_id"][:12])+"\n"+esc(payload.get("reason","").replace("_"," "))+"\nOriginal ledger preserved. This observation is disputed; do not treat it as independently validated.",priority=2,now=now)
+                db.execute("INSERT INTO terminal_captured VALUES(?,?) ON CONFLICT DO NOTHING",("fill_integrity",event))
     # Optional routine summary, bounded to one per hour.
     if prefs(db,owner)["routine"]:
         with db:enqueue(db,owner,"routine",str(int(now//3600)),title("SYSTEM OBSERVATION")+"\n"+esc(queue_view(db,owner).replace("<b>","").replace("</b>","")),priority=9,now=now)

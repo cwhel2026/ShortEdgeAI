@@ -18,6 +18,7 @@ class Features:
         self.zones={}
         self.structure={}
         self.history=defaultdict(lambda:deque(maxlen=256))
+        self.source_history=defaultdict(set)
         self.values=defaultdict(dict)
     def warm(self,symbol,frame,rows,as_of):
         key=(symbol,frame)
@@ -31,6 +32,7 @@ class Features:
                 self.structure.pop(key,None)
                 for feature in list(self.values[symbol]):
                     if feature[1]==frame: self.values[symbol].pop(feature,None)
+            self.source_history[key].add(row["symbol"] if "symbol" in row.keys() else "unknown")
             h.append([bucket,row["open"],row["close"],row["volume"],None,row["high"],row["low"]])
             self.calculate(symbol,frame,h,persist=False)
         if h:
@@ -50,6 +52,7 @@ class Features:
                     for feature in list(self.values[symbol]):
                         if feature[1]==frame: self.values[symbol].pop(feature,None)
                 elif bucket==bar[0]+1 and key not in self.partial and (not h or bar[0]==h[-1][0]+1):
+                    self.source_history[key].add(symbol)
                     h.append(bar)
                     self.calculate(symbol,frame,h)
                 self.partial.discard(key)

@@ -8,12 +8,18 @@ def ensure_schema(db):
       trade_id TEXT NOT NULL,leg TEXT NOT NULL,source_symbol TEXT NOT NULL,
       observed_ts REAL NOT NULL,observed_price REAL NOT NULL,trigger_price REAL,
       fill_price REAL NOT NULL,recorded_ts REAL NOT NULL,PRIMARY KEY(trade_id,leg))""")
+    db.execute("CREATE TABLE IF NOT EXISTS research_fill_origin(trade_id TEXT NOT NULL,leg TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(trade_id,leg))")
     db.commit()
 
 def record(db,trade_id,leg,evidence,fill_price):
     if evidence is None: return
     db.execute("INSERT INTO research_fill_evidence VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(trade_id,leg) DO NOTHING",
        (trade_id,leg,evidence["symbol"],evidence["ts"],evidence["price"],evidence.get("trigger"),fill_price,time.time()))
+
+    if any(k in evidence for k in ("exchange_trade_id","recovered","bar_high","bar_low")):
+        import json
+        origin={k:evidence[k] for k in ("exchange_trade_id","recovered","bar_high","bar_low") if k in evidence}
+        db.execute("INSERT INTO research_fill_origin VALUES(?,?,?) ON CONFLICT DO NOTHING",(trade_id,leg,json.dumps(origin)))
 
 def mark_details(position,mark,now,max_age=30):
     symbol=position["symbol"]
