@@ -32,6 +32,14 @@ def trade_review(db,owner,id):
             r=db.execute("SELECT planned_risk,margin,leverage FROM research_position_risk WHERE id=?",(p["id"],)).fetchone()
             if r:p.update(dict(r))
     body=trade_card(p,kind,lab)
+    if not lab and kind=="entry" and _exists(db,"research_prices"):
+        from price_integrity import mark_details
+        mark=db.execute("SELECT ts,price FROM research_prices WHERE symbol=?",(p["symbol"],)).fetchone()
+        m=mark_details(p,mark,time.time())
+        body+="\n\n"+title("POSITION TRACKING")+"\nMark: "+esc(m["mark_status"])+" · "+num(m["mark_price"])+"\nEstimated unrealised P&L: "+money(m["unrealized_estimate"],True)
+    if not lab and _exists(db,"research_fill_evidence"):
+        fills=db.execute("SELECT leg,source_symbol,observed_ts,observed_price,fill_price FROM research_fill_evidence WHERE trade_id=? ORDER BY leg",(p["id"],)).fetchall()
+        if fills:body+="\n\n"+title("RECORDED FILL EVIDENCE")+"\n"+"\n".join(esc(f["leg"])+" · "+esc(f["source_symbol"])+" · "+num(f["observed_price"])+" → "+num(f["fill_price"])+" · "+stamp(f["observed_ts"]) for f in fills)
     if not lab and _exists(db,"research_entry_context"):
         r=db.execute("SELECT context FROM research_entry_context WHERE id=?",(p["id"],)).fetchone()
         if r:body+="\n\n"+title("STORED ENTRY EVIDENCE")+"\n"+esc(str(r[0])[:650])
