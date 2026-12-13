@@ -180,10 +180,10 @@ async def metadata(queue,stop):
 async def worker(queue,stop,store,executor,markets,specs,run_id):
     loop=asyncio.get_running_loop()
     events=[];profiles=[];marks={};stream_marks={};paper_obs=[];last_flush=last_history=last_report=last_prune=time.monotonic()
-    prev_counts={};evaluated=0;accepted=0;received=0;last_candidates={}
+    prev_counts={};ledger_counts={};evaluated=0;accepted=0;received=0;last_candidates={}
     raw_hours=int(os.getenv("OFLAB_RAW_RETENTION_HOURS","6"))
     async def flush():
-        nonlocal events,profiles,paper_obs,last_flush,last_history,last_prune,last_report,evaluated,accepted,received
+        nonlocal events,profiles,paper_obs,ledger_counts,last_flush,last_history,last_prune,last_report,evaluated,accepted,received
         now=time.time();mono=time.monotonic()
         snapshots=[];candidates=[]
         for (venue,symbol),market in markets.items():
@@ -224,7 +224,10 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
             "raw_retention_hours":raw_hours}
         history=mono-last_history>=15
         # One worker owns one DB connection, with bounded statement timeouts.
-        await asyncio.wait_for(loop.run_in_executor(executor,store.write,snapshots,events,candidates,profiles,health,history,paper_obs,paper_candidates),timeout=25)
+        counts=await asyncio.wait_for(loop.run_in_executor(executor,store.write,snapshots,events,candidates,profiles,health,history,paper_obs,paper_candidates),timeout=25)
+        if counts!=ledger_counts:
+            log.info("OFLAB PAPER COMMITTED | states=%s",counts)
+            ledger_counts=counts
         events=[];profiles=[];paper_obs=[];last_flush=mono
         if history:last_history=mono
         if mono-last_prune>=60:
@@ -303,7 +306,7 @@ async def worker(queue,stop,store,executor,markets,specs,run_id):
                     if m.venue=="BITUNIX":paper_obs.append({"kind":"gap","venue":"BITUNIX","symbol":m.symbol,"received":time.time(),"run_id":run_id})
                 log.warning("OFLAB INVALID EVENT | venue=%s symbol=%s",e.get("venue"),e.get("symbol"))
             finally:queue.task_done()
-        if len(events)>=MAX_BATCH or len(paper_obs)>=MAX_BATCH or time.monotonic()-last_flush>=(1 if paper_enabled() else FLUSH_SECONDS):await flush()
+        if len(events)>=MAX_BATCH or len(paper_obs)>=MAX_BATCH or time.monotonic()-last_flush>=(2 if paper_enabled() else FLUSH_SECONDS):await flush()
     await flush()
 
 async def main():
