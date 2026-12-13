@@ -1,0 +1,170 @@
+"""Independent Telegram background lanes. No order or strategy mutations."""
+import json
+import logging
+import time
+from datetime import datetime,timedelta
+from zoneinfo import ZoneInfo
+import httpx
+from storage import connect
+from terminal_notifications import *
+from assistant_queries import _exists
+log=logging.getLogger("terminal.delivery")
+
+def cutoff(db,name,now):
+    row=db.execute("SELECT ts FROM terminal_cursor WHERE name=?",(name,)).fetchone()
+    if row:return row[0]
+    ts=now-3600
+    db.execute("INSERT INTO terminal_cursor VALUES(?,?) ON CONFLICT DO NOTHING",(name,ts))
+    return db.execute("SELECT ts FROM terminal_cursor WHERE name=?",(name,)).fetchone()[0]
+
+def capture_paper(db,owner,now):
+    if not all(_exists(db,x) for x in ("research_positions","research_accounts","strategy_registry")):return
+    from assistant_analytics import name
+    db.execute("CREATE TABLE IF NOT EXISTS research_alert_sent(id TEXT PRIMARY KEY)")
+    with db:
+        start=cutoff(db,"paper",now)
+        risk=_exists(db,"research_position_risk")
+        join=" LEFT JOIN research_position_risk r ON r.id=p.id" if risk else ""
+        fields=",r.planned_risk,r.margin,r.leverage" if risk else ""
+        for kind,column,suffix in (("entry","entry_ts",""),("closed","exit_ts",":closed")):
+            query="""SELECT p.*,s.hypothesis,s.definition,a.balance AS account_balance,a.initial_balance"""+fields+""" FROM research_positions p JOIN strategy_registry s ON s.id=p.account_id JOIN research_accounts a ON a.id=p.account_id"""+join+""" WHERE a.initial_balance=1000 AND p."""+column+""">=? AND p."""+column+"""<=? AND NOT EXISTS (SELECT 1 FROM research_alert_sent n WHERE n.id=p.id || ?) ORDER BY p."""+column+""",p.id LIMIT 50"""
+            for row in db.execute(query,(start,now,suffix)).fetchall():
+                p=dict(row);definition=json.loads(p.pop("definition"))
+                p["strategy_name"]=name(definition,p["hypothesis"])
+                p["account_return_pct"]=100*(p["account_balance"]/p["initial_balance"]-1)
+                p["leverage"]=p.get("leverage") or (definition.get("execution") or {}).get("leverage")
+                event_id=p["id"]+suffix
+                enqueue(db,owner,"paper",event_id,trade_card(p,kind,now=now),p[column],priority=4,extra={"trade":p,"kind":kind,"lab":False},now=now)
+                # Source acknowledgement and durable outbox are atomic.
+                db.execute("INSERT INTO research_alert_sent VALUES(?) ON CONFLICT DO NOTHING",(event_id,))
+
+def capture_lab(db,owner,now):
+    if not _exists(db,"oflab_paper_events"):return
+    with db:
+        start=cutoff(db,"lab",now)
+        for row in db.execute("""SELECT id,ts,kind,payload FROM oflab_paper_events e WHERE ts>=? AND ts<=? AND kind IN ('opened','closed','uncertain') ORDER BY ts,id LIMIT 500""",(start,now)).fetchall():
+            p=json.loads(row["payload"]);kind="entry" if row["kind"]=="opened" else row["kind"]
+            enqueue(db,owner,"lab",row["id"],trade_card(p,kind,True,now),row["ts"],priority=3,extra={"trade":p,"kind":kind,"lab":True},now=now)
+            # Timestamp overlap avoids losing rows with equal timestamps.
+            start=max(start,row["ts"])
+        db.execute("UPDATE terminal_cursor SET ts=? WHERE name='lab'",(max(0,start-1),))
+
+def capture_live(db,now):
+    if not _exists(db,"live_execution_notices"):return
+    with db:
+        for r in db.execute("SELECT id,telegram_id,created_ts,body FROM live_execution_notices WHERE delivered_ts IS NULL ORDER BY id LIMIT 50").fetchall():
+            # Keep original notice semantics; never relabel submitted orders as fills.
+            enqueue(db,r["telegram_id"],"live",str(r["id"]),title("SHORT EDGE AI  /  LIVE EXECUTION")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(r["body"]),r["created_ts"],priority=0,now=now)
+            db.execute("UPDATE live_execution_notices SET delivered_ts=? WHERE id=?",(now,r["id"]))
+
+def capture_briefing(db,owner,now):
+    from assistant_analytics import performance,format_report
+    local=datetime.fromtimestamp(now,TZ)
+    if local.hour<8:return
+    day=(local.date()-timedelta(days=1)).isoformat()
+    id=key(owner,"briefing",day)
+    if db.execute("SELECT 1 FROM terminal_outbox WHERE id=?",(id,)).fetchone():return
+    report=performance(db,"yesterday")
+    body=title("DAILY INTELLIGENCE BRIEFING")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(format_report(report))
+    with db:enqueue(db,owner,"briefing",day,body,priority=7,now=now)
+
+def capture_health(db,owner,now):
+    # Check actual stored runtime observations, not deployment status.
+    if _exists(db,"execution_runtime_metrics"):
+        row=db.execute("SELECT collected_at,payload FROM execution_runtime_metrics WHERE id=1").fetchone()
+        if row:
+            age=now-row["collected_at"]
+            if age>180:incident(db,owner,"execution_metrics",True,f"Execution metrics are {int(age)}s old. Entry-feed continuity is not verified.",now)
+            elif 0<=age<=60:incident(db,owner,"execution_metrics",False,"Fresh execution metrics observed. This alone does not verify the collector.",now)
+    if _exists(db,"oflab_worker"):
+        row=db.execute("SELECT updated_at,payload FROM oflab_worker WHERE id=1").fetchone()
+        if row:
+            age=now-row["updated_at"]
+            if age>90:incident(db,owner,"orderflow_worker",True,f"Order Flow Lab observation is stale ({int(age)}s).",now)
+            elif 0<=age<=20:incident(db,owner,"orderflow_worker",False,"Order Flow Lab worker reporting resumed; feed readiness must be checked independently.",now)
+    # Optional routine summary, bounded to one per hour.
+    if prefs(db,owner)["routine"]:
+        with db:enqueue(db,owner,"routine",str(int(now//3600)),title("SYSTEM OBSERVATION")+"\n"+esc(queue_view(db,owner).replace("<b>","").replace("</b>","")),priority=9,now=now)
+
+def capture_research(db,owner,now):
+    if not _exists(db,"architect_runs"):return
+    with db:
+        rows=db.execute("SELECT day,status FROM architect_runs ORDER BY day DESC LIMIT 10").fetchall()
+        for r in rows:
+            if str(r["status"]).lower() in ("running","queued","pending","started"):continue
+            event=str(r["day"])+":"+str(r["status"])
+            enqueue(db,owner,"research",event,title("RESEARCH FACTORY")+"\n━━━━━━━━━━━━━━━━━━━━\nBatch "+esc(r["day"])+"\nStatus: "+esc(r["status"])+"\nReview strategy results in the research desk.",priority=8,now=now)
+
+def send_result(db,client,url,row):
+    p=json.loads(row["payload"]);id=row["id"];owner=row["owner"];category=row["category"]
+    if category!="live" and category in PREFS and not prefs(db,owner)[category]:
+        finish(db,id,"suppressed");return 0
+    chart_job=category in ("charts","manual_chart")
+    try:
+        if chart_job:
+            from terminal_charts import chart,equity_chart
+            image=equity_chart(db,p["account"]) if p.get("account") else chart(db,p["trade"],p.get("lab",False),p.get("as_of"))
+            if image is None:
+                if category=="manual_chart":
+                    response=client.post(url+"sendMessage",json={"chat_id":owner,"text":"Chart unavailable: insufficient matching recorded observations. No substitute prices used."})
+                else:
+                    finish(db,id,"suppressed",error="insufficient matching chart observations");return 0
+            else:
+                response=client.post(url+"sendPhoto",data={"chat_id":owner,"caption":"SHORT EDGE AI · recorded market/equity evidence","disable_notification":"true"},files={"photo":("evidence.png",image,"image/png")})
+        else:
+            body={"chat_id":owner,"text":p["text"][:3800],"parse_mode":"HTML","link_preview_options":{"is_disabled":True},"disable_notification":category not in ("live","critical")}
+            if p.get("trade"):body["reply_markup"]=trade_buttons(id,p.get("lab",False))
+            response=client.post(url+"sendMessage",json=body)
+    except httpx.RequestError:
+        finish(db,id,"uncertain",error="transport outcome unknown");return 0
+    except Exception as exc:
+        finish(db,id,"failed",error=type(exc).__name__);return 0
+    try:data=response.json()
+    except ValueError:
+        finish(db,id,"uncertain",error="unreadable response");return 0
+    if response.status_code==429:
+        delay=max(1,min(300,int(data.get("parameters",{}).get("retry_after",5))))
+        finish(db,id,"queued",error="rate limited",retry_after=delay);return delay
+    if response.is_success and data.get("ok"):
+        result=data.get("result") or {}
+        finish(db,id,"delivered",result.get("message_id"))
+        log.info("TERMINAL DELIVERED | category=%s id=%s latency_s=%.2f",category,id,time.time()-row["event_ts"])
+        if not chart_job and p.get("trade") and p.get("kind") in ("entry","closed") and prefs(db,owner)["charts"]:
+            with db:enqueue(db,owner,"charts",id,"",priority=20,extra={"trade":p["trade"],"lab":p.get("lab",False),"as_of":row["event_ts"]})
+        return 0
+    finish(db,id,"failed" if 400<=response.status_code<500 else "uncertain",error="Telegram status "+str(response.status_code))
+    return 0
+
+def run(path,owner,url,chart_lane=False):
+    """Separate worker connection per lane; retries only confirmed 429s."""
+    last_capture=last_slow=0
+    while True:
+        db=None
+        try:
+            db=connect(path);ensure(db)
+            if hasattr(db,"conn"):
+                db.execute("SET statement_timeout TO '8s'")
+                db.execute("SET lock_timeout TO '2s'")
+            with httpx.Client(timeout=15) as client:
+                while True:
+                    now=time.time()
+                    if not chart_lane and now-last_capture>=10:
+                        for fn,args in ((capture_live,(db,now)),(capture_paper,(db,owner,now)),(capture_lab,(db,owner,now))):
+                            try:fn(*args)
+                            except Exception as exc:log.warning("TERMINAL CAPTURE FAILED | source=%s type=%s",fn.__name__,type(exc).__name__)
+                        last_capture=now
+                    if not chart_lane and now-last_slow>=60:
+                        for fn in (capture_health,capture_briefing,capture_research):
+                            try:fn(db,owner,now)
+                            except Exception as exc:log.warning("TERMINAL CAPTURE FAILED | source=%s type=%s",fn.__name__,type(exc).__name__)
+                        last_slow=now
+                    row=claim(db,chart_lane=chart_lane)
+                    if row:
+                        delay=send_result(db,client,url,row)
+                        time.sleep(max(1,delay))
+                    else:time.sleep(2)
+        except Exception as exc:
+            log.warning("TERMINAL LANE RECONNECT | chart=%s type=%s",chart_lane,type(exc).__name__)
+            time.sleep(5)
+        finally:
+            if db:db.close()
