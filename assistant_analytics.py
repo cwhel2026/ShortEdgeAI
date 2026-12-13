@@ -103,6 +103,8 @@ def format_report(report,mode="both"):
         lines.append(title)
         if not report[key]:lines.extend(["No completed trades in this period.",""]);continue
         r=report[key][0]
+        if key=="worst" and r["pnl"]>=0:lines.append("Lowest realised P&L; no negative result among traded accounts.")
+        if key=="best" and r["pnl"]<=0:lines.append("Highest realised P&L; no positive result among traded accounts.")
         lines.extend([r["name"],f"ID {r['id'][:12]}",
             f"Period P&L: USD {r['pnl']:+,.2f} · Closed: {r['closed']}",
             f"Win rate: {r['win_rate']:.1%} · Fees: USD {r['fees']:,.2f}",
@@ -144,3 +146,36 @@ def format_orderflow(data):
         f"Recorded accounts {len(a)} · open {sum(r['open'] for r in a)} · closed {sum(r['closed'] for r in a)} · uncertain {sum(r['uncertain'] for r in a)}",""]+
         [f"{r['symbol']} · {'fresh' if r['trade_fresh'] else 'STALE'} · {r['regime'] or 'unready'}" for r in rows if r["venue"]=="BITUNIX"]+
         ["",data["note"]])
+
+
+def breakdown(db,strategy_id,period="lifetime",group="side",now=None):
+    """Exact bounded detailed analysis. Sessions use entry time; P&L uses close time.
+    Refuse large reports rather than silently analyse an incomplete sample."""
+    from assistant_queries import _resolve
+    from feedback import metrics
+    sid=_resolve(db,strategy_id)
+    now=time.time() if now is None else now
+    start,end=window(period,now)
+    if group not in ("side","symbol","reason","session","weekday"):raise ValueError("Invalid breakdown group")
+    rows=[dict(r) for r in db.execute("SELECT id,symbol,side,entry_ts,exit_ts,realized,entry_fee,exit_fee,reason FROM research_positions WHERE account_id=? AND exit_ts>=? AND exit_ts<? ORDER BY exit_ts,id LIMIT 20001",(sid,start,end))]
+    if len(rows)>20000:return {"available":False,"reason":"More than 20,000 closes; narrow the period","strategy_id":sid}
+    groups={}
+    for r in rows:
+        if group=="session":
+            t=datetime.fromtimestamp(r["entry_ts"],ZoneInfo("UTC"))
+            london=t.astimezone(TZ);ny=t.astimezone(ZoneInfo("America/New_York"));tokyo=t.astimezone(ZoneInfo("Asia/Tokyo"))
+            labels=[label for label,d in (("Asia",tokyo),("London",london),("New York",ny)) if 8<=d.hour<17]
+            k=" / ".join(labels) or "Outside defined sessions"
+        elif group=="weekday":k=datetime.fromtimestamp(r["entry_ts"],TZ).strftime("%A")
+        else:k=str(r.get(group) or "unknown")
+        groups.setdefault(k,[]).append(r)
+    output=[]
+    for k,rs in groups.items():
+        m=metrics(rs);pnl=[r["realized"] for r in rs];wins=[p for p in pnl if p>0];losses=[p for p in pnl if p<0]
+        output.append({"group":k,**m,"fees":sum(r["entry_fee"]+(r["exit_fee"] or 0) for r in rs),
+            "average_winner":sum(wins)/len(wins) if wins else None,"average_loser":sum(losses)/len(losses) if losses else None,
+            "average_holding_seconds":sum(r["exit_ts"]-r["entry_ts"] for r in rs)/len(rs)})
+    row=db.execute("SELECT definition,hypothesis FROM strategy_registry WHERE id=?",(sid,)).fetchone()
+    return {"available":True,"strategy_id":sid,"name":name(row["definition"],row["hypothesis"]),"period":period,
+        "start_ts":start,"end_ts":end,"group":group,"rows":sorted(output,key=lambda r:(-r["net_pnl_before_funding"],r["group"])),
+        "closed":len(rows),"note":"Complete matching closed trades up to the explicit report cap. Session and weekday use entry time; period uses exit time. Drawdown is closed P&L, not marked equity."}
