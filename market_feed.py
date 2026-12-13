@@ -106,10 +106,13 @@ if old and tonumber(old)>=tonumber(ARGV[1]) then return 0 end
 if old and tonumber(ARGV[1])>tonumber(old)+1 then
   redis.call('HSET','shortedge:price_gaps',KEYS[1],old..':'..ARGV[1])
 end
-redis.call('XADD',KEYS[2],'*',unpack(ARGV,2))
+local primary_id=redis.call('XADD',KEYS[2],'*',unpack(ARGV,2))
 redis.call('SET',KEYS[1],ARGV[1])
 if #KEYS==4 then
-  local shadow=redis.pcall('XADD',KEYS[3],'MAXLEN','~',100000,'*',unpack(ARGV,2))
+  local fields={unpack(ARGV,2)}
+  table.insert(fields,'primary_stream');table.insert(fields,KEYS[2])
+  table.insert(fields,'primary_event_id');table.insert(fields,primary_id)
+  local shadow=redis.pcall('XADD',KEYS[3],'MAXLEN','~',100000,'*',unpack(fields))
   if type(shadow)=='table' and shadow.err then redis.pcall('INCR',KEYS[4]) end
 end
 return 1
