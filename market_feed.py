@@ -115,22 +115,27 @@ end
 return 1
 """
 
+MAX_GAP_RECOVERY_TICKS=2000
+
 async def recover_binance_gap(client,symbol,previous,next_id):
-    """Only replay a fully verified, bounded contiguous aggregate-trade gap."""
+    """All-or-nothing contiguous aggregate-ID repair, with a total time budget."""
     count=next_id-previous-1
-    if not 1<=count<=1000: return []
-    response=await client.get("https://fapi.binance.com/fapi/v1/aggTrades",params={"symbol":symbol,"fromId":previous+1,"limit":count})
-    response.raise_for_status()
-    payload=response.json()
-    if not isinstance(payload,list) or [int(x["a"]) for x in payload]!=list(range(previous+1,next_id)):
-        return []
+    if not 1<=count<=MAX_GAP_RECOVERY_TICKS:return []
     result=[]
-    for x in payload:
-        row=trade("BINANCE",symbol,x["a"],x["T"]/1000,x["p"],x["q"],"sell" if x["m"] else "buy")
-        row["recovered"]="1"
-        row["collector_received_ts"]=time.time()
-        result.append(row)
-    if any(a["ts"]>b["ts"] for a,b in zip(result,result[1:])): return []
+    async with asyncio.timeout(2):
+        for start in range(previous+1,next_id,1000):
+            size=min(1000,next_id-start)
+            response=await client.get("https://fapi.binance.com/fapi/v1/aggTrades",params={"symbol":symbol,"fromId":start,"limit":size})
+            response.raise_for_status()
+            payload=response.json()
+            if not isinstance(payload,list) or [int(x["a"]) for x in payload]!=list(range(start,start+size)):
+                return []
+            for x in payload:
+                row=trade("BINANCE",symbol,x["a"],x["T"]/1000,x["p"],x["q"],"sell" if x["m"] else "buy")
+                row["recovered"]="1"
+                row["collector_received_ts"]=time.time()
+                result.append(row)
+    if any(a["ts"]>b["ts"] for a,b in zip(result,result[1:])):return []
     return result
 
 async def collect_group(venue,group,bus,entry_watchdog=None):
@@ -161,7 +166,7 @@ async def collect_group(venue,group,bus,entry_watchdog=None):
                     symbol=row["symbol"]; old=cursors[symbol]; current=int(row["id"])
                     if old is not None and current>int(old)+1:
                         recovered=[]
-                        if time.monotonic()>=next_recovery and 1<=current-int(old)-1<=1000:
+                        if time.monotonic()>=next_recovery and 1<=current-int(old)-1<=MAX_GAP_RECOVERY_TICKS:
                             # Share the recovery budget across all collector groups.
                             if await bus.set("shortedge:binance_gap_recovery_budget","1",nx=True,ex=2):
                                 next_recovery=time.monotonic()+2
