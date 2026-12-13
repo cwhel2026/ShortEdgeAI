@@ -121,7 +121,15 @@ def test_different_shard_counts_cannot_overlap_and_release_on_disconnect():
         a.close()
         assert not acquire_topology_lock(b,four)
         c.close()
-        assert acquire_topology_lock(b,four)
+        # Closing the client socket may precede server-side session cleanup.
+        # Wait a bounded interval for the disconnected advisory locks to clear.
+        import time
+        deadline=time.monotonic()+3
+        acquired=acquire_topology_lock(b,four)
+        while not acquired and time.monotonic()<deadline:
+            time.sleep(.05)
+            acquired=acquire_topology_lock(b,four)
+        assert acquired
         a=connect(URL)
         assert not acquire_topology_lock(a,two)
     finally:
