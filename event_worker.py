@@ -275,7 +275,8 @@ def main():
     book_cache={}
     dynamic.book_lookup=lambda symbol:book_cache.get(symbol)
     native_books={};native_contracts={}
-    dynamic.native_book_lookup=lambda symbol:native_books.get(symbol)
+    from native_paper import book_at
+    dynamic.native_book_lookup=lambda symbol,ts:book_at(native_books.get(symbol),ts)
     dynamic.native_contract_lookup=lambda symbol:native_contracts.get(symbol)
     from research_leases import PartitionLeaseManager, read_lease_status, worker_instance_id
     holder=worker_instance_id(shard)
