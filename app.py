@@ -105,13 +105,14 @@ def research_infrastructure_status():
         try:
             workers = list_heartbeats(bus, worker_count)
             shard_metrics=read_shard_metrics(bus,worker_count)
-            from paper_position_monitor import HEALTH
+            from paper_position_monitor import HEALTH,comparison_summary
             import json
             shadow_raw=bus.get(HEALTH)
             if shadow_raw:
                 shadow=json.loads(shadow_raw)
                 age=time.time()-shadow["ts"]
                 position_shadow={**shadow,"status":"fresh" if 0<=age<=45 else "stale"}
+            position_shadow["validation"]=comparison_summary(bus)
             raw=bus.get("shortedge:bitunix_full_radar")
             if raw:
                 import json
