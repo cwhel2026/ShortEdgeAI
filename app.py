@@ -96,6 +96,7 @@ def research_infrastructure_status():
     worker_count = int(os.environ.get("RESEARCH_WORKER_COUNT", "1"))
     shard_metrics={"workers":[],"missing":list(range(worker_count)),"expected":worker_count,"complete":False,"throughput_eps":0}
     radar={"status":"missing"}
+    native_marks={"status":"missing"}
     position_shadow={"status":"missing","mode":"read_only_shadow"}
     redis_url = os.environ.get("REDIS_URL")
     if redis_url:
