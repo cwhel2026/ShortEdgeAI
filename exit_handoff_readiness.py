@@ -4,8 +4,6 @@ Report actual observed per-position coverage, freshness, ownership and model
 support. A healthy report alone cannot authorize handover: quiescence and a
 common durable per-position checkpoint are still mandatory.
 """
-import json
-import math
 import time
 from research_continuity import report_open
 from research_exit_ownership import read_fence
@@ -33,7 +31,9 @@ def inspect_positions(db,now=None,limit=100):
         if freshness!="fresh":blockers.append("mark_"+freshness)
         coverage=report_open(db,p)
         status=coverage.get("status","unavailable")
-        if status!="contiguous_observed_ids":blockers.append("coverage_"+status)
+        if status!="contiguous_through_last_recorded_id":blockers.append("coverage_"+status)
+        if status=="contiguous_through_last_recorded_id" and not 0<=now-coverage.get("last_ts",0)<=30:
+            blockers.append("coverage_stale")
         for reason in blockers:counts[reason]=counts.get(reason,0)+1
         if len(details)<limit:
             details.append({"position_id":p["id"],"symbol":p["symbol"],"owner":fence.owner,"epoch":fence.epoch,
