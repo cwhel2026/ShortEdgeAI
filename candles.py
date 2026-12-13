@@ -4,8 +4,11 @@ import math
 from storage import connect
 
 class Candles:
-    def __init__(self,path):
+    def __init__(self,path,initialize=True):
         self.db=connect(path)
+        # Workers that write to the already-provisioned shared candle store
+        # must not repeat table/index DDL for every market request.
+        if not initialize:return
         self.db.execute("""CREATE TABLE IF NOT EXISTS historical_candles(
           symbol TEXT NOT NULL, frame INTEGER NOT NULL, ts REAL NOT NULL,
           open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
