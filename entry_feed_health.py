@@ -21,8 +21,10 @@ class EntryWatchdog:
         self.deadline=self.clock()+seconds
 
     def published(self):
+        if self.phase not in ("subscription_startup","entry_publication"): return False
         self.last_tick=self.clock()
         self.arm("entry_publication",120)
+        return True
 
     def expired(self):
         return self.clock()>self.deadline
