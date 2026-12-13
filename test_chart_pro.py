@@ -203,3 +203,44 @@ def test_open_sequence_gap_visible(db):
     assert report_open(db,{"id":"open","symbol":symbol})["status"]=="contiguous_through_last_recorded_id"
     c.observe(symbol,"104",1704);c.flush()
     assert report_open(db,{"id":"open","symbol":symbol})["status"]=="gap_detected"
+
+
+def test_short_execution_zoom_and_retrospective_exit_candle(db):
+    from terminal_charts import trade_candle_window
+    p={"id":"zoom","symbol":"BINANCE:BTCUSDT","side":"short","entry":105,"stop":110,"target":100,
+       "entry_ts":1380,"exit_ts":1512,"exit_price":100,"reason":"target"}
+    rows,retrospective=trade_candle_window(db,p["symbol"],60,1512,p,review_as_of=1512)
+    assert not retrospective
+    assert rows[0]["ts"]==1020 and rows[-1]["ts"]==1440
+    rows,retrospective=trade_candle_window(db,p["symbol"],60,1512,p,review_as_of=1560)
+    assert retrospective and rows[-1]["ts"]==1500
+    assert all(r["ts"]<=1500 for r in rows)
+    rows,retrospective=trade_candle_window(db,"BITUNIX:BTCUSDT",60,1512,p,review_as_of=1560)
+    assert not rows and not retrospective
+    assert Image.open(io.BytesIO(chart(db,p,False,1512,review_as_of=1560))).size==(1440,1320)
+
+def test_closed_chart_request_preserves_exit_and_records_review_time(db):
+    p={"id":"review","symbol":"BINANCE:BTCUSDT","side":"short","entry":105,"stop":110,"target":100,
+       "entry_ts":1380,"exit_ts":1512,"exit_price":100,"reason":"target"}
+    identifier=chart_pro.request_trade(db,"owner","review",{"trade":p,"kind":"closed"},now=1561)
+    payload=json.loads(db.execute("SELECT payload FROM terminal_outbox WHERE id=?",(identifier,)).fetchone()[0])
+    assert payload["as_of"]==1512
+    assert payload["review_as_of"]==1561
+
+def test_marker_actions_at_exact_execution_coordinates(monkeypatch):
+    import terminal_charts as tc
+    labels=[];lines=[]
+    class Draw:
+        def line(self,coords,**kw):lines.append(tuple(coords))
+        def ellipse(self,*a,**kw):pass
+        def rounded_rectangle(self,*a,**kw):pass
+    monkeypatch.setattr(tc,"label",lambda d,xy,s,*a,**k:labels.append(s))
+    monkeypatch.setattr(tc,"text",lambda d,xy,s,*a,**k:labels.append(s))
+    p={"side":"short","entry_ts":1380,"exit_ts":1512,"entry":105,"exit_price":100}
+    tc.markers(Draw(),p,1512,1020,1560,lambda t:t-1000,lambda v:500-v)
+    assert "SELL TO OPEN" in labels and "BUY TO CLOSE" in labels
+    assert (380,tc.TOP,380,tc.BOTTOM) in lines
+    assert (512,tc.TOP,512,tc.BOTTOM) in lines
+    labels.clear()
+    tc.markers(Draw(),{**p,"side":"long"},1512,1020,1560,lambda t:t-1000,lambda v:500-v)
+    assert "BUY TO OPEN" in labels and "SELL TO CLOSE" in labels
