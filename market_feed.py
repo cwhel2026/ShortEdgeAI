@@ -756,12 +756,13 @@ async def bitunix_reference_group(symbols,bus):
 async def production():
     import os
     from redis.asyncio import Redis
-    bus=Redis.from_url(os.environ["REDIS_URL"])
-    from entry_feed_health import EntryWatchdog,cancel_tasks,entry_health_loop
+    import uuid
+    from entry_feed_health import EntryWatchdog,cancel_tasks,entry_health_loop,EntrySessionBus,EntryOwnershipLost
+    bus=EntrySessionBus(Redis.from_url(os.environ["REDIS_URL"]),uuid.uuid4().hex)
+    await bus.claim()
     watchdog=EntryWatchdog()
     watchdog.start()
-    await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks","shortedge:entry_feed_health")
-    await bus.set("shortedge:active_venue","NONE")
+    # Session claim already cleared entry metadata atomically.
     from candles import Candles
     cleanup=Candles(os.environ["DATABASE_URL"])
     try: logging.info("CANDLE RETENTION | removed=%s",cleanup.prune_old(time.time()))
@@ -781,6 +782,7 @@ async def production():
             venue_order=(preferred,"MEXC" if preferred=="BINANCE" else "BINANCE")
             retry_same=False
             for venue in venue_order:
+                if not await bus.owns_entry():return
                 tasks=[]
                 watchdog.last_tick=None
                 watchdog.arm("subscription_startup",180)
@@ -845,6 +847,9 @@ async def production():
                     if venue=="MEXC": tasks.append(asyncio.create_task(primary_recovery()))
                     done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                     for task in done: task.result()
+                except EntryOwnershipLost:
+                    logging.info("ENTRY SESSION SUPERSEDED | venue=%s",venue)
+                    return
                 except UniverseChanged as exc:
                     preferred=venue
                     retry_same=True
@@ -854,8 +859,7 @@ async def production():
                     logging.warning("FEED FAILED | venue=%s reason=%s",venue,str(exc))
                 finally:
                     watchdog.arm("subscription_teardown",45)
-                    await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks","shortedge:entry_feed_health")
-                    await bus.set("shortedge:active_venue","NONE")
+                    await bus.clear_entry()
                     if not await cancel_tasks(tasks):
                         logging.critical("ENTRY TEARDOWN TIMEOUT | venue=%s; restarting collector",venue)
                         os._exit(1)
@@ -865,8 +869,7 @@ async def production():
     finally:
         watchdog.arm("shutdown",45)
         if not await cancel_tasks([exits,liquidity,*native_tasks,*backup_tasks]): os._exit(1)
-        await bus.delete("shortedge:eligible_symbols","shortedge:market_ranks","shortedge:entry_feed_health")
-        await bus.set("shortedge:active_venue","NONE")
+        await bus.clear_entry()
         watchdog.stopped.set()
         await bus.aclose()
 

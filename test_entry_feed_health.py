@@ -39,3 +39,50 @@ def test_cancel_tasks_handles_completed_and_normal_cancellation():
         assert await cancel_tasks([t],timeout=1)
         assert t.cancelled()
     asyncio.run(scenario())
+
+
+def test_outgoing_collector_cannot_clear_or_overwrite_new_session():
+    import pytest
+    from entry_feed_health import (EntrySessionBus,EntryOwnershipLost,ENTRY_OWNER,
+                                  CLAIM_ENTRY,CLEAR_ENTRY,GUARDED_SET,GUARDED_DELETE)
+    class Bus:
+        def __init__(self):self.values={}
+        async def get(self,key):return self.values.get(key)
+        async def set(self,key,value,*args,**kwargs):self.values[key]=value;return True
+        async def delete(self,*keys):return sum(self.values.pop(k,None) is not None for k in keys)
+        async def eval(self,script,n,*args):
+            keys=args[:n];argv=args[n:]
+            if script==CLAIM_ENTRY:
+                self.values[keys[0]]=argv[0]
+            elif self.values.get(keys[0])!=argv[0]:return 0
+            if script in (CLAIM_ENTRY,CLEAR_ENTRY):
+                await self.delete(*keys[1:4])
+                self.values[keys[4]]="NONE"
+                return 1
+            if script==GUARDED_SET:
+                self.values[keys[1]]=argv[1]
+                return 1
+            if script==GUARDED_DELETE:return await self.delete(*keys[1:])
+            raise AssertionError("Unexpected script")
+    async def check():
+        bus=Bus()
+        old=EntrySessionBus(bus,"old")
+        new=EntrySessionBus(bus,"new")
+        key="shortedge:eligible_symbols"
+        await old.claim()
+        await old.set(key,"old-market",ex=420)
+        await new.claim()
+        await new.set(key,"new-market",ex=420)
+        await new.set("shortedge:active_venue","BINANCE")
+        assert not await old.owns_entry() and await new.owns_entry()
+        assert not await old.clear_entry()
+        assert not await old.delete(key)
+        with pytest.raises(EntryOwnershipLost):await old.set(key,"old-market",ex=420)
+        assert await bus.get(key)=="new-market"
+        assert await bus.get("shortedge:active_venue")=="BINANCE"
+        # Independent stream/exit metadata remains unaffected by this guard.
+        await old.set("unrelated","ok")
+        assert await bus.get("unrelated")=="ok"
+        assert await new.clear_entry()
+        assert await bus.get(key) is None
+    asyncio.run(check())
