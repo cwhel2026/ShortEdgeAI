@@ -72,7 +72,9 @@ def assess(spec,side,entry,stop,target,equity,risk,available,book,now,taker_fee=
     margin=notional/leverage
     # Reserve entry fee in the isolated budget; no favourable tier deductions.
     usable=margin-notional*taker_fee
-    liquidation=(adverse_entry-usable/qty)/(1-mm) if sign==1 else (adverse_entry+usable/qty)/(1+mm)
+    mark_based=(adverse_entry-usable/qty)/(1-mm) if sign==1 else (adverse_entry+usable/qty)/(1+mm)
+    entry_based=adverse_entry+sign*(adverse_entry*mm-usable/qty)
+    liquidation=max(mark_based,entry_based) if sign==1 else min(mark_based,entry_based)
     if not math.isfinite(liquidation) or liquidation<=0 or sign*(adverse_stop-liquidation)<=adverse_entry*buffer_bps/10000:
         return reject("stop_too_close_to_liquidation")
     return {"accepted":True,"reason":"conservative_estimate_only","side":side,"qty":qty,
