@@ -84,7 +84,7 @@ class PositionObserver:
                                       "updates":0,"state_changed":False}
             local=self.protection[key]
             old=self.positions.get(key)
-            if old and (any(old[k]!=p[k] for k in ("entry_ts","entry","side","symbol","target","expires")) or
+            if old and (any(old.get(k)!=p.get(k) for k in ("entry_ts","entry","side","symbol","target","expires","qty","entry_fee","risk_leverage")) or
                         local["management"]!=p.get("management",{})):
                 local["state_changed"]=True
             # Snapshots may lag the independent observer. Record disagreement,
