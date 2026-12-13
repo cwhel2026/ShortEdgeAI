@@ -350,7 +350,7 @@ def poll():
         info=tg("getWebhookInfo",{})
         if info.get("url"):
             raise RuntimeError("Webhook configured; remove it before starting polling")
-        tg("setMyCommands",{"commands":[{"command":k[1:],"description":v.split(" ",1)[-1].title()} for k,v in HEADINGS.items()]+[{"command":"start","description":"Open control centre"},{"command":"terminal","description":"Open Terminal 4.0"},{"command":"notifications","description":"Notification preferences"}]})
+        tg("setMyCommands",{"commands":[{"command":k[1:],"description":v.split(" ",1)[-1].title()} for k,v in HEADINGS.items()]+[{"command":"start","description":"Open control centre"},{"command":"terminal","description":"Open Terminal 4.0"},{"command":"notifications","description":"Notification preferences"},{"command":"chart","description":"Market chart: BTC 15m ema rsi"},{"command":"flow","description":"Order Flow Lab chart"},{"command":"equity","description":"Strategy equity chart"},{"command":"compare","description":"Compare strategy equity"},{"command":"heatmap","description":"Scanner market heatmap"},{"command":"gainers","description":"Scanner gainers"},{"command":"losers","description":"Scanner losers"},{"command":"chartstatus","description":"Chart delivery status"}]})
         logging.info("Telegram polling started")
         from terminal_delivery import run as delivery_lane
         from terminal_views import view as terminal_view,home_view
@@ -548,6 +548,26 @@ def poll():
                     owner=str(m.get("chat",{}).get("id"))
                     if m.get("chat",{}).get("type")!="private" or str(m.get("from",{}).get("id"))!=owner: continue
                     raw=m.get("text","").strip()
+                    from chart_pro import COMMANDS as chart_commands,parse_command as parse_chart,request as request_chart,status as chart_status
+                    if raw and raw.split()[0].split("@")[0].lower() in chart_commands:
+                        if owner!=chat:
+                            tg("sendMessage",{"chat_id":owner,"text":"Chart Pro is restricted to the project owner."})
+                            continue
+                        db=None
+                        try:
+                            spec=parse_chart(raw)
+                            db=terminal_connect(terminal_path)
+                            ensure_terminal(db)
+                            if spec["type"]=="status":reply=chart_status(db,owner)
+                            else:
+                                request_chart(db,owner,spec)
+                                reply="📈 CHART PRO | Request queued. Only matching recorded observations will be rendered."
+                            tg("sendMessage",{"chat_id":owner,"text":reply})
+                        except ValueError as exc:tg("sendMessage",{"chat_id":owner,"text":str(exc)})
+                        except Exception:tg("sendMessage",{"chat_id":owner,"text":"Chart Pro temporarily unavailable. No trading state was changed."})
+                        finally:
+                            if db:db.close()
+                        continue
                     if owner==chat and raw.split("@")[0] in ("/start","🏠 Main menu","/terminal","/notifications","⚙ Notification settings"):
                         assistant_mode.discard(owner)
                         reverse_pending=None;picker_sessions.pop(owner,None);live_selection.pop(owner,None)
