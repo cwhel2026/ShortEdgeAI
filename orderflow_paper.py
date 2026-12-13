@@ -42,7 +42,7 @@ def seed(db,now):
                 (account,version,d["name"]+" / cross-venue",risk,1000.,now))
 
 def fresh_mark(mark,now):
-    return bool(mark and mark.get("source")=="BITUNIX_FUNDING_REST" and
+    return bool(mark and mark.get("source")=="BITUNIX_TICKER_REST" and 0<=now-mark["funding_observed_ts"]<=20 and
         0<=now-mark["observed_ts"]<=MARK_MAX_AGE and
         math.isfinite(mark["markPrice"]) and mark["markPrice"]>0 and
         math.isfinite(mark["nextFundingTime"]) and mark["nextFundingTime"]/1000>now)
@@ -183,7 +183,9 @@ def advance(db,observations,now,enabled):
                 save(db,p,"open",t,"opened");continue
             # Open trades are monitored regardless of entry enablement.
             if t<p["entry_ts"]:continue
-            if t>=p["funding_ts"]:
+            if t<p["last_observation"]:
+                uncertain(db,p,now,"out_of_order_execution_observation");continue
+            if t>=p["funding_ts"] or (mark and mark["nextFundingTime"]/1000!=p["funding_ts"]):
                 uncertain(db,p,t,"funding_boundary_unresolved");continue
             if t-p["last_book"]>BOOK_MAX_AGE or not fresh_mark(mark,t) or mark["observed_ts"]-p["last_mark"]>MARK_MAX_AGE:
                 uncertain(db,p,t,"unobserved_book_or_mark_interval");continue
