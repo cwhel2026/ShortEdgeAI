@@ -159,14 +159,7 @@ def send_result(db,client,url,row):
         finish(db,id,"suppressed");return 0
     chart_job=category in ("charts","manual_chart")
     if category=="charts":
-        # Also recognise pre-Chart-Pro queued exit images without a kind field.
-        kind=p.get("kind")
-        if kind is None:
-            trade=p.get("trade") or {};cutoff=p.get("as_of")
-            if trade.get("exit_ts") is not None and cutoff is not None and trade["exit_ts"]<=cutoff:kind="closed"
-            elif trade.get("entry_ts") is not None and cutoff is not None and trade["entry_ts"]==cutoff:kind="entry"
-        if kind!="entry" or not prefs(db,owner)["chart_entry"]:
-            finish(db,id,"suppressed",error="Automatic chart disabled; use View trade chart");return 0
+        finish(db,id,"suppressed",error="Automatic charts disabled; use View trade chart");return 0
     try:
         if chart_job:
             from chart_pro import render
@@ -207,13 +200,6 @@ def send_result(db,client,url,row):
         result=data.get("result") or {}
         finish(db,id,"delivered",result.get("message_id"),live_notice_id=p.get("live_notice_id"))
         log.info("TERMINAL DELIVERED | category=%s id=%s latency_s=%.2f",category,id,time.time()-row["event_ts"])
-        if not chart_job and p.get("trade") and p.get("kind")=="entry":
-            from chart_pro import pending
-            settings=prefs(db,owner)
-            if settings["charts"] and settings["chart_entry"]:
-                if pending(db)<100:
-                    with db:enqueue(db,owner,"charts",id,"",priority=20,extra={"trade":p["trade"],"lab":p.get("lab",False),"as_of":row["event_ts"],"reply_to":result.get("message_id"),"kind":p["kind"]})
-                else:log.warning("CHART PRO BACKPRESSURE | automatic image omitted; text delivered")
         return 0
     finish(db,id,"failed" if 400<=response.status_code<500 else "uncertain",error="Telegram status "+str(response.status_code))
     return 0

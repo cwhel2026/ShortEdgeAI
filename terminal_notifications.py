@@ -8,8 +8,8 @@ from datetime import datetime,timedelta
 from zoneinfo import ZoneInfo
 
 TZ=ZoneInfo("Europe/London")
-PREFS={"paper":True,"lab":True,"charts":True,"chart_entry":True,"critical":True,"briefing":True,"research":True,"setups":False,"routine":False}
-LABELS={"paper":"Paper entries / exits","lab":"Order Flow Lab trades","charts":"Automatic chart attachments","chart_entry":"Entry chart images","critical":"Infrastructure incidents","briefing":"Daily performance briefing","research":"Research completion","setups":"Developing pump setups","routine":"Routine worker updates"}
+PREFS={"paper":True,"lab":True,"critical":True,"briefing":True,"research":True,"setups":False,"routine":False}
+LABELS={"paper":"Paper entries / exits","lab":"Order Flow Lab trades","critical":"Infrastructure incidents","briefing":"Daily performance briefing","research":"Research completion","setups":"Developing pump setups","routine":"Routine worker updates"}
 DDL=(
 "CREATE TABLE IF NOT EXISTS terminal_prefs(owner TEXT PRIMARY KEY,payload TEXT NOT NULL)",
 "CREATE TABLE IF NOT EXISTS terminal_outbox(id TEXT PRIMARY KEY,owner TEXT NOT NULL,category TEXT NOT NULL,priority INTEGER NOT NULL,created_ts REAL NOT NULL,event_ts REAL NOT NULL,state TEXT NOT NULL,payload TEXT NOT NULL,attempts INTEGER NOT NULL,next_ts REAL NOT NULL,message_id TEXT,error TEXT)",
@@ -93,7 +93,7 @@ def enqueue(db,owner,category,event_id,body,event_ts=None,priority=10,extra=None
     now=time.time() if now is None else now
     identifier=key(owner,category,event_id)
     payload={"text":body,**(extra or {})}
-    state="queued" if category=="live" or prefs(db,owner).get(category,True) else "suppressed"
+    state="suppressed" if category=="charts" else "queued" if category=="live" or prefs(db,owner).get(category,True) else "suppressed"
     db.execute("INSERT INTO terminal_outbox VALUES(?,?,?,?,?,?,?,?,?, ?,NULL,NULL) ON CONFLICT(id) DO NOTHING",
        (identifier,str(owner),category,priority,now,event_ts if event_ts is not None else now,state,json.dumps(payload),0,now))
     return identifier
@@ -126,7 +126,7 @@ def incident(db,owner,kind,active,body,now=None):
         enqueue(db,owner,"critical",f"{kind}:{generation}:{active}",title("⚠ INFRASTRUCTURE INCIDENT" if active else "✓ RECOVERY OBSERVATION")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(body)+"\n"+stamp(now),priority=0,now=now,extra={"incident":kind,"generation":generation,"active":active})
 def settings_view(db,owner):
     p=prefs(db,owner)
-    return "<b>NOTIFICATION CENTRE</b>\n━━━━━━━━━━━━━━━━━━━━\nChoose your alerts. Closed-trade charts are on demand only. Live execution safety notices always remain enabled.",{"inline_keyboard":[[{"text":("✓ " if p[k] else "○ ")+LABELS[k],"callback_data":"t4:p:"+k+":"+str(int(not p[k]))}] for k in PREFS]+[[{"text":"Delivery status","callback_data":"t4:queue"},{"text":"Home","callback_data":"t4:home"}]]}
+    return "<b>NOTIFICATION CENTRE</b>\n━━━━━━━━━━━━━━━━━━━━\nChoose your alerts. All trade charts are on demand only. Press View trade chart. Live execution safety notices always remain enabled.",{"inline_keyboard":[[{"text":("✓ " if p[k] else "○ ")+LABELS[k],"callback_data":"t4:p:"+k+":"+str(int(not p[k]))}] for k in PREFS]+[[{"text":"Delivery status","callback_data":"t4:queue"},{"text":"Home","callback_data":"t4:home"}]]}
 def queue_view(db,owner):
     rows=db.execute("SELECT state,COUNT(*) AS n FROM terminal_outbox WHERE owner=? GROUP BY state",(str(owner),)).fetchall()
     return "<b>DELIVERY JOURNAL</b>\n━━━━━━━━━━━━━━━━━━━━\n"+"\n".join(esc(r["state"].title())+": "+str(r["n"]) for r in rows)+"\n\nUncertain delivery is not automatically retried to avoid duplicate alerts."
