@@ -76,14 +76,14 @@ def geometry(spec,features,ts):
         stop=atr/100*mgmt["atr_stop_multiple"];target=atr/100*mgmt["atr_target_multiple"]
     return (stop,target) if all(math.isfinite(v) and 0<v<1 for v in (stop,target)) else None
 
-def prepare(db,id,account,symbol,ts,spec,features,now):
+def prepare(db,id,account,symbol,side,ts,spec,features,now):
     from factory import canonical
     g=geometry(spec,features,ts)
     if not g or symbol.startswith("BITUNIX:") or not 0<=now-ts<=5:return False
     deadline=ts+min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1))
     if deadline<=now:return False
     native=native_symbol(symbol)
-    cur=db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,native,features["_native_side"],ts))
+    cur=db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,native,side,ts))
     if not cur.rowcount:return False
     db.execute("INSERT INTO native_paper_intents VALUES(?,?,?,?,?,?,?,?,?,?,?)",(id,account,symbol,native,ts,now,deadline,*g,canonical(spec),"pending"))
     return True
