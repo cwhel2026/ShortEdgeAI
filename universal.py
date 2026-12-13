@@ -124,6 +124,9 @@ class UniversalLedger:
                     self._log_rejection(account,"duplicate_fill")
                     return False
                 from price_integrity import record
+                if price_evidence is not None:
+                    from research_liquidity import assess
+                    price_evidence={**price_evidence,"liquidity":assess(price_evidence.get("book"),symbol,price_evidence["ts"],side,"entry",qty,price,price_evidence.get("limit_entry",False))}
                 record(self.db,id,"entry",price_evidence,price)
                 self.db.execute("INSERT INTO research_position_risk VALUES(?,?,?,?,?)",(id,qty*risk_per_unit,stop,price*qty/leverage,leverage))
                 self.db.execute("UPDATE research_accounts SET balance=balance-? WHERE id=?",(fee,account))
@@ -146,6 +149,9 @@ class UniversalLedger:
                 return False
             self.db.execute("UPDATE research_accounts SET balance=balance+? WHERE id=?",(gross-fee-funding,p["account_id"]))
             from price_integrity import record
+            if price_evidence is not None:
+                from research_liquidity import assess
+                price_evidence={**price_evidence,"liquidity":assess(price_evidence.get("book"),p["symbol"],price_evidence["ts"],p["side"],"exit",p["qty"],price)}
             record(self.db,id,"exit",price_evidence,price)
             from research_stats_incremental import record_close
             from research_evolution import refresh_profile
