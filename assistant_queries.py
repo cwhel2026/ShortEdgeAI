@@ -2,11 +2,11 @@
 import json
 import time
 
-OPERATIONS=("strategies","strategy","trades","evidence","system","live","equity","batches","market","runtime","scanner","exchange","candles","railway","reversals","price_audit","performance","orderflow")
+OPERATIONS=("strategies","strategy","trades","evidence","system","live","equity","batches","market","runtime","scanner","exchange","candles","railway","reversals","price_audit","performance","orderflow","breakdown","compare")
 TOOLS=[{"type":"function","function":{"name":"read_project","description":
-    "Read authoritative project records. Strategies: search the entire catalogue by ID/name, current or legacy, paginated. Strategy: exact ID/prefix with definition, metrics and lifecycle. Trades: filter by strategy, market, side, status, time. Evidence: historical forward snapshots. System: worker freshness and capacity. Live: owner-only bindings, verification and recorded order states (not proof of exchange fills). Equity: recorded equity history for strategy. Batches: generation history. Market: latest stored marks by symbol. Runtime: Redis feed, queue metrics, heartbeats and partition leases. Scanner: exact strategy diagnostic and pending signals. Exchange: owner-only authenticated poller snapshot and freshness. Candles: stored coverage by market and venue. Railway: deployment inventory or classified recent runtime logs for exact service name in query, if configured. Reversals: compare existing stored reverse definitions with their parent and report exact contract mismatches, including exit distances. Price audit: per-open-position venue, mark freshness and recorded cursor gaps. Performance: exact full-account realised P&L extrema by period, including losses; use for any time-window ranking. Orderflow: separate Order Flow Lab market freshness and provisional ledger. Use multiple queries as needed, not guesses.",
+    "Read authoritative project records. Strategies: search the entire catalogue by ID/name, current or legacy, paginated. Strategy: exact ID/prefix with definition, metrics and lifecycle. Trades: filter by strategy, market, side, status, time. Evidence: historical forward snapshots. System: worker freshness and capacity. Live: owner-only bindings, verification and recorded order states (not proof of exchange fills). Equity: recorded equity history for strategy. Batches: generation history. Market: latest stored marks by symbol. Runtime: Redis feed, queue metrics, heartbeats and partition leases. Scanner: exact strategy diagnostic and pending signals. Exchange: owner-only authenticated poller snapshot and freshness. Candles: stored coverage by market and venue. Railway: deployment inventory or classified recent runtime logs for exact service name in query, if configured. Reversals: compare existing stored reverse definitions with their parent and report exact contract mismatches, including exit distances. Price audit: per-open-position venue, mark freshness and recorded cursor gaps. Performance: exact full-account realised P&L extrema by period, including losses; use for any time-window ranking. Breakdown: strategy-specific closed-trade statistics grouped by side, symbol, exit reason, entry session or weekday. Compare: exact period results for up to five strategy IDs. Orderflow: separate Order Flow Lab market freshness and provisional ledger. Use multiple queries as needed, not guesses.",
     "parameters":{"type":"object","properties":{"operation":{"type":"string","enum":list(OPERATIONS)},
-      "strategy_id":{"type":"string"},"query":{"type":"string"},"symbol":{"type":"string"},
+      "strategy_id":{"type":"string"},"strategy_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5},"group":{"type":"string","enum":["side","symbol","reason","session","weekday"]},"query":{"type":"string"},"symbol":{"type":"string"},
       "side":{"type":"string","enum":["long","short"]},"status":{"type":"string","enum":["all","open","closed"]},
       "scope":{"type":"string","enum":["current","legacy","all"]},"period":{"type":"string","enum":["today","yesterday","week","month","lifetime"]},"since":{"type":"number"},"until":{"type":"number"},"time_field":{"type":"string","enum":["entry","exit"]},
       "limit":{"type":"integer","minimum":1,"maximum":30},"offset":{"type":"integer","minimum":0}},
@@ -59,6 +59,15 @@ def read_project(db,owner,args):
     if op=="performance":
         from assistant_analytics import performance
         result.update(performance(db,args.get("period","today"),scope,limit,side=args.get("side"),symbol=args.get("symbol"),strategy_id=args.get("strategy_id")))
+    elif op=="breakdown":
+        from assistant_analytics import breakdown
+        result.update(breakdown(db,args.get("strategy_id"),args.get("period","lifetime"),args.get("group","side")))
+    elif op=="compare":
+        from assistant_analytics import performance
+        ids=args.get("strategy_ids")
+        if not isinstance(ids,list) or not 1<=len(ids)<=5:raise ValueError("Provide one to five strategy IDs")
+        now=time.time()
+        result["comparisons"]=[performance(db,args.get("period","lifetime"),"all",1,now=now,strategy_id=sid) for sid in dict.fromkeys(_resolve(db,x) for x in ids)]
     elif op=="orderflow":
         from assistant_analytics import orderflow
         result.update(orderflow(db))
