@@ -372,7 +372,8 @@ def run():
     """Run independently of strategy workers. Only reads the paper ledger."""
     import redis
     from storage import connect
-    logging.basicConfig(level=logging.INFO)
+    from logging_setup import configure
+    configure()
     bus = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True,
                                socket_timeout=3, socket_connect_timeout=3)
     db = connect(os.environ["DATABASE_URL"])
@@ -386,6 +387,8 @@ def run():
         next_refresh = next_health = 0.
         linked_watermarks={}
         linked_ticks=unlinked_ticks=nonmonotonic_links=0
+        calibration=None
+        from execution_metrics import redis_clock_calibration,observe_calibrated_reader
         started = time.time()
         while True:
             now = time.monotonic()
@@ -394,6 +397,9 @@ def run():
                 observer.defer_reconciliation(read_closed(db, gone), gone, now)
                 next_refresh = now + .5
             if now >= next_health:
+                before=time.time()
+                seconds,micros=bus.time()
+                calibration=redis_clock_calibration(before,seconds+micros/1e6,time.time())
                 first=bus.xrange(STREAM,count=1)
                 if first and stream_gap(cursor,first[0][0]):
                     observer.counts["possible_retention_gap"]+=1
@@ -404,7 +410,9 @@ def run():
                     if linked_event(row) is None:unlinked_ticks+=1
                     elif record_linked_watermark(linked_watermarks,row):linked_ticks+=1
                     else:nonmonotonic_links+=1
-                    for candidate in observer.observe(row, time.time(),event):
+                    received_at=time.time()
+                    observe_calibrated_reader(observer.latency,event,received_at,calibration)
+                    for candidate in observer.observe(row, received_at,event):
                         log.info("PAPER SHADOW TRIGGER | %s", json.dumps(candidate, separators=(",",":")))
                     cursor = event
             for result in observer.drain_reconciliation(time.monotonic()):
@@ -418,7 +426,7 @@ def run():
                           "open_positions":len(observer.positions)-len(observer.closing),"closing_comparisons":len(observer.closing),"cursor":cursor,
                           "mirror_errors":int(bus.get(MIRROR_ERRORS) or 0),
                           "counts":dict(observer.counts),"latency":observer.latency.snapshot(),
-                          "primary_stream_watermarks":dict(linked_watermarks),"linked_ticks":linked_ticks,
+                          "redis_clock_calibration":calibration,"primary_stream_watermarks":dict(linked_watermarks),"linked_ticks":linked_ticks,
                           "unlinked_ticks":unlinked_ticks,"nonmonotonic_links":nonmonotonic_links,
                           "protection_snapshot":{"positions":len(observer.protection_snapshot),
                               "matching":sum(v["matches"] for v in observer.protection_snapshot.values()),

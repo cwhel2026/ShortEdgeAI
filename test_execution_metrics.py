@@ -110,3 +110,19 @@ def test_transport_timing_decomposes_clocks_and_excludes_recovered():
     assert snap["redis_to_reader"]["p95_ms"]==200
     transport_timings(w,{"ts":100,"collector_received_ts":100.2,"recovered":"1"},"100300-1",100.5)
     assert w.snapshot()["exchange_to_collector"]["count"]==1
+
+
+def test_clock_calibration_handles_negative_raw_lag_without_fabricating_latency():
+    from execution_metrics import LatencyWindow,redis_clock_calibration,observe_calibrated_reader
+    w=LatencyWindow()
+    # Local clock is 200ms behind Redis; round trip 20ms.
+    c=redis_clock_calibration(99.79,100,99.81)
+    import pytest
+    assert c["offset_s"]==pytest.approx(-.2)
+    observe_calibrated_reader(w,"100000-0",99.85,c)
+    snap=w.snapshot()
+    assert snap["redis_to_reader_calibrated_estimate"]["p95_ms"]==50
+    assert snap["redis_to_reader_calibrated_upper"]["p95_ms"]==61
+    observe_calibrated_reader(w,"100010-0",99.815,c)
+    assert w.snapshot()["redis_to_reader_calibrated_estimate"]["invalid"]==1
+    assert redis_clock_calibration(100,100,101) is None

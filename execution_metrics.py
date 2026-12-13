@@ -117,3 +117,29 @@ def transport_timings(window,row,event_id,received_at):
             window.observe("collector_to_redis",(published-collector)*1000)
     except (KeyError,TypeError,ValueError,OverflowError,AttributeError):
         return
+
+
+def redis_clock_calibration(before,server_time,after):
+    """Estimate local minus Redis clock offset with a conservative RTT bound."""
+    import math
+    if not all(math.isfinite(x) for x in (before,server_time,after)) or not 0<=after-before<=.5:
+        return None
+    return {"offset_s":(before+after)/2-server_time,"uncertainty_s":(after-before)/2+.001,
+            "sampled_at":after}
+
+def observe_calibrated_reader(window,event_id,received_at,calibration):
+    """Keep raw negative durations invalid; report an interval, not a clamped estimate."""
+    if not calibration or not 0<=received_at-calibration["sampled_at"]<=30:return
+    try:
+        published=int(event_id.split("-",1)[0])/1000
+        estimate=received_at-published-calibration["offset_s"]
+        uncertainty=calibration["uncertainty_s"]
+        if estimate+uncertainty<0:
+            window.observe("redis_to_reader_calibrated_upper",None)
+            return
+        window.observe("redis_to_reader_calibrated_upper",(estimate+uncertainty)*1000)
+        if estimate>=uncertainty:
+            window.observe("redis_to_reader_calibrated_estimate",estimate*1000)
+        else:
+            window.observe("redis_to_reader_calibrated_estimate",None)
+    except (KeyError,TypeError,ValueError,AttributeError,OverflowError):return
