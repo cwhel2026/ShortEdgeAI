@@ -52,7 +52,7 @@ def capture_live(db,now):
     with db:
         for r in db.execute("SELECT id,telegram_id,created_ts,body FROM live_execution_notices n WHERE delivered_ts IS NULL AND NOT EXISTS (SELECT 1 FROM terminal_captured c WHERE c.source='live' AND c.id=CAST(n.id AS TEXT)) ORDER BY id LIMIT 50").fetchall():
             # Keep original notice semantics; never relabel submitted orders as fills.
-            enqueue(db,r["telegram_id"],"live",str(r["id"]),title("SHORT EDGE AI  /  LIVE EXECUTION")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(r["body"]),r["created_ts"],priority=0,now=now,extra={"live_notice_id":r["id"]})
+            enqueue(db,r["telegram_id"],"live",str(r["id"]),title("SHORT EDGE AI  /  LIVE EXECUTION")+"\n━━━━━━━━━━━━━━━━━━━━\n"+esc(r["body"][:3000])+("\n[Notice truncated; consult execution journal.]" if len(r["body"])>3000 else ""),r["created_ts"],priority=0,now=now,extra={"live_notice_id":r["id"]})
             db.execute("INSERT INTO terminal_captured VALUES(?,?) ON CONFLICT DO NOTHING",("live",str(r["id"])))
 
 def capture_briefing(db,owner,now):
@@ -164,10 +164,10 @@ def send_result(db,client,url,row):
             else:
                 response=client.post(url+"sendPhoto",data={"chat_id":owner,"caption":"SHORT EDGE AI · recorded market/equity evidence","disable_notification":"true"},files={"photo":("evidence.png",image,"image/png")})
         else:
-            body={"chat_id":owner,"text":p["text"][:3800],"parse_mode":"HTML","link_preview_options":{"is_disabled":True},"disable_notification":category not in ("live","critical")}
+            body={"chat_id":owner,"text":p["text"],"parse_mode":"HTML","link_preview_options":{"is_disabled":True},"disable_notification":category not in ("live","critical")}
             if p.get("trade"):body["reply_markup"]=trade_buttons(id,p.get("lab",False))
             if p.get("incident"):
-                body["reply_markup"]={"inline_keyboard":[[{"text":"Incident journal","callback_data":"t4:health"}]]}
+                body["reply_markup"]={"inline_keyboard":[[{"text":"Incident journal","callback_data":"t4:incident"}]]}
                 if not p["active"]:
                     original=key(owner,"critical",f"{p['incident']}:{p['generation']}:True")
                     old=db.execute("SELECT message_id,payload FROM terminal_outbox WHERE id=? AND state='delivered'",(original,)).fetchone()
