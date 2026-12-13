@@ -35,6 +35,7 @@ SECTION_MENUS={
 ASSISTANT_KEYBOARD=menu_keyboard([["✅ Create suggested strategies","❌ Cancel strategy draft"],["🧹 New conversation","🏠 Main menu"]])
 LABELS.update({"📉 Swing strategies":"/shorts","🏆 Swing leaderboard":"/shortleaderboard","✨ Generate strategies":"/confirm","📜 Generation history":"/batches"})
 LABELS["🤖 Edge AI assistant"]="/assistant"
+LABELS["🌊 Order Flow Lab"]="/oflab"
 
 
 def format_result(cmd,d):
