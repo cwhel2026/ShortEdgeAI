@@ -16,9 +16,9 @@ def record(db,trade_id,leg,evidence,fill_price):
     db.execute("INSERT INTO research_fill_evidence VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(trade_id,leg) DO NOTHING",
        (trade_id,leg,evidence["symbol"],evidence["ts"],evidence["price"],evidence.get("trigger"),fill_price,time.time()))
 
-    if any(k in evidence for k in ("exchange_trade_id","recovered","bar_high","bar_low")):
+    if any(k in evidence for k in ("exchange_trade_id","recovered","bar_high","bar_low","liquidity")):
         import json
-        origin={k:evidence[k] for k in ("exchange_trade_id","recovered","bar_high","bar_low") if k in evidence}
+        origin={k:evidence[k] for k in ("exchange_trade_id","recovered","bar_high","bar_low","liquidity") if k in evidence}
         db.execute("INSERT INTO research_fill_origin VALUES(?,?,?) ON CONFLICT DO NOTHING",(trade_id,leg,json.dumps(origin)))
 
 def mark_details(position,mark,now,max_age=30):
