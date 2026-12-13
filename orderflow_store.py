@@ -78,6 +78,8 @@ class Store:
                     (p["id"],p["venue"],p["symbol"],now,encode(p)))
             self.db.execute("""INSERT INTO oflab_worker VALUES(1,?,?) ON CONFLICT(id) DO UPDATE
                 SET updated_at=excluded.updated_at,payload=excluded.payload""",(now,encode(health)))
+        counts={r[0]:r[1] for r in self.db.execute("SELECT state,COUNT(*) FROM oflab_paper_orders GROUP BY state")}
+        return counts
     def prune(self,now,raw_hours=6):
         # Bounded deletes; never delete candidate evidence or completed research results.
         raw_hours=max(1,min(48,raw_hours))
