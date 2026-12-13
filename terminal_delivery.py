@@ -166,7 +166,7 @@ def send_result(db,client,url,row):
             image=render(db,p)
             if image is None:
                 if category=="manual_chart":
-                    response=client.post(url+"sendMessage",json={"chat_id":owner,"text":"Chart unavailable: insufficient matching recorded observations. No substitute prices used."})
+                    response=client.post(url+"sendMessage",json={"chat_id":owner,"text":"Chart unavailable: no sufficient matching market history or valid recorded execution levels. No substitute prices used."})
                 else:
                     finish(db,id,"suppressed",error="insufficient matching chart observations");return 0
             else:
