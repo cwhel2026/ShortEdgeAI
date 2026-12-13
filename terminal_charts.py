@@ -26,7 +26,7 @@ def text(d,xy,s,size=26,color=TEXT,bold=False,anchor=None):
 def fit(d,s,max_width,size=26,bold=False):
     s=str(s)
     while s and d.textlength(s,font=font(size,bold))>max_width:s=s[:-1]
-    return s if s==str(s) and len(s)==0 else s
+    return s
 def label(d,xy,s,max_width,size=26,color=TEXT,bold=False):
     value=str(s)
     if d.textlength(value,font=font(size,bold))>max_width:
@@ -119,7 +119,7 @@ def markers(d,p,as_of,t0,t1,x,y):
         if finite(t) and positive(v) and t0<=t<=min(t1,as_of):
             xx,yy=x(t),y(v);d.line((xx,TOP,xx,BOTTOM),fill=col,width=2)
             d.ellipse((xx-8,yy-8,xx+8,yy+8),fill=col,outline=BG,width=3)
-            text(d,(xx,TOP+4),label_,20,col,True,anchor="ma")
+            text(d,(xx,TOP+(4 if label_=="ENTRY" else 34)),label_,20,col,True,anchor="ma")
 def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
     rows=read_candles(db,symbol,frame,as_of)
     if len(rows)<3 or as_of-(rows[-1]["ts"]+frame)>2*frame:return None
@@ -232,4 +232,59 @@ def equity_chart(db,account,as_of=None):
         else:d.ellipse((pt[0]-4,pt[1]-4,pt[0]+4,pt[1]+4),fill=GREEN)
         prev=(r["ts"],pt)
     footer(d,["Latest recorded equity: "+price(valid[-1]["equity"])+" USD","Observed-window peak-to-trough drawdown: "+price(drawdown)+" USD",f"{len(valid)} valid snapshots · not lifetime drawdown · no backtest"])
+    return png(im)
+
+
+def comparison_chart(db,accounts,as_of):
+    if not exists(db,"research_equity_history"):return None
+    series=[]
+    for account in accounts:
+        rows=list(reversed([dict(r) for r in db.execute("SELECT ts,equity,stale_positions FROM research_equity_history WHERE account_id=? AND ts<=? ORDER BY ts DESC LIMIT 500",(account,as_of))]))
+        if sum(finite(r["equity"]) and not r["stale_positions"] for r in rows)<3:return None
+        series.append((account,rows))
+    vals=[r["equity"] for _,rs in series for r in rs if finite(r["equity"]) and not r["stale_positions"]]
+    t0=min(rs[0]["ts"] for _,rs in series);t1=max(rs[-1]["ts"] for _,rs in series)
+    im,d=canvas("Strategy equity comparison","Recorded forward equity in USD · individual observation windows","No normalisation · no backtesting")
+    x,y=axis(d,vals,t0,t1)
+    for i,(account,rows) in enumerate(series):
+        color=(GREEN,BLUE,GOLD,RED,"#bba5fa")[i];prev=None
+        for r in rows:
+            if not finite(r["equity"]) or r["stale_positions"]:prev=None;continue
+            pt=(x(r["ts"]),y(r["equity"]))
+            if prev and r["ts"]-prev[0]<=900:d.line((*prev[1],*pt),fill=color,width=4)
+            else:d.ellipse((pt[0]-4,pt[1]-4,pt[0]+4,pt[1]+4),fill=color)
+            prev=(r["ts"],pt)
+        text(d,(LEFT+(i%3)*370,740+(i//3)*42),account[:12],24,color,True)
+    footer(d,["Equity snapshots, not realised cash balances","Different start dates and missing intervals are not interpolated","All series required · up to 500 observations each"])
+    return png(im)
+
+def movers_chart(db,symbols,as_of,mode):
+    """A bounded scanner-universe snapshot, not an exchange-wide ranking."""
+    rows=[]
+    for symbol in symbols[:40]:
+        bars=read_candles(db,symbol,3600,as_of,1)
+        if not bars:continue
+        b=bars[-1]
+        # Require the latest completed hour; older candles aren't ranked.
+        if b["ts"]+3600!=int(as_of//3600)*3600:continue
+        rows.append((symbol,100*(b["close"]/b["open"]-1)))
+    if mode=="gainers":rows=sorted((r for r in rows if r[1]>0),key=lambda r:-r[1])[:12]
+    elif mode=="losers":rows=sorted((r for r in rows if r[1]<0),key=lambda r:r[1])[:12]
+    else:rows=sorted(rows,key=lambda r:-abs(r[1]))[:12]
+    if not rows:return None
+    im,d=canvas("Market "+("heatmap" if mode=="heatmap" else mode),"Current scanner subset · completed 1h candle change","Not exchange-wide 24h rankings")
+    if mode=="heatmap":
+        for i,(symbol,v) in enumerate(rows):
+            xx=55+(i%3)*447;yy=215+(i//3)*151
+            d.rounded_rectangle((xx,yy,xx+420,yy+130),radius=12,fill="#193e36" if v>=0 else "#3e2735")
+            label(d,(xx+18,yy+18),symbol,380,25,TEXT,True)
+            text(d,(xx+18,yy+58),f"{v:+.2f}%",38,GREEN if v>=0 else RED,True)
+    else:
+        maximum=max(abs(v) for _,v in rows) or 1.
+        for i,(symbol,v) in enumerate(rows):
+            yy=207+i*50
+            label(d,(55,yy),symbol,350,24,TEXT,True)
+            d.rounded_rectangle((425,yy+5,425+730*abs(v)/maximum,yy+32),radius=5,fill=GREEN if v>=0 else RED)
+            text(d,(W-65,yy),f"{v:+.2f}%",24,GREEN if v>=0 else RED,anchor="ra")
+    footer(d,[f"{len(rows)} shown · {len(symbols)} scanner symbols considered","Only symbols with latest completed 1h bars qualify","As of "+uk(as_of)+" UK · no substitution"])
     return png(im)
