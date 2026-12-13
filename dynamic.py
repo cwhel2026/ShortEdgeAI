@@ -86,6 +86,9 @@ class DynamicWorker:
         self.marks={}
         self.sequence_observer=None
         self.book_lookup=lambda symbol:None
+        self.native_book_lookup=lambda symbol:None
+        self.native_contract_lookup=lambda symbol:None
+        self.native_accounts=set()
         self.dirty_prices={}
         self.dirty_excursions={}
         self.open_cache={}
@@ -133,6 +136,8 @@ class DynamicWorker:
         ensure_cohort_schema(self.db)
         from research_position_excursions import ensure_schema
         ensure_schema(self.db)
+        from native_paper import ensure as ensure_native
+        ensure_native(self.db)
         self.db.commit()
     def flush_prices(self):
         if not self.dirty_prices and not self.dirty_clocks and not self.dirty_excursions: return
@@ -325,6 +330,8 @@ class DynamicWorker:
         publish_scanner_status(self, reverse_rows, catalog, {**reverse_blocks, **sleeping})
         publish_status(self,cohort,catalog,sleeping)
         self.catalog=catalog
+        from native_paper import enabled as native_enabled
+        self.native_accounts={r[0] for r in self.db.execute("SELECT id FROM native_paper_accounts")} if native_enabled() else set()
         self.scan_sleeping=sleeping
         self.frame_index=index
         self.refresh_at=now+5
@@ -403,7 +410,16 @@ class DynamicWorker:
                 if p["id"] in self.dirty_excursions:
                     write_excursions(self.db,{p["id"]:self.dirty_excursions[p["id"]]})
                     self.dirty_excursions.pop(p["id"])
-                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":level,"exchange_trade_id":trade_id,"recovered":recovered,"bar_high":bar_high,"bar_low":bar_low,"book":self.book_lookup(symbol)})
+                evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":level,"exchange_trade_id":trade_id,"recovered":recovered,"bar_high":bar_high,"bar_low":bar_low,"book":self.book_lookup(symbol)}
+                if p["account_id"] in self.native_accounts:
+                    from native_paper import quote,depth_vwap,SLIPPAGE
+                    book=self.native_book_lookup(symbol)
+                    q=quote(book,symbol,ts,"short" if long else "long",price)
+                    vwap=depth_vwap(q[1],p["qty"]) if q else None
+                    if vwap is not None:
+                        fill=min(fill,vwap*(1-SLIPPAGE),q[0]) if long else max(fill,vwap*(1+SLIPPAGE),q[0])
+                    evidence.update(book=book,native_policy=True,local_event_id=trade_id,exchange_trade_id=None,native_exit_depth="sampled" if vwap is not None else "unverified")
+                closed=self.ledger.close(p["id"],ts,fill,fill*p["qty"]*.0006,0,reason,price_evidence=evidence)
                 if closed:
                     # An account capped by open positions can scan again.
                     self.refresh_at=0
@@ -506,8 +522,23 @@ class DynamicWorker:
             placeholders=",".join("?" for _ in chunk)
             for row in self.db.execute("SELECT id,definition FROM dynamic_active WHERE id IN ("+placeholders+")",tuple(chunk)).fetchall():
                 definitions[row[0]]=json.loads(row[1])
+        native_meta={}
+        if symbol.startswith("BITUNIX:") and pending_due:
+            native_meta={r["id"]:r for r in self.db.execute("SELECT * FROM native_paper_intents WHERE execution_symbol=? AND status=\'pending\'",(symbol,))}
         for p in pending_due:
             spec=definitions.get(p["account_id"])
+            if p["id"] in native_meta:
+                from native_paper import fill as native_fill,finish as native_finish
+                outcome=native_fill(self,p,native_meta[p["id"]],spec,symbol,ts,price,tick_fresh,trade_id)
+                if outcome in ("awaiting_native_tick","awaiting_native_book","awaiting_native_contract","claim_unavailable","wrong_venue"):continue
+                native_finish(self.db,p["id"],outcome)
+                self.pending_cache.pop(symbol,None);self.open_cache.pop(symbol,None)
+                if outcome=="filled":self.refresh_at=0
+                log.info("NATIVE PAPER ENTRY | id=%s strategy=%s symbol=%s outcome=%s signal_age=%.3fs",p["id"][:12],p["account_id"][:12],symbol,outcome,ts-p["ts"])
+                continue
+            # A native pilot account must never fall through to foreign execution.
+            if p["account_id"] in self.native_accounts:
+                continue
             max_delay=min(30,max(1,(spec.get("hold_seconds") or 3153600000)*.1)) if spec else 0
             pump_pending=bool(spec and spec.get("execution",{}).get("market")=="pump_swings"
                               and ts-p["ts"]<=30)
@@ -657,6 +688,7 @@ class DynamicWorker:
             and not missing_by_account[account]]
         blocked=entry_blocks(self.db,eligible_candidates,self.catalog,symbol,ts)
         for account in sorted(candidates):
+            if account in self.native_accounts and not symbol.startswith(("BINANCE:","MEXC:")):continue
             # Feature readiness is symbol-specific.  A strategy may be ready
             # on BTC while (for example) RSI/volume is still warming on one
             # newly listed altcoin.  Do not run the expensive admission and
@@ -748,15 +780,21 @@ class DynamicWorker:
             if self.lease_holder and not try_claim(self.db,entry_claim_key(account,symbol,event,side),self.lease_holder,self.fence_token):
                 continue
             with self.db:
-                cur=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts))
+                if account in self.native_accounts:
+                    from native_paper import prepare as native_prepare,native_symbol
+                    queued=native_prepare(self.db,id,account,symbol,side,ts,spec,features,time.time())
+                    self.pending_cache.pop(native_symbol(symbol),None)
+                else:
+                    queued=self.db.execute("INSERT INTO dynamic_pending VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(id,account,symbol,side,ts)).rowcount
                 self.pending_cache.pop(symbol,None)
-                if cur.rowcount:
+                if queued:
                     if account in self.reverse_created:
                         self.reverse_signals[account]={"symbol":symbol,"side":side,"ts":ts}
                     self.record_reverse_activity(account,symbol,ts,"signal_"+side)
                     self.db.execute("CREATE TABLE IF NOT EXISTS research_entry_context(id TEXT PRIMARY KEY, context TEXT NOT NULL)")
                     context={"signal_ts":ts,"signal_price":price,"regimes":sorted(regimes),"rules":[{**rule,"observed":features.get((rule["feature"],rule["frame"])),"bar_end":features.get(("_bar_end",rule["frame"]))} for rule in spec["entries"][side]],"sequence_definition":spec.get("sequence",{}).get(side,[])}
                     context["signal_symbol"]=symbol
+                    if account in self.native_accounts:context["execution_policy"]="bitunix_native_post_signal"
                     context["signal_exchange_trade_id"]=trade_id
                     context["indicator_source_history"]={str(frame):sorted(indicator_sources.get((symbol,frame),{"unknown"})) for frame in frames} if indicator_sources is not None else {"status":"unknown"}
                     context["indicator_source_note"]="Conservative source history; may include earlier warmup bars no longer in the active window. Not execution venue."
