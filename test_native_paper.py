@@ -135,3 +135,45 @@ def test_retaining_books_does_not_relax_evidence_freshness():
     assert book_at([b],now+4) is None
     assert book_at([b],now-1) is None
     assert quote(b,"BITUNIX:BTCUSDT",now+4,"long",100) is None
+
+
+def test_native_guard_reports_exact_reason_without_relaxing_policy():
+    now=1000.;s="BITUNIX:BTCUSDT";b=book(now);c=contract(now-5)
+    fill_price=quote(b,s,now,"long",100)[0]
+    reasons=[]
+    def guard(c,b,qty,stop=98,leverage=10):
+        return size_guard(c,b,"long",qty,fill_price,stop,leverage,s,now,100,on_reject=reasons.append)
+    assert guard(c,b,1.123456)==1.1234 and not reasons
+    assert guard(c,b,.00001) is None and reasons[-1]=="quantity_below_minimum"
+    assert guard(c,b,101) is None and reasons[-1]=="quantity_above_maximum"
+    assert guard(c,{**b,"asks":[[100.01,.1]]},1) is None and reasons[-1]=="insufficient_displayed_depth"
+    assert guard(c,{**b,"asks":[[100.01,.1],[100.02,100]]},1) is None and reasons[-1]=="depth_vwap_exceeds_fill"
+    assert guard(c,b,1,stop=90,leverage=20) is None and reasons[-1]=="maintenance_margin_buffer"
+    assert guard({**c,"max_leverage":5},b,1) is None and reasons[-1]=="contract_unavailable_or_leverage"
+    assert guard(c,{**b,"received_ts":now-4},1) is None and reasons[-1]=="book_not_qualified"
+
+def test_native_ledger_reject_reason_correlates_to_intent(pilot,monkeypatch,caplog):
+    import logging
+    w,parent,sid=pilot
+    now=time.time()
+    spec,p,meta=queue(w,sid,now-2)
+    w.native_seen[p["id"]]=now-1
+    w.native_contract_lookup=lambda s:contract(now-4)
+    w.native_book_lookup=lambda s,ts:{**book(ts),"asks":[[100.01,.00001]]}
+    with caplog.at_level(logging.INFO):
+        assert fill(w,p,meta,spec,"BITUNIX:BTCUSDT",now-.1,100,True,"x")=="ledger_rejected"
+    assert w.ledger.last_entry_rejection=="insufficient_displayed_depth"
+    assert "NATIVE PAPER LEDGER REJECT" in caplog.text
+    assert "reason=insufficient_displayed_depth" in caplog.text
+    assert not w.db.execute("SELECT 1 FROM research_positions WHERE id=?",(p["id"],)).fetchone()
+
+def test_repeated_rejection_logging_is_periodic(pilot,monkeypatch,caplog):
+    import logging
+    w,parent,sid=pilot
+    clock=[0.]
+    monkeypatch.setattr("universal.time.monotonic",lambda:clock[0])
+    with caplog.at_level(logging.INFO):
+        for t in (0,20,40,60,80):
+            clock[0]=t
+            w.ledger._log_rejection(sid,"position_limit")
+    assert sum("ENTRY REJECTED" in r.message for r in caplog.records)==2
