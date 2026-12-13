@@ -25,6 +25,42 @@ def ensure_schema(db):
     db.commit()
 
 
+PENDING_DDL = """CREATE TABLE IF NOT EXISTS research_evolution_pending(
+  strategy_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, queued_at DOUBLE PRECISION NOT NULL)"""
+
+def ensure_pending_schema(db):
+    db.execute(PENDING_DDL)
+    db.commit()
+
+def enqueue_profile(db,strategy_id,now=None):
+    """Called in the same transaction as the authoritative paper close."""
+    db.execute("""INSERT INTO research_evolution_pending VALUES(?,1,?)
+        ON CONFLICT(strategy_id) DO UPDATE SET
+        revision=research_evolution_pending.revision+1,queued_at=excluded.queued_at""",
+        (strategy_id,time.time() if now is None else now))
+
+def drain_pending_profiles(db,limit=100):
+    """Background analytics only. Conditional delete preserves newer closes."""
+    rows=db.execute("""SELECT strategy_id,revision FROM research_evolution_pending
+                       ORDER BY queued_at,strategy_id LIMIT ?""",(int(limit),)).fetchall()
+    completed=0
+    failed=0
+    for strategy_id,revision in ((r[0],r[1]) for r in rows):
+        try:
+            profile=refresh_profile(db,strategy_id)
+            if profile is None:
+                failed+=1
+                continue
+            with db:
+                db.execute("DELETE FROM research_evolution_pending WHERE strategy_id=? AND revision=?",
+                           (strategy_id,revision))
+            completed+=1
+        except Exception:
+            db.rollback() if hasattr(db,"rollback") else db.conn.rollback()
+            __import__("logging").getLogger(__name__).exception("Forward profile refresh failed")
+            failed+=1
+    return {"completed":completed,"failed":failed,"remaining":db.execute("SELECT count(*) FROM research_evolution_pending").fetchone()[0]}
+
 def _session_bucket(entry_ts):
     hour = time.gmtime(entry_ts).tm_hour
     if 0 <= hour < 8:
