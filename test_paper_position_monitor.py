@@ -148,3 +148,19 @@ def test_watermark_comparison_uses_primary_identity_not_shadow_cursor():
     assert compare_watermark({"stream":stream,"event_id":"101-0","ts":101},marks,102)["status"]=="observed_behind"
     assert compare_watermark({"stream":stream,"event_id":"101-0","ts":101},marks,200)["status"]=="stale_research"
     assert compare_watermark({"stream":stream+":p1","event_id":"100-10","ts":101},marks,102)["status"]=="unlinked_stream"
+
+
+@pytest.mark.parametrize("native,fill,expected",[(False,94*.9995,"matched"),(False,93.,"mismatch"),(True,93.,"outside_base_tick_model")])
+def test_shadow_base_fill_comparison_is_scoped_to_exact_tick(native,fill,expected):
+    import json
+    obs=PositionObserver()
+    obs.replace_positions([position()],101)
+    obs.observe(tick(102,94,"event-a"),102.1)
+    gone=obs.replace_positions([],103)
+    record={"id":"p","exit_ts":102,"reason":"stop","source_symbol":"BITUNIX:BTCUSDT",
+            "observed_ts":102,"observed_price":94,"exit_price":fill,
+            "origin":json.dumps({"local_event_id":"event-a","native_policy":native})}
+    obs.defer_reconciliation([record],gone,103)
+    result=obs.drain_reconciliation(105)[0]
+    assert result["evidence_status"]=="exact_tick_match"
+    assert result["base_fill_status"]==expected
