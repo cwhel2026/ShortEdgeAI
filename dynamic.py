@@ -77,6 +77,15 @@ def opportunity_score(features,ts):
         score=max(score,min(50,20*ret/atr)+min(30,10*max(0,volume-1))+min(20,abs(features.get(("rsi",frame),50)-50)*.4))
     return round(score,2)
 
+def stateless_rule_signature(compiled,features):
+    """Exactly the inputs consumed by compiled_direction; no time bucketing."""
+    return tuple((key in features,features.get(key)) for _,rules in compiled for key,_,_ in rules)
+
+def cache_unmatched_pump(cache,key,signature,limit=8192):
+    if key not in cache and len(cache)>=limit:
+        cache.pop(next(iter(cache)))
+    cache[key]=signature
+
 def diagnostic_due(cache,key,state,now,interval=30,limit=4096):
     """Log state transitions immediately; bound repeated diagnostics and memory."""
     previous=cache.get(key)
@@ -102,6 +111,8 @@ class DynamicWorker:
         self.native_seen={}
         self.native_wait_reasons={}
         self.pump_diagnostics={}
+        self.pump_unmatched={}
+        self.pump_cached_skips=0
         self.dirty_prices={}
         self.dirty_excursions={}
         self.open_cache={}
@@ -328,6 +339,7 @@ class DynamicWorker:
             self.compiled={account:compile_entries(spec) for account,(spec,_) in catalog.items()}
             self.last_bars.clear()
         if catalog_changed or schedule_changed:
+            self.pump_unmatched.clear()
             routed={account:definition for account,definition in catalog.items() if account not in sleeping}
             self.routing_index=StrategyRoutingIndex.from_catalog(routed)
             self.scanner_frames=tuple({frozenset(frames) for _,frames in routed.values()})
@@ -663,14 +675,27 @@ class DynamicWorker:
         # change before the paper executor can create the short signal.
         pump_level=pump_level_for(symbol)
         if pump_level.get("phase") in ("top_confirmed", "slowing"):
-            for account, (spec, _) in self.catalog.items():
+            # Never bypass the scanner's position/day/capacity sleep state.
+            for account,spec in self.routing_index.specs.items():
                 execution=spec.get("execution", {})
-                pump_strategy=execution.get("market")=="pump_swings"
-                if pump_strategy and market_allowed(spec):
+                if execution.get("market")=="pump_swings" and market_allowed(spec):
                     candidates.add(account)
+        # Pure, previously evaluated nonmatching pump rules cannot match
+        # until their exact feature inputs change. Stateful sequences and
+        # matching rules always follow the normal admission/clock path.
+        pump_signatures={}
+        for account in tuple(candidates):
+            spec=self.catalog[account][0]
+            if spec.get("sequence") or spec.get("execution",{}).get("market")!="pump_swings":continue
+            key=(account,symbol)
+            signature=stateless_rule_signature(self.compiled[account],features)
+            pump_signatures[account]=signature
+            if key in self.pump_unmatched and self.pump_unmatched[key]==signature:
+                candidates.remove(account)
+                self.pump_cached_skips+=1
         for account in self.reverse_created.keys() & self.routing_index.candidate_ids(changed):
             if account not in candidates:
-                self.record_reverse_activity(account,symbol,ts,"market_filter")
+                self.record_reverse_activity(account,symbol,ts,"entry_rules_unmatched" if account in pump_signatures else "market_filter")
         if not candidates: return
         regimes=market_regimes(features,ts)
         self.opportunities[symbol]=(ts,opportunity_score(features,ts),sorted(regimes))
@@ -680,6 +705,8 @@ class DynamicWorker:
         if time.monotonic()-self.report_at>=60:
             log.info("MARKET RADAR | candidate bar events by regime=%s",dict(self.regime_counts))
             log.info("STRATEGY EVALUATIONS | %s",self.evaluation_counts)
+            log.info("PUMP RULE CACHE | unchanged_nonmatches_skipped=%d",self.pump_cached_skips)
+            self.pump_cached_skips=0
             self.evaluation_counts.clear()
             self.regime_counts.clear()
             self.report_at=time.monotonic()
@@ -780,6 +807,8 @@ class DynamicWorker:
                     self.db.execute("INSERT INTO dynamic_signal_clock VALUES(?,?,?) ON CONFLICT(account_id,symbol) DO UPDATE SET bar_ts=excluded.bar_ts",(account,symbol,event))
             self.clocks[key]=event
             side=self.sequential_direction(account,symbol,ts,spec,features) if spec.get("sequence") else compiled_direction(self.compiled[account],features)
+            if account in pump_signatures and side!="short":
+                cache_unmatched_pump(self.pump_unmatched,(account,symbol),pump_signatures[account])
             # Pump-watch candidates have their own hourly reversal trigger.
             # The reversal phase complements the declared indicator rules.
             execution=spec.get("execution",{})
