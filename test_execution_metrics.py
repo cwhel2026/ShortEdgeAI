@@ -98,3 +98,15 @@ def test_missing_metrics_read_does_not_create_schema(tmp_path):
         write_metrics(db,{"throughput_eps":123},now=1000,initialize=False)
         assert read_metrics(db)["throughput_eps"]==123
     finally:db.close()
+
+
+def test_transport_timing_decomposes_clocks_and_excludes_recovered():
+    from execution_metrics import LatencyWindow,transport_timings
+    w=LatencyWindow()
+    transport_timings(w,{"ts":100,"collector_received_ts":100.2},"100300-0",100.5)
+    snap=w.snapshot()
+    assert snap["exchange_to_collector"]["p95_ms"]==200
+    assert snap["collector_to_redis"]["p95_ms"]==100
+    assert snap["redis_to_reader"]["p95_ms"]==200
+    transport_timings(w,{"ts":100,"collector_received_ts":100.2,"recovered":"1"},"100300-1",100.5)
+    assert w.snapshot()["exchange_to_collector"]["count"]==1
