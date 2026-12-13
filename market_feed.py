@@ -813,6 +813,8 @@ async def production():
     if native_enabled():
         from native_mark_evidence import run as observe_marks
         native_tasks.append(asyncio.create_task(observe_marks(bus,os.environ["DATABASE_URL"])))
+        from native_funding_evidence import run as observe_settlements
+        native_tasks.append(asyncio.create_task(observe_settlements(bus,os.environ["DATABASE_URL"])))
     backup_tasks=[]
     preferred="BINANCE"
     try:

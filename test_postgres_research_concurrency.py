@@ -105,3 +105,25 @@ def test_independent_concurrent_same_tick_closes_exactly_once():
         assert l.db.execute("SELECT closed FROM research_forward_stats WHERE account_id=?",(account,)).fetchone()[0]==1
         assert l.db.execute("SELECT aggregate_id FROM research_independent_progress WHERE position_id=?",(pid,)).fetchone()[0]==101
     finally:l.db.close()
+
+
+def test_native_public_evidence_queries_on_postgres():
+    from native_paper import ensure as ensure_native
+    from native_mark_evidence import open_symbols
+    from native_funding_evidence import ensure_schema,symbols_for_poll,record_settlements,read_summary
+    l=UniversalLedger(URL)
+    account="ci-funding-"+uuid.uuid4().hex
+    try:
+        ensure_native(l.db)
+        ensure_schema(l.db,now=120)
+        l.account(account)
+        assert l.open(account,account,"BITUNIX:SETTLEUSDT","long",100,100,1,.06,95,110,300)
+        with l.db:
+            l.db.execute("INSERT INTO native_paper_accounts VALUES(?,?,?)",(account,"parent-"+account,100))
+        assert "SETTLEUSDT" in open_symbols(URL)
+        assert "SETTLEUSDT" in symbols_for_poll(l.db,120)
+        event={"fundingTime":"150000","markPrice":"110","fundingRate":"0.001"}
+        assert record_settlements(l.db,"SETTLEUSDT",[event],120,160)["inserted"]==1
+        assert record_settlements(l.db,"SETTLEUSDT",[event],120,160)["inserted"]==0
+        assert read_summary(l.db)["sample_records"]>=1
+    finally:l.db.close()
