@@ -47,16 +47,16 @@ def test_disputed_when_official_range_or_exact_id_conflicts():
 
 def test_no_match_is_not_proof_of_invalid_tick():
     status,r=reconcile(evidence(),position(),Exchange(ticks=[]))
-    assert status=="unconfirmed"
+    assert status=="candle_consistent"
     status,r=reconcile(evidence(),position(),Exchange(ticks=[{"a":43,"T":1799500,"p":"100"}]),None,{"exchange_trade_id":"42"})
-    assert status=="unconfirmed"
+    assert status=="candle_consistent"
 
 def test_source_and_ledger_mismatch_no_network():
     x=Exchange()
     e=evidence();p=position()
     assert reconcile(e,{**p,"symbol":"MEXC:PORTALUSDT"},x)[0]=="disputed"
     assert reconcile(e,{**p,"exit_price":99.94},x)[0]=="disputed"
-    assert reconcile({**e,"source_symbol":"MEXC:PORTALUSDT"},{**p,"symbol":"MEXC:PORTALUSDT"},x)[0]=="unsupported_venue"
+    assert reconcile({**e,"source_symbol":"OTHER:PORTALUSDT"},{**p,"symbol":"OTHER:PORTALUSDT"},x)[0]=="unsupported_venue"
     assert not x.calls
 
 def test_persisted_origin_and_audit_panel_without_ledger_rewrite(tmp_path):
@@ -99,3 +99,58 @@ def test_audit_summary_never_counts_disputed_trade_as_matched(tmp_path):
     assert s["closed_trade_count"]==3 and s["both_observations_matched"]=={"closed":1,"pnl":10.}
     assert db.execute("SELECT SUM(realized) FROM research_positions").fetchone()[0]==60.
     db.close()
+
+
+class OtherExchange:
+    def __init__(self,venue,price=100,low=99,ticks=True):
+        self.venue=venue;self.price=price;self.low=low;self.ticks=ticks
+    def get(self,url,params):
+        if self.venue=="MEXC":
+            assert url.endswith("PORTAL_USDT")
+            if "/kline/" in url:
+                assert params=={"interval":"Min1","start":1740,"end":1799}
+                data={"time":[1740],"open":[101],"high":[103],"low":[self.low],"close":[101],"vol":[10]}
+            else:
+                assert "/deals/" in url and params=={"limit":100}
+                data=[{"t":1799500,"p":self.price}] if self.ticks else []
+            body={"success":True,"code":0,"data":data}
+        else:
+            assert url.endswith("/kline")
+            assert params=={"symbol":"PORTALUSDT","interval":"1m","endTime":1800000,"limit":1,"type":"LAST_PRICE"}
+            body={"code":0,"data":[{"time":1740000,"open":"101","high":"103","low":str(self.low),"close":"101","baseVol":"10","type":"LAST_PRICE"}]}
+        return httpx.Response(200,json=body,request=httpx.Request("GET",url))
+
+@pytest.mark.parametrize("venue",["MEXC","BITUNIX"])
+def test_other_venue_range_and_tick_limits(venue):
+    symbol=venue+":PORTALUSDT";e={**evidence(),"source_symbol":symbol};p={**position(),"symbol":symbol}
+    status,r=reconcile(e,p,OtherExchange(venue),origin={"exchange_trade_id":"local-generated-id"})
+    assert status==("matched_observation" if venue=="MEXC" else "candle_consistent")
+    assert r["official_range"]=="in_range"
+    assert reconcile(e,p,OtherExchange(venue,low=101))[0]=="disputed"
+    assert reconcile(e,p,OtherExchange(venue,ticks=False))[0]=="candle_consistent"
+
+def test_451_backoff_is_persisted_and_other_venue_continues(tmp_path,monkeypatch):
+    from research_integrity_audit import run
+    from universal import UniversalLedger
+    path=str(tmp_path/"access.sqlite");l=UniversalLedger(path);l.account("a")
+    now=2000.
+    for venue in ("BINANCE","MEXC"):
+        symbol=venue+":PORTALUSDT"
+        l.db.execute("""INSERT INTO research_positions(id,account_id,symbol,side,entry_ts,entry,qty,entry_fee,stop,target,expires,exit_ts,exit_price,realized,reason)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",(venue,"a",symbol,"long",1700,102,1,0,100,104,2100,1799.5,99.95,-2.05,"stop"))
+        record(l.db,venue,"exit",{"symbol":symbol,"ts":1799.5,"price":100,"trigger":100},99.95)
+    l.db.commit();l.db.close()
+    calls=[]
+    class Client:
+        def __init__(self,**kw):pass
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def get(self,url,params):
+            calls.append(url)
+            if "binance" in url:return httpx.Response(451,request=httpx.Request("GET",url))
+            return OtherExchange("MEXC").get(url,params)
+    monkeypatch.setattr("research_integrity_audit.httpx.Client",Client)
+    assert run(path,now=now)=={"unavailable":1,"matched_observation":1}
+    d=connect(path);assert d.execute("SELECT reason FROM research_audit_access WHERE venue='BINANCE'").fetchone()[0]=="HTTP 451";d.close()
+    calls.clear();run(path,now=now+700)
+    assert not calls
