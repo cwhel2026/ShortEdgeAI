@@ -86,7 +86,7 @@ class DynamicWorker:
         self.marks={}
         self.sequence_observer=None
         self.book_lookup=lambda symbol:None
-        self.native_book_lookup=lambda symbol:None
+        self.native_book_lookup=lambda symbol,ts:None
         self.native_contract_lookup=lambda symbol:None
         self.native_accounts=set()
         self.dirty_prices={}
@@ -331,7 +331,7 @@ class DynamicWorker:
         publish_status(self,cohort,catalog,sleeping)
         self.catalog=catalog
         from native_paper import enabled as native_enabled
-        self.native_accounts={r[0] for r in self.db.execute("SELECT id FROM native_paper_accounts")} if native_enabled() else set()
+        self.native_accounts={r[0] for r in self.db.execute("SELECT id FROM native_paper_accounts")}
         self.scan_sleeping=sleeping
         self.frame_index=index
         self.refresh_at=now+5
@@ -413,7 +413,7 @@ class DynamicWorker:
                 evidence={"symbol":symbol,"ts":ts,"price":price,"trigger":level,"exchange_trade_id":trade_id,"recovered":recovered,"bar_high":bar_high,"bar_low":bar_low,"book":self.book_lookup(symbol)}
                 if p["account_id"] in self.native_accounts:
                     from native_paper import quote,depth_vwap,SLIPPAGE
-                    book=self.native_book_lookup(symbol)
+                    book=self.native_book_lookup(symbol,ts)
                     q=quote(book,symbol,ts,"short" if long else "long",price)
                     vwap=depth_vwap(q[1],p["qty"]) if q else None
                     if vwap is not None:
