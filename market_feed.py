@@ -528,8 +528,8 @@ async def production():
     exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"]))
     from research_liquidity import run as sample_books
     liquidity=asyncio.create_task(sample_books(bus,os.environ["DATABASE_URL"]))
-    from native_paper import enabled as native_enabled,contract_loop
-    native_tasks=[asyncio.create_task(contract_loop(bus,os.environ["DATABASE_URL"]))] if native_enabled() else []
+    from native_paper import enabled as native_enabled,contract_loop,candle_loop
+    native_tasks=[asyncio.create_task(contract_loop(bus,os.environ["DATABASE_URL"])),asyncio.create_task(candle_loop(os.environ["DATABASE_URL"]))] if native_enabled() else []
     backup_tasks=[]
     try:
         while True:
