@@ -201,6 +201,8 @@ class LiveAccounts:
             keys=identities(self.db,existing|set(strategies))
             seen={keys[sid] for sid in existing if sid in keys}
             for strategy in strategies:
+                from native_paper import is_native
+                if is_native(self.db,strategy):raise ValueError("Bitunix native pilot is paper only")
                 row=self.db.execute("SELECT initial_balance FROM research_accounts WHERE id=?",(strategy,)).fetchone()
                 if not row or row["initial_balance"]!=1000: raise ValueError("Unknown strategy")
                 if self.db.execute("SELECT 1 FROM research_retired WHERE id=? UNION SELECT 1 FROM research_paused WHERE id=?",(strategy,strategy)).fetchone():
