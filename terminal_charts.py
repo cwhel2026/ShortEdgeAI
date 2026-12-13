@@ -3,6 +3,7 @@ import io
 import math
 import json
 import time
+import logging
 from functools import lru_cache
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -12,6 +13,7 @@ BG="#0b111c";PANEL="#101c2d";TEXT="#eaf2fb";MUTED="#a1b1c5";GREEN="#43d7a5";RED=
 W,H=1440,1060
 LEFT,RIGHT,TOP,BOTTOM=78,1190,190,680
 TZ=ZoneInfo("Europe/London")
+log=logging.getLogger("chart.pro")
 FRAMES={"1m":60,"5m":300,"15m":900,"1h":3600,"4h":14400,"1d":86400}
 
 @lru_cache(maxsize=32)
@@ -45,8 +47,8 @@ def price(v):
     return format(v,".8g")
 def usd(v):return ("$"+format(v,"+,.2f")) if finite(v) else "N/A"
 def uk(t,fmt="%d %b %H:%M"):return datetime.fromtimestamp(t,TZ).strftime(fmt)
-def canvas(heading,sub,detail=""):
-    im=Image.new("RGB",(W,H),BG);d=ImageDraw.Draw(im)
+def canvas(heading,sub,detail="",trade=False):
+    im=Image.new("RGB",(W,1320 if trade else H),BG);d=ImageDraw.Draw(im)
     d.rectangle((0,0,W,7),fill=GREEN)
     text(d,(40,26),"SHORT EDGE AI",25,GREEN,True)
     text(d,(W-40,29),"CHART PRO",24,MUTED,True,anchor="ra")
@@ -55,7 +57,7 @@ def canvas(heading,sub,detail=""):
     if detail:label(d,(42,155),detail,W-84,22,MUTED)
     d.rounded_rectangle((28,180,W-28,845),radius=20,fill=PANEL)
     return im,d
-def axis(d,values,t0,t1,lower=TOP,upper=BOTTOM):
+def axis(d,values,t0,t1,lower=TOP,upper=BOTTOM,trade=False):
     lo,hi=min(values),max(values)
     pad=max((hi-lo)*.09,abs(hi)*.0001,1e-12);lo-=pad;hi+=pad
     y=lambda v:upper-(v-lo)/(hi-lo)*(upper-lower)
@@ -63,7 +65,7 @@ def axis(d,values,t0,t1,lower=TOP,upper=BOTTOM):
     for i in range(6):
         v=lo+(hi-lo)*i/5;yy=y(v)
         d.line((LEFT,yy,RIGHT,yy),fill=GRID,width=1)
-        text(d,(RIGHT+16,yy),price(v),23,MUTED,anchor="lm")
+        if not trade:text(d,(RIGHT+16,yy),price(v),23,MUTED,anchor="lm")
     for i in range(5):
         t=t0+(t1-t0)*i/4;xx=x(t)
         d.line((xx,lower,xx,upper),fill=GRID,width=1)
@@ -107,16 +109,87 @@ def overlays(d,p,as_of,t0,t1,x,y):
     if not all(positive(v) for v in (entry,stop,target)):return
     et=p.get("entry_ts")
     if not finite(et) or et>as_of:return
-    start=x(max(t0,et));end=x(t1)
+    start=x(max(t0,et));end=x(min(t1,p["exit_ts"])) if closed_at(p,as_of) else x(t1)
     if start<=end:
         for v,col in ((stop,"#392638"),(target,"#163c36")):
             d.rectangle((start,min(y(entry),y(v)),end,max(y(entry),y(v))),fill=col)
     for v,col in ((entry,TEXT),(stop,RED),(target,GREEN)):
         d.line((LEFT,y(v),RIGHT,y(v)),fill=col,width=2)
+def closed_at(p,as_of):
+    return finite(p.get("exit_ts")) and p["entry_ts"]<=p["exit_ts"]<=as_of
+def execution_evidence(db,p,as_of,lab=False):
+    """Only persisted matching-source fill evidence, never guessed from OHLC."""
+    result={}
+    if lab or not p.get("id") or not exists(db,"research_fill_evidence"):return result
+    for row in db.execute("SELECT * FROM research_fill_evidence WHERE trade_id=?",(p["id"],)):
+        r=dict(row);leg=r.get("leg")
+        if leg not in ("entry","exit") or r.get("source_symbol")!=p["symbol"]:continue
+        if leg=="exit" and not closed_at(p,as_of):continue
+        if not finite(r.get("observed_ts")) or not 0<=r["observed_ts"]<=as_of or not positive(r.get("observed_price")):continue
+        fill=p.get("entry" if leg=="entry" else "exit_price")
+        if not positive(fill) or not positive(r.get("fill_price")) or not math.isclose(fill,r["fill_price"],rel_tol=1e-9):continue
+        result[leg]=r
+    return result
+def stop_metrics(p,evidence,as_of):
+    if not closed_at(p,as_of) or not positive(p.get("exit_price")):return {}
+    if p.get("side") not in ("long","short"):return {}
+    sign=1 if p["side"]=="long" else -1
+    result={}
+    fill=p["exit_price"];stop=p.get("stop")
+    if str(p.get("reason","")).lower() in ("stop","sl","stop_loss") and positive(stop):
+        result["stop_overrun_pct"]=100*sign*(stop-fill)/stop
+    obs=evidence.get("exit",{}).get("observed_price")
+    if positive(obs):
+        result["observed"]=obs
+        result["model_slippage_pct"]=100*sign*(obs-fill)/obs
+        if "stop_overrun_pct" in result:result["trigger_overrun_pct"]=100*sign*(stop-obs)/stop
+    return result
+def level_labels(d,p,as_of,y):
+    levels=[("ENTRY",p.get("entry"),TEXT),("SL",p.get("stop"),RED),("TP",p.get("target"),GREEN)]
+    if closed_at(p,as_of):levels.append(("EXIT",p.get("exit_price"),BLUE))
+    levels=sorted(((y(v),name,v,col) for name,v,col in levels if positive(v)),key=lambda a:a[0])
+    ys=[]
+    for yy,*_ in levels:ys.append(max(TOP+20,yy,ys[-1]+64 if ys else TOP+20))
+    if ys and ys[-1]>BOTTOM-22:
+        shift=ys[-1]-(BOTTOM-22);ys=[v-shift for v in ys]
+    for (yy,name,v,col),label_y in zip(levels,ys):
+        d.line((RIGHT,yy,RIGHT+12,yy,RIGHT+28,label_y),fill=col,width=2)
+        d.rounded_rectangle((RIGHT+30,label_y-26,W-38,label_y+26),radius=6,fill="#213044",outline=col,width=1)
+        text(d,(RIGHT+40,label_y-23),name,18,col,True)
+        label(d,(RIGHT+40,label_y-1),price(v),W-RIGHT-84,19,col,True)
+def evidence_markers(d,p,evidence,as_of,t0,t1,x,y):
+    for leg,r in evidence.items():
+        t,v=r["observed_ts"],r["observed_price"]
+        if t0<=t<=min(as_of,t1):
+            xx,yy=x(t),y(v)
+            d.polygon([(xx,yy-9),(xx+9,yy),(xx,yy+9),(xx-9,yy)],fill=GOLD,outline=BG)
+def trade_footer(d,p,evidence,as_of,coverage):
+    closed=closed_at(p,as_of)
+    reason=str(p.get("reason") or "unknown").replace("_"," ").upper()
+    pnl=p.get("realized",p.get("net_pnl")) if closed else None
+    col=GREEN if finite(pnl) and pnl>0 else RED if finite(pnl) and pnl<0 else TEXT
+    d.rounded_rectangle((28,860,W-28,1280),radius=18,fill=PANEL)
+    label(d,(48,879),("CLOSED  ·  "+reason+"  ·  "+usd(pnl)) if closed else "PAPER ENTRY  ·  EVENT SNAPSHOT",W-96,38,col,True)
+    end=p["exit_ts"] if closed else None
+    elapsed=int(max(0,end-p["entry_ts"])) if closed else None
+    duration=f"{elapsed//3600}h {elapsed%3600//60}m {elapsed%60}s" if elapsed is not None else "N/A"
+    lines=[
+      "Entry: "+uk(p["entry_ts"],"%d %b %H:%M:%S")+" UK   |   Exit: "+(uk(end,"%d %b %H:%M:%S")+" UK" if closed else "not shown"),
+      "Holding: "+duration+"   |   Fees: "+usd(sum(p[k] for k in (("entry_fee","exit_fee") if closed else ("entry_fee",)) if finite(p.get(k)))) if finite(p.get("entry_fee")) and (not closed or finite(p.get("exit_fee"))) else "Holding: "+duration+"   |   Fees: unavailable",
+    ]
+    m=stop_metrics(p,evidence,as_of)
+    if "stop_overrun_pct" in m:lines.append(f"Stop-to-fill adverse difference: {m['stop_overrun_pct']:+.3f}%")
+    if "observed" in m:
+        lines.append("Observed exit: "+price(m["observed"])+f"   |   Model slippage (adverse): {m['model_slippage_pct']:+.3f}%")
+    elif closed:lines.append("Observed exit evidence unavailable; model slippage not inferred.")
+    if evidence:lines.append("Gold diamond = recorded market observation; blue = simulated exit")
+    lines.append(coverage)
+    for i,line in enumerate(lines[:6]):label(d,(50,947+i*52),line,W-100,26,MUTED)
 def markers(d,p,as_of,t0,t1,x,y):
     if not p:return
     for label_,t,v,col in (("ENTRY",p.get("entry_ts"),p.get("entry"),TEXT),("EXIT",p.get("exit_ts"),p.get("exit_price"),BLUE)):
         if finite(t) and positive(v) and t0<=t<=min(t1,as_of):
+            if label_=="EXIT":d.line((LEFT,y(v),RIGHT,y(v)),fill=BLUE,width=2)
             xx,yy=x(t),y(v);d.line((xx,TOP,xx,BOTTOM),fill=col,width=2)
             d.ellipse((xx-8,yy-8,xx+8,yy+8),fill=col,outline=BG,width=3)
             text(d,(xx,TOP+(4 if label_=="ENTRY" else 34)),label_,20,col,True,anchor="ma")
@@ -125,10 +198,12 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
     if len(rows)<3 or as_of-(rows[-1]["ts"]+frame)>2*frame:return None
     if p and (not finite(p.get("entry_ts")) or p["entry_ts"]>as_of):return None
     t0=rows[0]["ts"];t1=max(rows[-1]["ts"]+frame,as_of)
+    evidence=execution_evidence(db,p,as_of) if p else {}
     vals=[r[k] for r in rows for k in ("low","high")]
     if p:
         vals.extend(p[k] for k in ("entry","stop","target") if positive(p.get(k)))
         if positive(p.get("exit_price")) and finite(p.get("exit_ts")) and p["exit_ts"]<=as_of:vals.append(p["exit_price"])
+    vals.extend(r["observed_price"] for r in evidence.values())
     tf=next((k for k,v in FRAMES.items() if v==frame),str(frame)+"s")
     ema=ema_points(rows,frame) if "ema" in indicators else []
     rsi=rsi_points(rows,frame) if "rsi" in indicators else []
@@ -136,8 +211,8 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
     if ema:vals.extend(v for v in ema if v is not None)
     name=(p or {}).get("strategy_name") or (p or {}).get("name") or ""
     im,d=canvas(symbol+"  ·  "+tf+(("  ·  "+str(p["side"]).upper()) if p else ""),
-        "Recorded venue-specific candles  |  "+uk(as_of)+" UK",name)
-    x,y=axis(d,vals,t0,t1)
+        "Recorded venue-specific completed candles  |  "+uk(as_of)+" UK",name,trade=bool(p))
+    x,y=axis(d,vals,t0,t1,trade=bool(p))
     overlays(d,p,as_of,t0,t1,x,y)
     half=max(2,min(11,(RIGHT-LEFT)*frame/max(frame,t1-t0)*.34))
     for r in rows:
@@ -149,6 +224,9 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
         line_series(d,rows,ema,lambda t:x(t+frame/2),y,frame,GOLD)
         text(d,(LEFT,TOP+14),"EMA 21" if any(v is not None for v in ema) else "EMA 21 unavailable",22,GOLD,True)
     markers(d,p,as_of,t0,t1,x,y)
+    if p:
+        evidence_markers(d,p,evidence,as_of,t0,t1,x,y)
+        level_labels(d,p,as_of,y)
     if rsi:
         d.line((LEFT,758,RIGHT,758),fill=GRID,width=1)
         line_series(d,rows,rsi,lambda t:x(t+frame/2),lambda v:825-v*.9,frame,GOLD)
@@ -167,7 +245,9 @@ def candle_image(db,symbol,frame,as_of,p=None,indicators=()):
         else:lines.append("Paper execution  |  "+str(p.get("account_id",""))[:12]+"  |  no future candles")
     else:lines.extend(["Market chart · completed bars only","No exchange substitution · no trade simulated"])
     lines.append(f"{len(rows)} candles  |  {gaps} discontinuities  |  UK timestamps")
-    footer(d,lines);return png(im)
+    if p:trade_footer(d,p,evidence,as_of,f"{len(rows)} completed {tf} candles | {gaps} gaps | final partial candle excluded")
+    else:footer(d,lines)
+    return png(im)
 def lab_image(db,symbol,as_of,p=None):
     if not exists(db,"oflab_history"):return None
     if p and (not finite(p.get("entry_ts")) or p["entry_ts"]>as_of):return None
@@ -182,8 +262,8 @@ def lab_image(db,symbol,as_of,p=None):
     if p:
         vals.extend(p[k] for k in ("entry","stop","target") if positive(p.get(k)))
         if finite(p.get("exit_ts")) and p["exit_ts"]<=as_of and positive(p.get("exit_price")):vals.append(p["exit_price"])
-    im,d=canvas("BITUNIX:"+symbol,"Order Flow Lab · sampled trade-price checkpoints · "+uk(as_of)+" UK","Not OHLC · reported trade side is unverified")
-    x,y=axis(d,vals,t0,t1);overlays(d,p,as_of,t0,t1,x,y)
+    im,d=canvas("BITUNIX:"+symbol,"Order Flow Lab · sampled trade-price checkpoints · "+uk(as_of)+" UK","Not OHLC · reported trade side is unverified",trade=bool(p))
+    x,y=axis(d,vals,t0,t1,trade=bool(p));overlays(d,p,as_of,t0,t1,x,y)
     prev=None;gaps=0
     for r in rows:
         if not r.get("trade_fresh") or not positive(r.get("price")):prev=None;gaps+=1;continue
@@ -193,6 +273,7 @@ def lab_image(db,symbol,as_of,p=None):
         else:d.ellipse((pt[0]-4,pt[1]-4,pt[0]+4,pt[1]+4),fill=GREEN);gaps+=int(prev is not None)
         prev=r
     markers(d,p,as_of,t0,t1,x,y)
+    if p:level_labels(d,p,as_of,y)
     cv=[r["cvd_reported_side"] for r in valid if finite(r.get("cvd_reported_side"))]
     if cv:
         lo,hi=min(cv),max(cv);scale=max(1e-12,hi-lo)
@@ -208,13 +289,43 @@ def lab_image(db,symbol,as_of,p=None):
     if p:lines.append("ENTRY "+price(p.get("entry"))+"  STOP "+price(p.get("stop"))+"  TARGET "+price(p.get("target")))
     else:lines.append("Independent Bitunix observations · no Binance price substitution")
     lines.append(f"{len(valid)} fresh observations  |  {gaps} discontinuities  |  provisional paper data")
-    footer(d,lines);return png(im)
+    if p:trade_footer(d,p,{},as_of,f"{len(valid)} recorded checkpoints | {gaps} gaps | provisional sampled marks")
+    else:footer(d,lines)
+    return png(im)
+def execution_only(db,p,as_of,lab=False):
+    # No candles or price trajectory are invented. Require a recorded trade ID.
+    if not p.get("id") or not finite(p.get("entry_ts")) or p["entry_ts"]>as_of:return None
+    evidence=execution_evidence(db,p,as_of,lab)
+    vals=[p[k] for k in ("entry","stop","target")]
+    if closed_at(p,as_of) and positive(p.get("exit_price")):vals.append(p["exit_price"])
+    vals.extend(r["observed_price"] for r in evidence.values())
+    t0=min([p["entry_ts"]]+[r["observed_ts"] for r in evidence.values()])-30
+    t1=max(as_of,t0+60)
+    im,d=canvas(p["symbol"]+"  ·  "+str(p["side"]).upper(),"EXECUTION RECORD ONLY · market candles unavailable","No market path inferred or other exchange substituted",trade=True)
+    x,y=axis(d,vals,t0,t1,trade=True)
+    markers(d,p,as_of,t0,t1,x,y)
+    for k,col in (("entry",TEXT),("stop",RED),("target",GREEN)):d.line((LEFT,y(p[k]),RIGHT,y(p[k])),fill=col,width=2)
+    evidence_markers(d,p,evidence,as_of,t0,t1,x,y);level_labels(d,p,as_of,y)
+    text(d,(LEFT,760),"Recorded execution points and planned levels only",28,MUTED,True)
+    trade_footer(d,p,evidence,as_of,"No sufficient matching market history at cutoff · no candles drawn")
+    return png(im)
 def chart(db,p,lab=False,as_of=None):
     as_of=float(as_of if as_of is not None else p.get("exit_ts") or p["entry_ts"])
     if not all(positive(p.get(k)) for k in ("entry","stop","target")):return None
-    if lab:return lab_image(db,p["symbol"],as_of,p)
-    frame=next((f for f in FRAMES.values() if (as_of-p["entry_ts"])/f<=80),86400)
-    return candle_image(db,p["symbol"],frame,as_of,p)
+    if p.get("side") not in ("long","short"):return None
+    if not finite(p.get("entry_ts")) or p["entry_ts"]>as_of:return None
+    if lab:
+        image=lab_image(db,p["symbol"],as_of,p)
+        if image:return image
+    else:
+        frame=next((f for f in FRAMES.values() if (as_of-p["entry_ts"])/f<=80),86400)
+        for candidate in (f for f in FRAMES.values() if f>=frame):
+            image=candle_image(db,p["symbol"],candidate,as_of,p)
+            if image:
+                log.info("CHART PRO SOURCE | symbol=%s requested_frame=%s actual_frame=%s",p["symbol"],frame,candidate)
+                return image
+    log.info("CHART PRO SOURCE | symbol=%s mode=execution_only",p["symbol"])
+    return execution_only(db,p,as_of,lab)
 def equity_chart(db,account,as_of=None):
     if not exists(db,"research_equity_history"):return None
     as_of=time.time() if as_of is None else as_of

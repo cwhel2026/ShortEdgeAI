@@ -40,7 +40,7 @@ def test_venue_and_as_of_and_real_png(db):
     assert all(r["ts"]+60<=1800 for r in rows)
     p={"symbol":"BINANCE:BTCUSDT","side":"short","entry":105,"stop":109,"target":100,"entry_ts":1700,"exit_ts":1850,"exit_price":99}
     image=Image.open(io.BytesIO(chart(db,p,False,1800)))
-    assert image.size==(1440,1060)
+    assert image.size==(1440,1320)
     assert chart(db,{**p,"entry_ts":1900},False,1800) is None
     assert chart(db,{**p,"symbol":"BITUNIX:BTCUSDT"},False,1800) is None
     assert candle_image(db,p["symbol"],60,1800,indicators=("ema","rsi")).startswith(b"\x89PNG")
@@ -123,3 +123,43 @@ def test_already_queued_automatic_image_suppressed(db,kind):
         def post(self,*a,**k):pytest.fail("Automatic image sent")
     send_result(db,Client(),"https://example.invalid/",row)
     assert db.execute("SELECT state FROM terminal_outbox WHERE id=?",(row["id"],)).fetchone()[0]=="suppressed"
+
+
+def test_same_venue_fallback_and_execution_only(db):
+    from terminal_charts import chart
+    p={"id":"recorded","symbol":"MEXC:JOEUSDT","side":"long","entry":100,"stop":99,"target":102,"entry_ts":1700,"exit_ts":1800,"exit_price":98.9,"reason":"stop","realized":-12}
+    # Only matching 5m candles exist. Never substitute BTC or other venues.
+    for ts in (600,900,1200,1500):
+        db.execute("INSERT INTO historical_candles VALUES(?,?,?,?,?,?,?,?)",(p["symbol"],300,ts,100,102,98,101,10))
+    db.commit()
+    assert Image.open(io.BytesIO(chart(db,p,False,1800))).size==(1440,1320)
+    db.execute("DELETE FROM historical_candles WHERE symbol=?",(p["symbol"],));db.commit()
+    assert chart(db,p,False,1800).startswith(b"\x89PNG")
+    assert chart(db,{**p,"id":None},False,1800) is None
+
+def test_stop_overrun_distinct_from_model_slippage_and_evidence_cutoff(db):
+    from price_integrity import ensure_schema
+    from terminal_charts import execution_evidence,stop_metrics
+    ensure_schema(db)
+    p={"id":"trade","symbol":"MEXC:TNSRUSDT","side":"long","entry":.017318655,"stop":.016625909,"target":.018011401,"entry_ts":1700,"exit_ts":1800,"exit_price":.01655172,"reason":"stop"}
+    db.execute("INSERT INTO research_fill_evidence VALUES(?,?,?,?,?,?,?,?)",("trade","exit",p["symbol"],1799,.01656,p["stop"],p["exit_price"],1800))
+    db.commit()
+    e=execution_evidence(db,p,1800)
+    m=stop_metrics(p,e,1800)
+    assert m["model_slippage_pct"]==pytest.approx(.05)
+    assert m["stop_overrun_pct"]==pytest.approx(.446225,abs=.0001)
+    assert execution_evidence(db,p,1799)=={}
+    assert stop_metrics(p,e,1799)=={}
+    assert execution_evidence(db,{**p,"symbol":"BINANCE:TNSRUSDT"},1800)=={}
+    short={**p,"side":"short","stop":100,"exit_price":101}
+    assert stop_metrics(short,{"exit":{"observed_price":100.5}},1800)["stop_overrun_pct"]==1
+
+
+def test_original_entry_button_refreshes_closed_trade(db):
+    db.execute("CREATE TABLE research_positions(id TEXT PRIMARY KEY,symbol TEXT,exit_ts REAL,exit_price REAL,realized REAL)")
+    db.execute("INSERT INTO research_positions VALUES(?,?,?,?,?)",("recorded","BINANCE:BTCUSDT",1800,99,-5));db.commit()
+    p={"trade":{"id":"recorded","symbol":"BINANCE:BTCUSDT","side":"long","entry_ts":1700,"entry":100,"stop":99,"target":102},"kind":"entry","reply_to":42}
+    identifier=chart_pro.request_trade(db,"owner","original",p,now=1900)
+    row=db.execute("SELECT payload FROM terminal_outbox WHERE id=?",(identifier,)).fetchone()
+    payload=json.loads(row[0])
+    assert payload["as_of"]==1800 and payload["trade"]["exit_price"]==99 and payload["reply_to"]==42
