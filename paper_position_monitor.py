@@ -388,6 +388,7 @@ def run():
         linked_watermarks={}
         linked_ticks=unlinked_ticks=nonmonotonic_links=0
         calibration=None
+        next_calibration=0.
         from execution_metrics import redis_clock_calibration,observe_calibrated_reader
         started = time.time()
         while True:
@@ -396,10 +397,12 @@ def run():
                 gone = observer.replace_positions(load_positions(db), time.time())
                 observer.defer_reconciliation(read_closed(db, gone), gone, now)
                 next_refresh = now + .5
-            if now >= next_health:
+            if time.monotonic() >= next_calibration:
                 before=time.time()
                 seconds,micros=bus.time()
                 calibration=redis_clock_calibration(before,seconds+micros/1e6,time.time())
+                next_calibration=time.monotonic()+10
+            if time.monotonic() >= next_health:
                 first=bus.xrange(STREAM,count=1)
                 if first and stream_gap(cursor,first[0][0]):
                     observer.counts["possible_retention_gap"]+=1

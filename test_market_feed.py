@@ -259,3 +259,36 @@ def test_membership_slots_keep_existing_markets_in_place():
     from market_feed import membership_slots
     assert membership_slots([["A","B"],["C","D"]],{"B","C","D","E"},2)==[["B","E"],["C","D"]]
     assert membership_slots([["A","B"],["C","D"]],{"B","C","D"},2)==[["B"],["C","D"]]
+
+
+def test_stale_exit_probe_distinguishes_quiet_market_and_missing_pipeline_events():
+    from market_feed import classify_latest_trade
+    assert classify_latest_trade(b"100",100,100,100,140)=="quiet_market"
+    assert classify_latest_trade(b"100",102,130,100,140)=="exchange_ahead_of_publisher"
+    assert classify_latest_trade(b"102",102,130,100,140)=="publisher_ahead_of_ledger"
+    assert classify_latest_trade(b"103",102,130,100,140)=="rest_behind_publisher"
+    assert classify_latest_trade(None,102,130,None,140)=="cursor_missing"
+    assert classify_latest_trade(b"102",102,150,100,140)=="invalid_exchange_time"
+
+def test_exit_only_memberships_update_without_restarting_retained_socket(monkeypatch):
+    import asyncio
+    import market_feed
+    async def check():
+        wanted=["A","B"]
+        started=[];stopped=[]
+        async def monitor(venue,group,bus,watchdog):
+            started.append(group)
+            try:await asyncio.Future()
+            finally:stopped.append(tuple(group))
+        monkeypatch.setattr(market_feed,"monitor_group",monitor)
+        task=asyncio.create_task(market_feed.primary_subscription_loop("BINANCE",wanted,None,None))
+        try:
+            await asyncio.sleep(.05)
+            wanted[:]=["B","C"]
+            await asyncio.sleep(.6)
+            assert len(started)==1 and started[0]==["B","C"] and not stopped
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+        assert stopped==[("B","C")]
+    asyncio.run(check())
