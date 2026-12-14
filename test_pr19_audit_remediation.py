@@ -62,8 +62,8 @@ def test_normalize_reads_malformed_position_raises_pending_unknown():
         "positions": {"data": [{"symbol": "BTCUSDT", "positionId": "x"}], "observed_ts": 1.0},
         "orders": {"data": [], "observed_ts": 1.0},
     }
-    state, raw = normalize_reads(reads, reconciled=True, protection_verified=True, pending_unknown=False)
-    assert state["positions"] == 0
+    with pytest.raises(ValueError, match="Invalid exchange position row"):
+        normalize_reads(reads, reconciled=True, protection_verified=True, pending_unknown=False)
 
 
 def test_partial_without_exchange_protection_blocks(tmp_path, monkeypatch):
