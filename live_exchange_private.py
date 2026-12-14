@@ -78,7 +78,7 @@ class BitunixPrivateWrite:
                         response = client.post(BASE + path, content=content, headers=headers)
             except (httpx.TimeoutException, httpx.ConnectError, httpx.ReadError) as exc:
                 last_error = exc
-                if attempt + 1 < MAX_ATTEMPTS:
+                if method == "GET" and attempt + 1 < MAX_ATTEMPTS:
                     time.sleep(RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)])
                     continue
                 return self._exchange_result(
@@ -86,9 +86,16 @@ class BitunixPrivateWrite:
                     observed_ts=observed,
                     notes=("transport_error", type(exc).__name__),
                 )
-            if response.status_code in RETRYABLE_HTTP and attempt + 1 < MAX_ATTEMPTS:
-                time.sleep(RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)])
-                continue
+            if response.status_code in RETRYABLE_HTTP:
+                # A write can have reached the exchange even if the response
+                # timed out or a gateway returned an error. Reconcile the
+                # journal/client ID instead of sending the mutation again.
+                if method == "POST":
+                    return self._exchange_result(outcome="ambiguous",observed_ts=observed,
+                        http_status=response.status_code,notes=("write_outcome_unknown_no_retry",))
+                if attempt + 1 < MAX_ATTEMPTS:
+                    time.sleep(RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)])
+                    continue
             try:
                 payload = response.json()
             except ValueError:

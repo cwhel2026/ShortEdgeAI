@@ -159,7 +159,7 @@ def observation_from_order(intent, data, *, observed_ts):
     if not isinstance(data, dict):
         return None
     status_raw = str(data.get("status") or data.get("orderStatus") or "").upper()
-    filled = data.get("dealVol") or data.get("filledQty") or data.get("filled") or "0"
+    filled = next((data[k] for k in ("tradeQty","dealVol","filledQty","filled") if data.get(k) is not None), "0")
     avg = data.get("avgPrice") or data.get("averagePrice") or data.get("price")
     exchange_id = data.get("orderId") or data.get("id")
     if status_raw in ("FILLED", "COMPLETED", "FILLED_ALL"):
