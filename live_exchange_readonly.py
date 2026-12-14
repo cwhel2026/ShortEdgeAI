@@ -36,4 +36,4 @@ def fetch_state(key,secret,*,account_params=None,transport=None):
     params=dict(account_params or DEFAULT_ACCOUNT_PARAMS)
     return {"account":read(key,secret,"account",params,transport=transport),
             "positions":read(key,secret,"positions",{},transport=transport),
-            "orders":read(key,secret,"orders",{},transport=transport)}
+            "orders":read(key,secret,"orders",{"limit":100},transport=transport)}
