@@ -10,13 +10,14 @@ from live_exchange_sign import auth_headers, body_string, sign
 BASE = "https://fapi.bitunix.com"
 PATH_PLACE = "/api/v1/futures/trade/place_order"
 PATH_CANCEL = "/api/v1/futures/trade/cancel_orders"
+PATH_FLASH_CLOSE = "/api/v1/futures/trade/flash_close_position"
 PATH_ORDER_DETAIL = "/api/v1/futures/trade/get_order_detail"
 PATH_TPSL_PLACE = "/api/v1/futures/tpsl/place_order"
 PATH_TPSL_POSITION = "/api/v1/futures/tpsl/position/place_order"
 PATH_TPSL_PENDING = "/api/v1/futures/tpsl/get_pending_orders"
 
 # Doc rate limits: place/tpsl 20/s, cancel/detail/tpsl-pending 10/s per uid
-RATE_INTERVALS = {"write": 0.05, "read": 0.1}
+RATE_INTERVALS = {"write": 0.05, "read": 0.1, "close": 0.2}
 
 RETRYABLE_HTTP = {429, 502, 503, 504}
 MAX_ATTEMPTS = 4
@@ -155,6 +156,12 @@ class BitunixPrivateWrite:
         if client_id:
             item["clientId"] = str(client_id)
         return self.cancel_orders(symbol, [item])
+
+    def flash_close_position(self, position_id):
+        """Close an explicitly identified position; never automatically retry."""
+        if not isinstance(position_id,str) or not position_id.strip():
+            raise ValueError("Explicit position ID required")
+        return self._request("POST",PATH_FLASH_CLOSE,body={"positionId":position_id},bucket="close")
 
     def get_order(self, *, order_id=None, client_id=None):
         if not order_id and not client_id:
