@@ -125,3 +125,14 @@ def test_main_exits_when_disabled(monkeypatch):
 
     with pytest.raises(SystemExit):
         main()
+
+@pytest.mark.parametrize("responses",[
+    {"positions":{"code":0,"data":{}}},
+    {"orders":{"code":0,"data":{"orderList":[],"total":1}}},
+    {"orders":{"code":0,"data":{}}},
+    {"positions":{"code":0,"data":[{"symbol":"BTCUSDT","qty":"unknown"}]}},
+])
+def test_incomplete_exchange_snapshot_rejected(store,responses):
+    with pytest.raises(ValueError):
+        poll_user(store,"user1",transport=_transport(responses),now=100.0)
+    assert load_snapshot(store.db,"user1") is None
