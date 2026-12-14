@@ -185,8 +185,16 @@ def repair_symbol_frames(features,candle_store,symbol,as_of,retry_at,now_mono,fr
             repaired+=1
     return repaired
 
-def restore_symbol_from_redis(features,bus,state_key,symbol,trade_ts):
-    saved=bus.hget(state_key,symbol)
+def feature_state_key(prefix,symbol):
+    return prefix+symbol
+
+
+def restore_symbol_from_redis(features,bus,state_prefix,symbol,trade_ts,legacy_hash=None):
+    saved=bus.get(feature_state_key(state_prefix,symbol))
+    if not saved and legacy_hash:
+        # Read-only migration fallback. New writes use bounded per-symbol keys,
+        # so one large hash can no longer block every Redis client.
+        saved=bus.hget(legacy_hash,symbol)
     if not saved:
         return False
     for frame,bars in json.loads(saved):
@@ -257,6 +265,7 @@ def main():
     group=consumer_group(shard)
     live_group=group+"-live"
     name=consumer_name(shard)
+    history_replay_enabled=os.getenv("RESEARCH_HISTORY_REPLAY_ENABLED","false").lower()=="true"
     guard=connect(path)
     from research_partition import advisory_lock_key,acquire_topology_lock
     if not acquire_topology_lock(guard,shard):
@@ -267,7 +276,7 @@ def main():
         log.warning("Another execution worker holds partition lock %s; waiting", lock_key)
         guard.execute("SELECT pg_advisory_lock(?)", (lock_key,))
     bus=redis.Redis.from_url(os.environ["REDIS_URL"],decode_responses=True)
-    try: bus.xgroup_create(stream,group,id="0",mkstream=True)
+    try: bus.xgroup_create(stream,group,id="0" if history_replay_enabled else "$",mkstream=True)
     except redis.ResponseError as e:
         if "BUSYGROUP" not in str(e): raise
     try: bus.xgroup_create(live_stream,live_group,id="$",mkstream=True)
@@ -357,7 +366,9 @@ def main():
     warmed=set()
     retry_at={}
     warm_recovered=0
-    state_key="shortedge:completed_features:v3:venue_isolated"
+    state_prefix="shortedge:completed_features:v4:venue_isolated:"
+    legacy_state_hash="shortedge:completed_features:v3:venue_isolated"
+    state_ttl=max(3600,int(os.getenv("RESEARCH_FEATURE_STATE_TTL_SECONDS",str(7*86400))))
     dirty_symbols=set()
     legacy_enabled=os.environ.get("LEGACY_SCANNER_ENABLED","false").lower()=="true"
     legacy_exposed=set()
@@ -416,12 +427,14 @@ def main():
             active_group=live_group
             if rows:
                 pending_turns = 0
-            else:
+            elif history_replay_enabled:
                 pending=bus.xreadgroup(group,name,{stream:"0"},count=pending_batch_limit)
                 rows=pending[0][1] if pending else []
                 active_stream=stream
                 active_group=group
                 pending_turns += 1 if rows else 0
+            else:
+                rows=[]
             if rows:
                 # Redis may return deleted pending entries as empty payloads.
                 tombstones=[event_id for event_id,data in rows if not data]
@@ -531,7 +544,7 @@ def main():
                     if not run_dynamic and entry_work:
                         dynamic.record_warming(symbol,last_trade.ts,ready_frames,market_ranks)
                     if run_dynamic and entry_work and symbol not in warmed:
-                        if restore_symbol_from_redis(features,bus,state_key,symbol,last_trade.ts):
+                        if restore_symbol_from_redis(features,bus,state_prefix,symbol,last_trade.ts,legacy_state_hash):
                             warm_recovered+=1
                         else:
                             warmup_symbol_frames(features,candle_store,symbol,last_trade.ts)
@@ -647,7 +660,7 @@ def main():
                     with bus.pipeline(transaction=False) as pipe:
                         for symbol in dirty_symbols:
                             state=by_symbol.get(symbol,[])
-                            if state: pipe.hset(state_key,symbol,json.dumps(state))
+                            if state: pipe.setex(feature_state_key(state_prefix,symbol),state_ttl,json.dumps(state))
                         pipe.execute()
                     dirty_symbols.clear()
             if time.monotonic()>=lease_at:
@@ -680,7 +693,7 @@ def main():
                 rate=count/window if window>0 else 0
                 stage={k:round(v,2) for k,v in timings.items()}
                 live_unread=group_backlog(bus,live_stream,live_group)
-                history_unread=group_backlog(bus,stream,group)
+                history_unread=group_backlog(bus,stream,group) if history_replay_enabled else None
                 latency_summary=latency.snapshot()
                 log.info("ENGINE LATENCY | worker=%d live_unread=%s live_pending=%d history_unread=%s percentiles=%s",shard.worker_id,live_unread,live_pending_count,history_unread,latency_summary)
                 log.info("ENGINE MAINTENANCE | deferred_repairs=%d live_batch_limit=%d pressure_limit=%d",deferred_maintenance,live_batch_limit,pressure_limit)
@@ -720,7 +733,7 @@ def main():
                     removed=bus.xtrim(stream,maxlen=history_maxlen,approximate=True)
                     if removed: log.info("HISTORY STREAM TRIM | stream=%s removed=%d maxlen=%d",stream,removed,history_maxlen)
                 capacity_summary=dynamic.capacity.summary()
-                last_metrics={"queue_depth":live_depth,"live_unread":live_unread,"history_unread":history_unread,"latency":latency_summary,"live_pending":live_pending_count,"history_pending":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
+                last_metrics={"queue_depth":live_depth,"live_unread":live_unread,"history_unread":history_unread,"history_mode":"replay" if history_replay_enabled else "retained_archive","latency":latency_summary,"live_pending":live_pending_count,"history_pending":pending_count,"history_retained":history_depth,"live_retained":live_depth,"live_oldest_event_age_s":round(live_lag,2),"oldest_event_age_s":round(lag,2),"throughput_eps":round(rate,1),
                     "active_scanners":len(dynamic.routing_index.specs),"sleeping_scanners":len(dynamic.scan_sleeping),"catalog_scanners":len(dynamic.catalog),"stage_seconds":stage,"indicator_readiness":readiness,
                     "entry_ticks":entry_ticks,"entry_evaluations":evaluations,"eligible_markets":eligible_count,"active_venue":venue_now,"entry_suppressed_ticks":stale_entries,"skipped_inactive_symbol_ticks":skipped_symbols,
                     "candle_refreshes":warm_recovered,"research_capacity":capacity_summary,"paper_exit_health":exit_report,

@@ -10,18 +10,60 @@ FRAME = 3600
 
 
 def ensure_schema(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS pump_swing_candidates(
-      symbol TEXT NOT NULL, window_seconds INTEGER NOT NULL, low REAL NOT NULL,
-      peak REAL NOT NULL, last REAL NOT NULL, gain_pct REAL NOT NULL,
-      retracement_pct REAL NOT NULL, reversal_confirmed INTEGER NOT NULL,
-      reversal_reason TEXT NOT NULL, bars INTEGER NOT NULL, updated_ts REAL NOT NULL,
-      PRIMARY KEY(symbol,window_seconds))""")
-    db.execute("ALTER TABLE pump_swing_candidates ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT 'pumping'")
-    db.execute("ALTER TABLE pump_swing_candidates ADD COLUMN IF NOT EXISTS limit_entry REAL NOT NULL DEFAULT 0")
-    db.execute("ALTER TABLE pump_swing_candidates ADD COLUMN IF NOT EXISTS limit_stop REAL NOT NULL DEFAULT 0")
-    db.execute("ALTER TABLE pump_swing_candidates ADD COLUMN IF NOT EXISTS target2_price REAL NOT NULL DEFAULT 0")
-    # Index is provisioned once; avoid repeated DDL in the hot scan loop.
-    db.commit()
+    """Provision once without repeating ALTER TABLE on every radar scan."""
+    from db_indexes import _table_exists
+    changed=False
+    if not _table_exists(db,"pump_swing_candidates"):
+        db.execute("""CREATE TABLE pump_swing_candidates(
+          symbol TEXT NOT NULL, window_seconds INTEGER NOT NULL, low REAL NOT NULL,
+          peak REAL NOT NULL, last REAL NOT NULL, gain_pct REAL NOT NULL,
+          retracement_pct REAL NOT NULL, reversal_confirmed INTEGER NOT NULL,
+          reversal_reason TEXT NOT NULL, bars INTEGER NOT NULL, updated_ts REAL NOT NULL,
+          PRIMARY KEY(symbol,window_seconds))""")
+        changed=True
+    if hasattr(db,"conn"):
+        columns={row[0] for row in db.execute("""SELECT column_name FROM information_schema.columns
+            WHERE table_schema=current_schema() AND table_name='pump_swing_candidates'""")}
+    else:
+        columns={row[1] for row in db.execute("PRAGMA table_info(pump_swing_candidates)")}
+    additions={
+        "phase":"TEXT NOT NULL DEFAULT 'pumping'",
+        "limit_entry":"REAL NOT NULL DEFAULT 0",
+        "limit_stop":"REAL NOT NULL DEFAULT 0",
+        "target2_price":"REAL NOT NULL DEFAULT 0",
+    }
+    for name,definition in additions.items():
+        if name not in columns:
+            db.execute(f"ALTER TABLE pump_swing_candidates ADD COLUMN {name} {definition}")
+            changed=True
+    if changed:db.commit()
+
+
+def _eligible_candle_symbols(eligible):
+    """Exact persisted keys which may provide supplementary pump intelligence."""
+    raw={str(s).split(":",1)[-1].replace("_","") for s in eligible}
+    return sorted(raw | {venue+":"+symbol for symbol in raw for venue in ("BITUNIX","BINANCE","MEXC")})
+
+
+def _candidate_candles(db,start,end,eligible):
+    """Use the symbol-first candle primary key; never scan every stored market."""
+    if not eligible:
+        return db.execute(
+            "SELECT symbol,ts,open,high,low,close,volume FROM historical_candles "
+            "WHERE frame=? AND ts>=? AND ts<=? ORDER BY symbol,ts",
+            (FRAME,start,end),
+        ).fetchall()
+    rows=[]
+    symbols=_eligible_candle_symbols(eligible)
+    for offset in range(0,len(symbols),200):
+        chunk=symbols[offset:offset+200]
+        rows.extend(db.execute(
+            "SELECT symbol,ts,open,high,low,close,volume FROM historical_candles "
+            f"WHERE symbol IN ({','.join(['?']*len(chunk))}) AND frame=? AND ts>=? AND ts<=? "
+            "ORDER BY symbol,ts",
+            (*chunk,FRAME,start,end),
+        ).fetchall())
+    return rows
 
 
 def _reversal(bars):
@@ -56,11 +98,9 @@ def scan_candidates(path, now=None, persist=True, eligible_symbols=None):
     try:
         ensure_schema(db)
         start = now - max(WINDOWS) - FRAME
-        rows = db.execute(
-            "SELECT symbol,ts,open,high,low,close,volume FROM historical_candles "
-            "WHERE frame=? AND ts>=? AND ts<=? ORDER BY symbol,ts",
-            (FRAME, start, int(now // FRAME) * FRAME - FRAME),
-        ).fetchall()
+        rows = _candidate_candles(
+            db,start,int(now // FRAME) * FRAME - FRAME,eligible
+        )
         by_symbol = defaultdict(list)
         for row in rows:
             by_symbol[str(row["symbol"])].append(row)
