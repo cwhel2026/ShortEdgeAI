@@ -282,7 +282,7 @@ def chart_symbols(path,now):
             ORDER BY MAX(CASE WHEN p.exit_ts IS NULL THEN 1 ELSE 0 END) DESC,MAX(p.entry_ts) DESC LIMIT 80""",("BITUNIX:%",now-7200))]
     finally:db.close()
 
-def parse_chart_candles(payload,frame,end):
+def parse_chart_candles(payload,frame,end,quality_counts=None):
     """Validate exchange LAST_PRICE candles individually, without inventing bars."""
     from collections import Counter
     if not isinstance(payload,dict) or str(payload.get("code"))!="0":
@@ -302,6 +302,17 @@ def parse_chart_candles(payload,frame,end):
             if t+frame>end:
                 rejected["incomplete_or_future"]+=1;continue
             if min(o,h,l,c)<=0 or l>min(o,c) or h<max(o,c) or v<0:
+                # Preserve strict acceptance and the public rejection counters.
+                # One exclusive reason per invalid row makes aggregate diagnostics
+                # comparable, even when a row violates multiple invariants.
+                reason=("zero_price" if min(o,h,l,c)==0 else
+                        "negative_price" if min(o,h,l,c)<0 else
+                        "inverted_range" if h<l else
+                        "low_above_body" if l>min(o,c) else
+                        "high_below_body" if h<max(o,c) else
+                        "negative_volume")
+                if quality_counts is not None:
+                    quality_counts[reason]=quality_counts.get(reason,0)+1
                 rejected["invalid_ohlcv"]+=1;continue
             row=(t,o,h,l,c,v)
             if t in conflicted:continue
