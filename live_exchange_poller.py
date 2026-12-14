@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from live_exchange_readonly import STALE_SECONDS, fetch_state
 from live_protection import normalize_pending_tpsl, protection_verified_for_open_positions
-from live_reconciliation import parse_position_quantity, snapshot_reconcile_flags
+from live_reconciliation import parse_position_quantity, snapshot_reconcile_flags, POSITION_QTY_KEYS
 
 ADVISORY_LOCK=824612063
 DEFAULT_INTERVAL=2.0
@@ -40,6 +40,8 @@ def _count_positions(data):
         raise ValueError("Unrecognized exchange position response")
     count = 0
     for row in data:
+        if not isinstance(row,dict) or not any(k in row for k in POSITION_QTY_KEYS) or not (row.get('symbol') or row.get('positionId')):
+            raise ValueError('Invalid exchange position row')
         qty, status = parse_position_quantity(row)
         if status == "unknown":
             raise ValueError("Unrecognized exchange position quantity")
