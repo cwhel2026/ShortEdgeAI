@@ -6,10 +6,8 @@ and a separately confirmed operator action. Never auto-retry a mutation.
 """
 import hashlib
 import json
-import time
-from decimal import Decimal
 from live_exchange_poller import _pending_orders
-from live_reconciliation import parse_position_quantity
+from live_reconciliation import parse_position_quantity, POSITION_QTY_KEYS
 
 def snapshot(client, read):
     """Read full ordinary-order and position coverage, and pending TP/SL.
@@ -21,6 +19,8 @@ def snapshot(client, read):
         raise ValueError("Unrecognized position response")
     active={}
     for row in positions:
+        if not isinstance(row,dict) or not row.get("positionId") or not row.get("symbol") or not any(k in row for k in POSITION_QTY_KEYS):
+            raise ValueError("Invalid position row")
         qty,status=parse_position_quantity(row)
         if status=="unknown" or qty is None:
             raise ValueError("Unknown position quantity")
@@ -89,3 +89,46 @@ def runbook(owner,client,read,*,confirm=None,disarm=None):
     flat=not final["positions"] and not final["orders"] and final["pending_tpsl"]==0
     return {"mode":"complete" if flat else "stopped","flat":flat,
             "reason":None if flat else "remaining_exchange_state","mutations":mutations}
+
+
+def main():
+    """Manual Railway shell command. No automatic entry path invokes this."""
+    import argparse
+    import os
+    from live_accounts import LiveAccounts
+    from live_exchange_poller import load_api_keys
+    from live_exchange_private import BitunixPrivateWrite
+    from live_exchange_readonly import read as exchange_read
+    from live_execution_worker import ADVISORY_LOCK
+    parser=argparse.ArgumentParser(description="Emergency account review; default is read-only")
+    parser.add_argument("--owner",required=True)
+    parser.add_argument("--confirm",help="Exact digest from a reviewed preview; real cancellations and closes")
+    args=parser.parse_args()
+    store=LiveAccounts(os.environ["DATABASE_URL"])
+    locked=False
+    try:
+        if not store.member(args.owner):
+            raise ValueError("Unknown enrolled account")
+        keys=load_api_keys(store.db,args.owner)
+        client=BitunixPrivateWrite(keys["key"],keys["secret"])
+        def reader(resource,params):
+            return exchange_read(keys["key"],keys["secret"],resource,params)["data"]
+        if args.confirm:
+            if not hasattr(store.db,"conn"):
+                raise ValueError("Postgres worker lock required for emergency mutations")
+            locked=bool(store.db.execute("SELECT pg_try_advisory_lock(?) AS acquired",(ADVISORY_LOCK,)).fetchone()["acquired"])
+            if not locked:
+                raise ValueError("Live worker busy; emergency action not confirmed")
+        def disarm():
+            return store.emergency_disarm(args.owner)["new_entries_disarmed"] is True
+        result=runbook(args.owner,client,reader,confirm=args.confirm,disarm=disarm)
+        print(json.dumps(result,sort_keys=True))
+        return 0 if result["mode"] in ("preview","complete") else 2
+    finally:
+        if locked:
+            store.db.execute("SELECT pg_advisory_unlock(?)",(ADVISORY_LOCK,))
+        store.close()
+
+
+if __name__=="__main__":
+    raise SystemExit(main())
