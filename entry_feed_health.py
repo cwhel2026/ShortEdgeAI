@@ -50,6 +50,23 @@ async def cancel_tasks(tasks,timeout=25):
     return not pending
 
 
+async def teardown_exit_code(bus,timeout=2):
+    """A superseded collector must not restart and steal its successor's lease.
+
+    The current owner still fails fast on a stuck teardown. An unknown owner
+    status remains a failure so a genuinely dead feed is recoverable.
+    """
+    try:
+        if hasattr(bus,"owns_entry"):
+            async with asyncio.timeout(timeout):
+                if not await bus.owns_entry():
+                    log.warning("SUPERSEDED COLLECTOR RETIRING | teardown timed out; no failure restart")
+                    return 0
+    except Exception:
+        log.warning("COLLECTOR OWNERSHIP UNKNOWN | teardown timed out",exc_info=True)
+    return 1
+
+
 async def claim_after_prepare(bus, prepare):
     """Claim entry ownership only after local startup work is complete.
 
