@@ -126,3 +126,11 @@ Next production gates:
 3. Diagnose and repair stale open-position feeds before increasing the universe.
 4. Only after runtime verification, remove redundant production indexes using a
    concurrent, reversible migration plan and continue Phase 1 reliability work.
+
+Post-deployment observation: the #145 rollout showed the replacement execution
+worker taking about 46 seconds to prewarm after it had acquired writer ownership.
+The live lane remained durable, but queued observations were committed 20–36
+seconds late and several exits were processed in a burst. The follow-up moves
+read-only prewarm before topology, advisory and lease ownership. Railway overlap
+must be at least 90 seconds for this worker so the incumbent can keep monitoring
+positions until the warmed replacement reaches the ownership fence.

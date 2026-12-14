@@ -267,14 +267,6 @@ def main():
     name=consumer_name(shard)
     history_replay_enabled=os.getenv("RESEARCH_HISTORY_REPLAY_ENABLED","false").lower()=="true"
     guard=connect(path)
-    from research_partition import advisory_lock_key,acquire_topology_lock
-    if not acquire_topology_lock(guard,shard):
-        log.warning("Paper writer topology lock busy; waiting for prior worker to release")
-        acquire_topology_lock(guard,shard,wait=True)
-    lock_key=advisory_lock_key(shard)
-    if not guard.execute("SELECT pg_try_advisory_lock(?)", (lock_key,)).fetchone()[0]:
-        log.warning("Another execution worker holds partition lock %s; waiting", lock_key)
-        guard.execute("SELECT pg_advisory_lock(?)", (lock_key,))
     bus=redis.Redis.from_url(os.environ["REDIS_URL"],decode_responses=True)
     try: bus.xgroup_create(stream,group,id="0" if history_replay_enabled else "$",mkstream=True)
     except redis.ResponseError as e:
@@ -301,18 +293,6 @@ def main():
     from native_paper import book_at
     dynamic.native_book_lookup=lambda symbol,ts:book_at(native_books.get(symbol),ts)
     dynamic.native_contract_lookup=lambda symbol:native_contracts.get(symbol)
-    from research_leases import PartitionLeaseManager, read_lease_status, worker_instance_id
-    holder=worker_instance_id(shard)
-    partition_id=shard.worker_id if shard.sharded else 0
-    leases=PartitionLeaseManager(guard,partition_id,holder)
-    acquired,fence=leases.acquire()
-    while not acquired:
-        log.warning("Partition lease pending | partition=%s",partition_id)
-        time.sleep(min(5, leases.ttl/3))
-        acquired,fence=leases.acquire()
-    dynamic.lease_holder=holder
-    dynamic.fence_token=fence
-    log.info("Partition lease acquired | partition=%s fence=%s holder=%s",partition_id,fence,holder)
     features=Features()
     features.indicator_db=dynamic.db
     from research_indicator_store import ensure_schema
@@ -363,6 +343,29 @@ def main():
         log.info("INDICATOR PREWARM | eligible_symbols=%d selected_symbols=%d series=%d as_of=%.0f",len(eligible),len(selected),prewarmed,prewarm_as_of)
     except Exception:
         log.exception("INDICATOR PREWARM FAILED")
+    # Prewarm is read-only and can take tens of seconds on a cold deployment.
+    # Do it before taking writer ownership so the incumbent keeps monitoring
+    # stops and targets until this replacement is actually ready to consume.
+    from research_partition import advisory_lock_key,acquire_topology_lock
+    if not acquire_topology_lock(guard,shard):
+        log.warning("Paper writer topology lock busy after prewarm; waiting for prior worker to release")
+        acquire_topology_lock(guard,shard,wait=True)
+    lock_key=advisory_lock_key(shard)
+    if not guard.execute("SELECT pg_try_advisory_lock(?)", (lock_key,)).fetchone()[0]:
+        log.warning("Another execution worker holds partition lock %s after prewarm; waiting", lock_key)
+        guard.execute("SELECT pg_advisory_lock(?)", (lock_key,))
+    from research_leases import PartitionLeaseManager, read_lease_status, worker_instance_id
+    holder=worker_instance_id(shard)
+    partition_id=shard.worker_id if shard.sharded else 0
+    leases=PartitionLeaseManager(guard,partition_id,holder)
+    acquired,fence=leases.acquire()
+    while not acquired:
+        log.warning("Partition lease pending | partition=%s",partition_id)
+        time.sleep(min(5, leases.ttl/3))
+        acquired,fence=leases.acquire()
+    dynamic.lease_holder=holder
+    dynamic.fence_token=fence
+    log.info("Partition lease acquired after prewarm | partition=%s fence=%s holder=%s",partition_id,fence,holder)
     warmed=set()
     retry_at={}
     warm_recovered=0
