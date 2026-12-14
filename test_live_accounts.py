@@ -96,3 +96,39 @@ def test_remove_live_bindings_rejects_changed_or_unsafe_state(tmp_path,monkeypat
         with pytest.raises(ValueError,match="flat"):s.remove_bindings("alice",{sid:2})
         assert len(s.strategy_preferences("alice"))==1
     finally:s.close()
+
+
+def test_emergency_disarm_preserves_credentials_bindings_and_history(tmp_path,monkeypatch):
+    import json
+    from live_activation import set_platform_global,activate_user
+    from live_order_lifecycle import OrderJournal
+    monkeypatch.setenv("LIVE_CREDENTIAL_KEY",Fernet.generate_key().decode())
+    monkeypatch.setenv("LIVE_EXECUTION_GLOBAL_ENABLED","true")
+    path=str(tmp_path/"emergency.db")
+    s=LiveAccounts(path)
+    try:
+        s.enroll("alice",s.issue("admin","invite"))
+        s.enroll("bob",s.issue("admin","invite"))
+        s.save(s.issue("alice","connect"),"fake-key-123","fake-secret-123")
+        sid="a"*64
+        s.db.execute("INSERT INTO live_strategy_preferences VALUES(?,?,?,?,?)",("alice",sid,json.dumps({}),1,1))
+        s.db.commit()
+        set_platform_global(s.db,True)
+        activate_user(s.db,"alice")
+        activate_user(s.db,"bob")
+        j=OrderJournal(path)
+        try:
+            cid=j.reserve("alice","unresolved","entry")
+            j.transition(cid,"reserved","unknown")
+        finally:j.close()
+        assert s.emergency_disarm("alice")=={"new_entries_disarmed":True,"exchange_orders_changed":False}
+        assert not s.status("alice")["execution_enabled"]
+        assert s.status("bob")["execution_enabled"]
+        assert s.status("alice")["credentials_saved"]
+        assert s.preferences("alice")["paused"]
+        assert s.preferences("alice")["strategy_ids"]==[sid]
+        assert s.db.execute("SELECT state FROM order_intents WHERE client_id=?",(cid,)).fetchone()["state"]=="unknown"
+        s.pause("alice",False)
+        assert not s.status("alice")["execution_enabled"]
+        assert s.emergency_disarm("alice")["new_entries_disarmed"]
+    finally:s.close()
