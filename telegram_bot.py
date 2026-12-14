@@ -231,6 +231,31 @@ def risk_dialog(store,owner,raw,now=None):
     def save(d):
         with db: db.execute("INSERT INTO live_risk_dialogs VALUES(?,?,?) ON CONFLICT(telegram_id) DO UPDATE SET payload=excluded.payload,expires=excluded.expires",(owner,json.dumps(d),now+600))
     row=db.execute("SELECT payload,expires FROM live_risk_dialogs WHERE telegram_id=?",(owner,)).fetchone()
+    if raw=="/confirmremovelive":
+        if not store.member(owner):return ("Invitation required.",LIVE_KEYBOARD)
+        pending=json.loads(row["payload"]) if row and row["expires"]>now else {}
+        if pending.get("kind")!="remove_live_bindings":
+            return ("Removal confirmation expired. Open My live strategies.",LIVE_KEYBOARD)
+        try:
+            removed=store.remove_bindings(owner,pending["expected"])
+        except ValueError as exc:
+            return ("Removal blocked: "+str(exc),LIVE_KEYBOARD)
+        clear()
+        return (f"Removed {removed} live assignment(s). Live activation OFF; new entries paused. Credentials and trade history retained. Select a strategy, review readiness, resume and explicitly activate when ready.",LIVE_KEYBOARD)
+    if raw.startswith("/removelive ") or raw in ("/clearlive","🗑 Clear live strategies"):
+        if not store.member(owner):return ("Invitation required.",LIVE_KEYBOARD)
+        bindings=store.strategy_preferences(owner)
+        if raw.startswith("/removelive "):
+            prefix=raw.split(" ",1)[1].strip()
+            bindings=[b for b in bindings if len(prefix)>=12 and b["strategy_id"].startswith(prefix)]
+            if len(bindings)!=1:return ("Assignment not found or ambiguous. Open My live strategies.",LIVE_KEYBOARD)
+        if not bindings:return ("No live assignments to remove.",LIVE_KEYBOARD)
+        save({"kind":"remove_live_bindings","expected":{b["strategy_id"]:b["updated_ts"] for b in bindings}})
+        return (f"Remove {len(bindings)} live assignment(s)? This disarms and pauses the account; requires a fresh flat Bitunix snapshot and no unresolved orders. It does not close positions, cancel exchange orders, delete paper strategies or remove credentials.",menu_keyboard([["/confirmremovelive","❌ Cancel setup"]]))
+    if row and json.loads(row["payload"]).get("kind")=="remove_live_bindings":
+        clear()
+        if raw=="❌ Cancel setup":return ("Removal cancelled; no assignments changed.",LIVE_KEYBOARD)
+        row=None
     if raw in ("/cancel","❌ Cancel setup","🏠 Main menu","/start","/disconnect") or raw in LABELS or raw in LIVE_LABELS or raw in SECTION_MENUS:
         clear()
         return ("Setup cancelled. Saved settings unchanged.",LIVE_KEYBOARD) if raw in ("/cancel","❌ Cancel setup") else None
@@ -670,7 +695,7 @@ def poll(verify_owner=lambda:None):
                         tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":ASSISTANT_KEYBOARD})
                         continue
                     if raw=="🏠 Main menu": assistant_mode.discard(owner)
-                    elif owner in assistant_mode and raw and not raw.startswith("/") and raw not in LABELS and raw not in LIVE_LABELS and raw not in SECTION_MENUS:
+                    elif owner in assistant_mode and raw and not raw.startswith("/") and raw not in LABELS and raw not in LIVE_LABELS and raw not in SECTION_MENUS and raw!="🗑 Clear live strategies":
                         if owner in assistant_busy:
                             tg("sendMessage",{"chat_id":owner,"text":"I’m still analysing your last message. I’ll reply here when it’s ready."})
                             continue
@@ -728,9 +753,12 @@ def poll(verify_owner=lambda:None):
                                        f"Live worker route: {'✅ armed' if result['worker_should_execute'] else '⚠️ not armed'}\n"
                                        "Orders submitted: 0\n\nThis test is read-only and does not place a Bitunix trade.")
                             elif raw=="/mybindings" and store.member(owner):
-                                response=client.get(base+"/research/leaderboard",headers=auth)
-                                response.raise_for_status()
-                                names={x["id"]:x["name"] for x in response.json()["strategies"]}
+                                try:
+                                    response=client.get(base+"/research/leaderboard",headers=auth)
+                                    response.raise_for_status()
+                                    names={x["id"]:x["name"] for x in response.json()["strategies"]}
+                                except Exception:
+                                    names={}
                                 bindings=store.strategy_preferences(owner)
                                 from live_binding_identity import equivalent_groups
                                 groups=equivalent_groups(store.db,[b["strategy_id"] for b in bindings])
@@ -739,10 +767,10 @@ def poll(verify_owner=lambda:None):
                                 for binding in bindings:
                                     sid=binding["strategy_id"]; settings=binding["settings"]
                                     lines.append(f"{names.get(sid,sid[:12])}\n{sid[:12]} · {settings.get('leverage','?')}x · max positions {settings.get('max_positions','?')} · {settings.get('sizing_mode','risk_based')}")
-                                    edit_buttons.append([{"text":f"Edit live: {sid[:12]} | {names.get(sid,'Strategy')[:28]}"}])
+                                    edit_buttons.append([{"text":f"Edit live: {sid[:12]} | {names.get(sid,'Strategy')[:28]}"},{"text":f"/removelive {sid[:12]}"}])
                                 reply="📋 MY LIVE STRATEGIES\n\n"+("\n\n".join(lines) or "No assigned strategies.")+"\n\nEach binding is shown once. Paper research remains separate."
                                 if groups: reply+="\n\n⚠️ Equivalent existing definitions: "+"; ".join(", ".join(s[:12] for s in group) for group in groups)+". Existing bindings have not been changed."
-                                keyboard={"keyboard":edit_buttons+[[{"text":"🎯 Strategies"},{"text":"👤 Account status"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
+                                keyboard={"keyboard":edit_buttons+[[{"text":"🗑 Clear live strategies"}]]+[[{"text":"🎯 Strategies"},{"text":"👤 Account status"}],[{"text":"🏠 Main menu"}]],"resize_keyboard":True}
                             elif raw=="/select" and store.member(owner):
                                 response=client.get(base+"/research/leaderboard",headers=auth)
                                 response.raise_for_status()
