@@ -26,10 +26,11 @@ def menu_keyboard(rows):
 # Keep each screen small enough to leave room for the conversation on a phone.
 MENU="⚡ TRADEHUB\n\nYour trading desk\n\n📈 Research · discover and compare strategies\n👀 Pump watch · track potential reversals\n🔴 Live trading · manage your Bitunix account\n\nChoose a workspace below."
 KEYBOARD=menu_keyboard([["🤖 Edge AI assistant"],["📌 Today","👀 Pump watch"],["📚 Research desk","🔴 Live trading"],["🧠 Strategy lab","🛠 System"],["🌊 Order Flow Lab"]])
+LIVE_LABELS["🛑 Emergency stop entries"]="/emergencystop"
 LIVE_KEYBOARD=menu_keyboard([["📋 My live strategies","🎯 Strategies"],["💳 Check balance","🧾 Live fills (exchange)"],["⚙️ Live controls","🏠 Main menu"]])
 SECTION_MENUS={
     "📚 Research desk":("📚 RESEARCH DESK\n\nCompare paper performance, review swing shorts or reverse a strategy.\nReturns shown here are paper results.",menu_keyboard([["📈 Strategies","🧪 Paper trades"],["📉 Swing strategies","🏆 Swing leaderboard"],["🔄 Reverse strategy","🔄 Reverse leaderboard"],["🏆 Recreate top 5 24/7","🏠 Main menu"]])),
-    "⚙️ Live controls":("⚙️ LIVE CONTROLS\n\nReview account status and settings before changing execution.\nPause stops new entries; existing positions remain managed.",menu_keyboard([["👤 Account status","⚙️ Risk & leverage"],["✅ Enable live trading","📈 Exchange status"],["⏸ Pause","▶️ Resume"],["🔧 Connection & diagnostics","🔴 Live trading"]])),
+    "⚙️ Live controls":("⚙️ LIVE CONTROLS\n\nReview account status and settings before changing execution.\nPause stops new entries. Check existing positions and protective orders directly on Bitunix; emergency stop does not flatten them.",menu_keyboard([["👤 Account status","⚙️ Risk & leverage"],["✅ Enable live trading","📈 Exchange status"],["⏸ Pause","▶️ Resume"],["🛑 Emergency stop entries"],["🔧 Connection & diagnostics","🔴 Live trading"]])),
     "🔧 Connection & diagnostics":("🔧 CONNECTION & DIAGNOSTICS\n\nCheck your Bitunix connection or inspect execution readiness.",menu_keyboard([["🧪 Test live connection","📊 Readiness review"],["🔗 Connect account","🔌 Disconnect"],["👻 Shadow signals","🔴 Live trading"]])),
     "🧠 Strategy lab":("🧠 STRATEGY LAB\n\nCreate research strategies and follow their forward results.\nGeneration uses your configured AI service.",menu_keyboard([["🎯 Generate 5 sniper strategies"],["✨ Generate strategies","📜 Generation history"],["📉 Swing strategies","🏠 Main menu"]])),
 }
@@ -719,7 +720,7 @@ def poll(verify_owner=lambda:None):
                         tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":keyboard})
                         continue
                     raw=LIVE_LABELS.get(raw,raw)
-                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/testlive","/select","/risk","/mypause","/myresume","/mysettings","/mytrades","/readiness","/activatelive","/exchangestatus","/livefills","/mybindings") or raw in ("🔴 Live trading","🔗 Connect account","💳 Check balance","🧪 Test live connection","📊 Readiness review","✅ Enable live trading","📈 Exchange status","👻 Shadow signals","🎯 Strategies","🎯 Strategy","🧾 Live fills (exchange)") or raw.startswith("Select live: ") or raw=="✅ Continue to risk settings":
+                    if owner!=chat or raw.split(" ",1)[0] in ("/invite","/join","/connect","/mylive","/disconnect","/balance","/testlive","/select","/risk","/mypause","/myresume","/mysettings","/mytrades","/readiness","/activatelive","/exchangestatus","/livefills","/mybindings","/emergencystop") or raw in ("🔴 Live trading","🔗 Connect account","💳 Check balance","🧪 Test live connection","📊 Readiness review","✅ Enable live trading","📈 Exchange status","👻 Shadow signals","🎯 Strategies","🎯 Strategy","🧾 Live fills (exchange)") or raw.startswith("Select live: ") or raw=="✅ Continue to risk settings":
                         from live_accounts import LiveAccounts
                         store=LiveAccounts(os.environ["DATABASE_URL"])
                         keyboard=LIVE_KEYBOARD
@@ -817,6 +818,12 @@ def poll(verify_owner=lambda:None):
                                 if len(rows)!=1: raise ValueError("Ambiguous strategy")
                                 store.configure(owner,rows[0]["id"],float(capital),float(risk),int(lev),int(pos),float(loss))
                                 reply="Live strategy settings saved. Shadow runs now; Bitunix orders only after readiness + activation."
+                            elif raw=="/emergencystop" and store.member(owner):
+                                try:
+                                    store.emergency_disarm(owner)
+                                    reply="🛑 NEW AUTOMATED ENTRIES DISARMED\nAccount activation OFF; paused. No exchange orders cancelled or positions closed. Check and manage open positions directly on Bitunix. Reactivation requires readiness."
+                                except ValueError as exc:
+                                    reply="Emergency stop not confirmed: "+str(exc)
                             elif raw in ("/mypause","/myresume") and store.member(owner):
                                 store.pause(owner,raw=="/mypause")
                                 reply="Shadow tracking "+("paused." if raw=="/mypause" else "resumed.")+" Bitunix live orders remain off until activation + worker."

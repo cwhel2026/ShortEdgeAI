@@ -363,6 +363,23 @@ class LiveAccounts:
         set_platform_global(self.db,enabled,now=now)
         return {"global_enabled":platform_global_enabled(self.db),"env_global_armed":env_global_armed()}
 
+    def emergency_disarm(self,owner):
+        """Stop new automation without deleting credentials or touching exchange orders.
+        Serialize with the execution worker so success means its prior cycle ended.
+        This is not an exchange flatten or cancellation procedure.
+        """
+        from live_execution_worker import ADVISORY_LOCK
+        owner=str(owner)
+        if not self.member(owner): raise ValueError("Not enrolled")
+        with self.db:
+            if hasattr(self.db,"conn"):
+                if not self.db.execute("SELECT pg_try_advisory_xact_lock(?) AS acquired",(ADVISORY_LOCK,)).fetchone()["acquired"]:
+                    raise ValueError("Live worker busy; stop unconfirmed. Check Bitunix directly and retry.")
+            self.db.execute("UPDATE live_users SET created_ts=created_ts WHERE telegram_id=?",(owner,))
+            self.db.execute("UPDATE live_activation SET execution_enabled=0,live_activation_at=NULL WHERE telegram_id=?",(owner,))
+            self.db.execute("INSERT INTO live_paused VALUES(?) ON CONFLICT DO NOTHING",(owner,))
+        return {"new_entries_disarmed":True,"exchange_orders_changed":False}
+
     def pause(self,owner,paused=True):
         if not self.member(owner): raise ValueError("Not enrolled")
         with self.db:
