@@ -41,6 +41,23 @@ def test_cancel_tasks_handles_completed_and_normal_cancellation():
     asyncio.run(scenario())
 
 
+def test_replacement_prepares_before_claiming_entry_ownership():
+    from entry_feed_health import claim_after_prepare
+    async def scenario():
+        order=[]
+        class Bus:
+            async def claim(self):order.append("claim")
+        async def prepare():
+            order.append("prepare")
+            await asyncio.sleep(0)
+            order.append("prepared")
+            return {"open-position"}
+        result=await claim_after_prepare(Bus(),prepare)
+        assert result=={"open-position"}
+        assert order==["prepare","prepared","claim"]
+    asyncio.run(scenario())
+
+
 def test_outgoing_collector_cannot_clear_or_overwrite_new_session():
     import pytest
     from entry_feed_health import (EntrySessionBus,EntryOwnershipLost,ENTRY_OWNER,

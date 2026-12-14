@@ -134,3 +134,23 @@ seconds late and several exits were processed in a burst. The follow-up moves
 read-only prewarm before topology, advisory and lease ownership. Railway overlap
 must be at least 90 seconds for this worker so the incumbent can keep monitoring
 positions until the warmed replacement reaches the ownership fence.
+
+The follow-up deployment verified a same-second execution-worker handover: the
+incumbent released partition 0 at 06:24:09 and the prepared replacement acquired
+it at 06:24:09. The next health sample reported 83/83 open positions with fresh
+marks (zero stale or missing), compared with 75/98 fresh at the initial audit.
+
+Collector locality experiment (temporary and reverted): Europe-to-SFO Redis
+cursor reads were about 145 ms p50 and pipeline writes about 146 ms p50, with
+sampled p95 writes commonly 300-580 ms. Running the collector in SFO reduced
+those stages to roughly 0.03/2 ms p50, but Binance REST returned HTTP 451 from
+that region and the entry feed correctly failed over to MEXC. The collector was
+returned to Europe and Binance was verified active again at 06:28:20. This is a
+hard architecture constraint: exchange ingress and the SFO data/execution tier
+must be separated or bridged; moving the combined collector is unsafe.
+
+Collector rolling deployment also showed that the incoming process claimed the
+entry session before candle cleanup and exposure discovery. That fenced the
+incumbent several seconds before replacement exit monitoring started. The next
+batch defers the claim until read-only startup preparation has completed, while
+retaining the 90-second Railway overlap and 20-second drain settings.

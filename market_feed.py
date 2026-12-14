@@ -881,17 +881,23 @@ async def production():
     import os
     from redis.asyncio import Redis
     import uuid
-    from entry_feed_health import EntryWatchdog,cancel_tasks,entry_health_loop,EntrySessionBus,EntryOwnershipLost
+    from entry_feed_health import (EntryWatchdog,cancel_tasks,entry_health_loop,
+        EntrySessionBus,EntryOwnershipLost,claim_after_prepare)
     bus=EntrySessionBus(Redis.from_url(os.environ["REDIS_URL"]),uuid.uuid4().hex)
-    await bus.claim()
     watchdog=EntryWatchdog()
     watchdog.start()
-    # Session claim already cleared entry metadata atomically.
-    from candles import Candles
-    cleanup=Candles(os.environ["DATABASE_URL"])
-    try: logging.info("CANDLE RETENTION | removed=%s",cleanup.prune_old(time.time()))
-    finally: cleanup.close()
-    exposure_cache=await asyncio.to_thread(exposed_symbols,os.environ["DATABASE_URL"])
+    async def prepare_startup():
+        # Finish local, read-only startup before fencing the incumbent. This
+        # keeps its entry and exit subscriptions alive during rolling deploys.
+        from candles import Candles
+        cleanup=Candles(os.environ["DATABASE_URL"])
+        try: logging.info("CANDLE RETENTION | removed=%s",cleanup.prune_old(time.time()))
+        finally: cleanup.close()
+        return await asyncio.to_thread(exposed_symbols,os.environ["DATABASE_URL"])
+    exposure_cache=await claim_after_prepare(bus,prepare_startup)
+    logging.info("ENTRY SESSION CLAIMED | startup_prepared=true exposures=%d",len(exposure_cache))
+    # Session claim cleared entry metadata atomically. Start independent exit
+    # monitoring immediately after the fence is acquired.
     bus.exposure_symbols=exposure_cache
     exits=asyncio.create_task(exit_monitor(bus,os.environ["DATABASE_URL"],exposure_cache))
     from research_liquidity import run as sample_books
