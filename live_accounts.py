@@ -227,6 +227,56 @@ class LiveAccounts:
             rows=[row] if row else []
         return [{"strategy_id":r["strategy_id"],"settings":json.loads(r["settings"]),"created_ts":r["created_ts"] if "created_ts" in r.keys() else None,"updated_ts":r["updated_ts"] if "updated_ts" in r.keys() else None} for r in rows]
 
+    def remove_bindings(self,owner,expected):
+        """Remove only the confirmed live assignments, after verifying a flat account.
+        Preserve credentials, paper accounts, shadow records and the order journal.
+        Disarm the account atomically; a new explicit activation is required.
+        """
+        import json
+        from assistant_queries import _exists
+        from live_execution_worker import ADVISORY_LOCK
+        from live_exchange_poller import load_snapshot,is_fresh
+        from live_reconciliation import parse_position_quantity
+        owner=str(owner)
+        if not self.member(owner): raise ValueError("Not enrolled")
+        expected=dict(expected)
+        if not expected: raise ValueError("No assignments selected")
+        with self.db:
+            if hasattr(self.db,"conn"):
+                if not self.db.execute("SELECT pg_try_advisory_xact_lock(?) AS acquired",(ADVISORY_LOCK,)).fetchone()["acquired"]:
+                    raise ValueError("Live worker is busy. No assignments changed; retry.")
+            self.db.execute("UPDATE live_users SET created_ts=created_ts WHERE telegram_id=?",(owner,))
+            bindings={r["strategy_id"]:r for r in self.strategy_preferences(owner)}
+            if any(sid not in bindings or bindings[sid]["updated_ts"]!=stamp for sid,stamp in expected.items()):
+                raise ValueError("Assignments changed. Open My live strategies again.")
+            if _exists(self.db,"order_intents") and self.db.execute(
+                "SELECT 1 FROM order_intents WHERE owner=? AND state IN ('reserved','unknown','submitted','partial','open') LIMIT 1",(owner,)).fetchone():
+                raise ValueError("Unresolved live orders. Reconcile them on Bitunix before removing assignments.")
+            if self.db.execute("SELECT 1 FROM live_credentials WHERE telegram_id=?",(owner,)).fetchone():
+                snap=load_snapshot(self.db,owner) if _exists(self.db,"live_exchange_snapshots") else None
+                if not snap or not is_fresh(snap["state"],time.time()):
+                    raise ValueError("Fresh Bitunix snapshot required. Check Exchange status and retry.")
+                state=snap["state"];raw=snap.get("raw") or {}
+                positions=raw.get("positions");orders=raw.get("orders")
+                if (state.get("reconciled") is not True or state.get("pending_unknown") is not False
+                    or state.get("positions")!=0 or not isinstance(positions,list)
+                    or not isinstance(orders,list) or orders
+                    or any(status=="unknown" or qty!=0 for qty,status in map(parse_position_quantity,positions))):
+                    raise ValueError("Bitunix must be flat and reconciled with no pending orders. No orders were cancelled.")
+            self.db.execute("UPDATE live_activation SET execution_enabled=0,live_activation_at=NULL WHERE telegram_id=?",(owner,))
+            self.db.execute("INSERT INTO live_paused VALUES(?) ON CONFLICT DO NOTHING",(owner,))
+            for sid in expected:
+                self.db.execute("DELETE FROM live_strategy_preferences WHERE telegram_id=? AND strategy_id=?",(owner,sid))
+            # Delete the compatibility row before rebuilding it: otherwise the
+            # next LiveAccounts construction can resurrect a removed strategy.
+            self.db.execute("DELETE FROM live_preferences WHERE telegram_id=?",(owner,))
+            remaining=self.db.execute("SELECT strategy_id,settings FROM live_strategy_preferences WHERE telegram_id=? ORDER BY created_ts DESC,strategy_id DESC LIMIT 1",(owner,)).fetchone()
+            if remaining:
+                self.db.execute("INSERT INTO live_preferences VALUES(?,?,?)",(owner,remaining["strategy_id"],remaining["settings"]))
+            if _exists(self.db,"live_risk_dialogs"):
+                self.db.execute("DELETE FROM live_risk_dialogs WHERE telegram_id=?",(owner,))
+        return len(expected)
+
     def preferences(self,owner):
         import json
         bindings=self.strategy_preferences(owner)

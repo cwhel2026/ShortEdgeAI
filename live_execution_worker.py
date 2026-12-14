@@ -9,7 +9,7 @@ from dry_run_worker import fetch_contracts, fetch_quote, risk_usage
 from live_exchange_poller import ensure_schema as ensure_poller_schema, load_snapshot, preflight_state
 from live_exchange_private import BitunixPrivateWrite
 from live_execution_guard import client_order_id, preflight
-from live_execution_profile import list_worker_candidates
+from live_execution_profile import list_worker_candidates, execution_profile
 from live_order_lifecycle import OrderJournal
 from live_protection import verify_protection
 from live_reconciliation import parse_position_quantity
@@ -596,6 +596,11 @@ def run_cycle(db, *, transport=None, contracts=None, quote_provider=None, now=No
     try:
         for profile in owners:
             owner = profile["owner"]
+            # A removal can commit between the initial candidate read and lock acquisition.
+            # Refresh under the same advisory lock used by binding removal.
+            profile = execution_profile(db, owner)
+            if not profile.get("worker_should_execute"):
+                continue
             keys = _load_keys(db, owner)
             client = BitunixPrivateWrite(keys["key"], keys["secret"], transport=transport, clock=lambda: now)
 
