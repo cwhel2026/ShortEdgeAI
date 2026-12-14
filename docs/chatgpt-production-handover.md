@@ -196,3 +196,27 @@ race but does not itself prove every possible rolling handover safe. The outgoin
 production binary is still unpatched at the next rollout; verify ownership,
 publication and open-position marks after the overlap/drain period. Hold further
 deployments if there is any unresolved collector outage.
+
+
+### Phase 1: candle quality and bounded repeat recovery
+
+PR #148 deployed as d27a1296 with 463 tests plus 3 benchmarks passing. All 11
+application deployments succeeded; the old collector was removed at 06:47:45.
+Collector overlap/draining was temporarily set to 0/0 and restored to 90/20.
+At 06:48:12 the scheduler reported 60 active and 14 catalogue attempts in
+one minute, with 1,639 invalid row observations (not unique candles).
+At 06:49:12 it reported 60 active and 15 catalogue attempts, 1,654 invalid
+observations. Bitunix 1m readiness remained 0/110. Paper exit marks at 06:48:42
+were 71/84 fresh; Binance entry publication age at 06:49:15 was 0.05s.
+
+The next batch preserves the strict LAST_PRICE acceptance rules while reporting
+exclusive OHLCV failure reasons (zero/negative price, inverted range, low above
+body, high below body, negative volume). It skips identical immediate gap
+requests and caps extra gap recovery to one attempt per series per five minutes;
+the normal latest-page fetch remains unaffected. Logs expose retry counts,
+skipped attempts, recovered row counts and quality reasons. Existing historical
+pagination remains available. Verify that the new diagnostics identify the
+actual exchange failure mode, and compare request throughput and readiness
+after deployment. No raw API sample was obtainable in this session, so the
+precise data defect is not yet established. Remaining Binance exit-only stale
+marks and open PR #144 still require a separate coverage audit.
