@@ -290,3 +290,14 @@ def test_ensure_schema_notices(store):
     )
     store.db.commit()
     assert pending_notices(store.db)
+
+def test_documented_bitunix_trade_qty_and_part_filled():
+    intent={"client_id":"c1","symbol":"BTCUSDT","side":"long","quantity":"1","entry_reference":"100"}
+    data={"orderId":"o1","status":"PART_FILLED","qty":"1","tradeQty":"0.5","price":"100"}
+    obs=observation_from_order(intent,data,observed_ts=100)
+    assert obs["status"]=="partial"
+    assert obs["filled_quantity"]=="0.5"
+    data.update(status="FILLED",tradeQty="1")
+    assert observation_from_order(intent,data,observed_ts=100)["filled_quantity"]=="1"
+    data.update(status="NEW",tradeQty=0,dealVol="0.5")
+    assert observation_from_order(intent,data,observed_ts=100)["filled_quantity"]=="0"
