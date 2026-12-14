@@ -26,35 +26,59 @@ def request(client,endpoint,params=None):
             if attempt==4: raise
             time.sleep(2**attempt)
 
-def page(client,symbol,frame,end,invalid_counts=None):
+def page(client,symbol,frame,end,invalid_counts=None,quality_counts=None):
     data=request(client,"kline",{"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000),"limit":64,"type":"LAST_PRICE"})
     from native_paper import parse_chart_candles
-    rows,rejected,_=parse_chart_candles({"code":0,"data":data},frame,end)
+    rows,rejected,_=parse_chart_candles({"code":0,"data":data},frame,end,quality_counts=quality_counts)
     invalid=sum(v for k,v in rejected.items() if k!="incomplete_or_future")
     if invalid_counts is not None and invalid:
         key=(symbol,frame)
         invalid_counts[key]=invalid_counts.get(key,0)+invalid
     return rows
 
-def sync(store,client,symbol,frame,days,now,pages=10,invalid_counts=None):
+class GapRetryBudget:
+    """Avoid repeating the identical page or hammering an unresolved series."""
+    def __init__(self,cooldown=300):
+        self.cooldown=cooldown
+        self.last={}
+    def allow(self,symbol,frame,end,retry_end,now):
+        if retry_end>=end:
+            return False
+        key=(symbol,frame)
+        if now-self.last.get(key,float("-inf"))<self.cooldown:
+            return False
+        self.last[key]=now
+        return True
+    def prune(self,symbols):
+        self.last={k:v for k,v in self.last.items() if k[0] in symbols}
+
+
+def sync(store,client,symbol,frame,days,now,pages=10,invalid_counts=None,
+         quality_counts=None,gap_budget=None,totals=None):
     end=int(now//frame)*frame
     target=end-days*86400
-    inserted=store.ingest(symbol,frame,page(client,symbol,frame,end,invalid_counts),now)
+    inserted=store.ingest(symbol,frame,page(client,symbol,frame,end,invalid_counts,quality_counts),now)
     # Retry recent gaps using the same venue; never fabricate OHLCV.
     recent=list(store.series(symbol,frame,end-64*frame,end))
     present={int(row["ts"]) for row in recent}
     missing=[ts for ts in range(end-64*frame,end,frame) if ts not in present]
     if missing and recent:
         retry_end=min(end,missing[-1]+frame)
-        recovered=store.ingest(symbol,frame,page(client,symbol,frame,retry_end,invalid_counts),now)
-        inserted+=recovered
-        logging.info("CANDLE GAP RETRY | symbol=%s frame=%s missing=%d inserted=%d",symbol,frame,len(missing),recovered)
+        if gap_budget is None or gap_budget.allow(symbol,frame,end,retry_end,now):
+            recovered=store.ingest(symbol,frame,page(client,symbol,frame,retry_end,invalid_counts,quality_counts),now)
+            inserted+=recovered
+            if totals is not None:
+                totals["gap_retry"]+=1
+                totals["gap_rows_inserted"]+=recovered
+            logging.info("CANDLE GAP RETRY | symbol=%s frame=%s missing=%d inserted=%d",symbol,frame,len(missing),recovered)
+        elif totals is not None:
+            totals["gap_retry_skipped"]+=1
     bounds=store.db.execute("SELECT min(ts),max(ts) FROM historical_candles WHERE symbol=? AND frame=?",(symbol,frame)).fetchone()
     cursor=bounds[0]
     if cursor is None: return
     for _ in range(pages):
         if cursor<=target: break
-        rows=page(client,symbol,frame,cursor,invalid_counts)
+        rows=page(client,symbol,frame,cursor,invalid_counts,quality_counts)
         if not rows: break
         inserted+=store.ingest(symbol,frame,rows,now)
         next_cursor=min(x[0] for x in rows)
@@ -134,6 +158,8 @@ def main():
     pages=int(os.environ.get("BACKFILL_HISTORY_PAGES","0"))
     store=Candles(path)
     schedule=CandleSchedule()
+    gap_budget=GapRetryBudget()
+    quality_counts=defaultdict(int)
     symbols=[];active=set();unsupported=set();invalid_counts={}
     next_discovery=next_active=next_report=0
     totals=defaultdict(int)
@@ -149,6 +175,7 @@ def main():
                         symbols=discovered
                         unsupported.clear()
                         schedule.refresh(symbols)
+                        gap_budget.prune(set(symbols))
                         next_active=0
                     except Exception:
                         logging.exception("Universe discovery failed")
@@ -165,7 +192,8 @@ def main():
                 if clock>=next_report:
                     logging.info("CANDLE SCHEDULER | markets=%d active=%d attempts=%s invalid=%d",
                                  len(symbols),len(active),dict(totals),sum(invalid_counts.values()))
-                    totals.clear();invalid_counts.clear();next_report=clock+60
+                    logging.info("CANDLE QUALITY | reasons=%s",dict(quality_counts))
+                    totals.clear();invalid_counts.clear();quality_counts.clear();next_report=clock+60
                 job=schedule.choose(active,unsupported,clock)
                 if job is None:
                     time.sleep(2)
@@ -174,7 +202,8 @@ def main():
                 totals[mode]+=1
                 try:
                     sync(store,client,symbol,frame,days,time.time(),
-                         pages=0 if mode=="active" else pages,invalid_counts=invalid_counts)
+                         pages=0 if mode=="active" else pages,invalid_counts=invalid_counts,
+                         quality_counts=quality_counts,gap_budget=gap_budget,totals=totals)
                 except UnsupportedMarket as exc:
                     unsupported.add(symbol)
                     logging.warning("Unsupported candle market | %s %s | %s",symbol,frame,exc)
