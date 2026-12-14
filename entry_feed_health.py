@@ -49,6 +49,19 @@ async def cancel_tasks(tasks,timeout=25):
         if not task.cancelled(): task.exception()
     return not pending
 
+
+async def claim_after_prepare(bus, prepare):
+    """Claim entry ownership only after local startup work is complete.
+
+    Railway may overlap the outgoing and incoming collectors. Claiming before
+    database cleanup or exposure discovery needlessly stops the healthy
+    incumbent while the replacement still cannot monitor open positions.
+    ``prepare`` must be read-only with respect to guarded entry metadata.
+    """
+    prepared = await prepare()
+    await bus.claim()
+    return prepared
+
 async def entry_health_loop(bus,venue,watchdog):
     while True:
         await asyncio.sleep(15)
