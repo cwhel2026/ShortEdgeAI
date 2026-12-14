@@ -127,7 +127,7 @@ def test_cancel_all_failed_is_rejected():
 
 
 @pytest.mark.parametrize("status", [429, 503])
-def test_retries_retryable_http(monkeypatch, status):
+def test_read_retries_retryable_http(monkeypatch, status):
     calls = {"n": 0}
 
     def handler(request):
@@ -143,9 +143,7 @@ def test_retries_retryable_http(monkeypatch, status):
 
     monkeypatch.setattr("live_exchange_private.time.sleep", fake_sleep)
     c = BitunixPrivateWrite("k", "s", transport=httpx.MockTransport(handler))
-    result = c.place_order(
-        {"symbol": "BTCUSDT", "side": "BUY", "orderType": "MARKET", "qty": "1", "tradeSide": "OPEN"}
-    )
+    result = c.get_order(client_id="x")
     assert calls["n"] == 2
     assert slept
     assert result["outcome"] == "confirmed"
@@ -232,3 +230,17 @@ def test_headers_for_test_matches_auth():
     body = {"symbol": "BTCUSDT", "qty": "1", "side": "BUY", "orderType": "MARKET"}
     h = headers_for_test("k", "s", body=body, nonce="n", timestamp="t")
     assert h["sign"] == sign("k", "s", body=body, nonce="n", timestamp="t")
+
+@pytest.mark.parametrize("failure", [429,503,"timeout"])
+def test_ambiguous_write_is_never_retried(failure):
+    calls=[]
+    def handler(request):
+        calls.append(request)
+        if failure=="timeout":
+            raise httpx.ReadTimeout("response lost",request=request)
+        return httpx.Response(failure,json={"code":failure})
+    c=BitunixPrivateWrite("k","s",transport=httpx.MockTransport(handler))
+    result=c.place_order({"symbol":"BTCUSDT","side":"BUY","orderType":"MARKET",
+                          "qty":"1","tradeSide":"OPEN","clientId":"intent-1"})
+    assert len(calls)==1
+    assert result["outcome"]=="ambiguous"
