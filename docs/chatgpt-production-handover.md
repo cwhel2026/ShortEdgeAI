@@ -177,3 +177,22 @@ The serial request budget can still be insufficient for all one-minute deadlines
 exchange-invalid candles remain rejected. Verify CI, deployment, CANDLE SCHEDULER
 attempt counts, gap recovery, indicator readiness, and paper exit health before
 increasing capacity. No live/account settings or historical trade records change.
+
+
+### Collector rollout regression discovered during verification
+
+The 06:37 rollout exposed an ownership ping-pong: old collector superseded at
+06:37:21, primary group teardown timed out at 06:37:31 (failure exit), old
+deployment restarted and reclaimed the session, and replacement was superseded
+at 06:37:38. Old deployment was then removed; no publications after 06:39.
+The 06:41 sample had 83/83 stale marks. An in-place restart of the current
+collector at 06:42:21 restored the session; Binance entry publication age was
+0.11s at 06:43:16. No forced trade closes or fabricated data were applied.
+
+The added fix checks ownership before hard-exiting on a bounded teardown timeout:
+confirmed superseded collectors exit successfully, while current/unknown ownership
+still causes failure for recovery. This addresses the observed failure-restart
+race but does not itself prove every possible rolling handover safe. The outgoing
+production binary is still unpatched at the next rollout; verify ownership,
+publication and open-position marks after the overlap/drain period. Hold further
+deployments if there is any unresolved collector outage.
