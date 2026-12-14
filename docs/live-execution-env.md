@@ -81,3 +81,45 @@ Use **separate services** (or one-shot workers) sharing the same `DATABASE_URL` 
 - Poller snapshots default `reconciled=false` until journal-driven reconciliation (P0-3+); tests seed `reconciled=true`. Production may need reconciliation wiring before preflight passes without manual snapshot flags.
 - REST TP/SL verification is best-effort; websocket `tpsl` channel is authoritative per Bitunix docs.
 - Website live strategy picker still Telegram-first (`/select`).
+
+## Emergency stop and cancel/flatten runbook
+
+The Telegram Emergency stop entries command revokes activation and pauses the
+account under the live-worker lock. It does not cancel or close exchange state.
+If Telegram is unavailable, stop automation and use Bitunix directly. Do not
+resume or activate until open positions, ordinary orders and TP/SL orders
+have been independently checked.
+
+For a separately authorized emergency account-wide close, a Railway shell
+operator may review the read-only plan with
+`python -m live_emergency --owner <enrolled-telegram-id>`.
+The output lists exact position IDs, ordinary order IDs, quantities, pending
+TP/SL count and a confirmation digest. Review on Bitunix before acting.
+Only if the account owner explicitly authorizes cancelling and closing all
+listed exposures, use the same command with `--confirm <reviewed-digest>`.
+Do not execute it for an integration test with real credentials. Do not
+activate the account, place manual orders or run another API trader during
+the procedure. The confirmation path holds the live worker advisory lock,
+disarms the account, checks that the reviewed state has not changed, cancels
+the specific ordinary orders, verifies cancellation, closes the specific
+position IDs and checks the exchange after each close. It does not remove
+journal records, automatically rearm, retry uncertain writes, or assume an
+HTTP success means the account is flat. Remaining TP/SL orders or any
+unconfirmed/changed state require direct Bitunix review. Emergency close can
+incur slippage and loss; it is not a guaranteed execution service.
+
+Contract references:
+- https://www.bitunix.com/api-docs/futures/trade/cancel_orders.html
+- https://www.bitunix.com/api-docs/futures/trade/flash_close_position.html
+- https://www.bitunix.com/api-docs/futures/trade/get_pending_orders.html
+- https://www.bitunix.com/api-docs/futures/position/get_pending_positions.html
+
+CI rehearses the cancel/flatten runbook through HTTP mock transport, including
+signature checks, no writes during preview, separate confirmation, disarm
+failure, changed position, ambiguous cancellation/close and unobserved close.
+This is a software/runbook rehearsal, not evidence of live Bitunix write
+permissions, actual fills, price, slippage or emergency close availability.
+A real account emergency action must be explicitly approved by the operator.
+Read-only production authentication and complete exchange snapshots must
+still pass at activation. Record the deployed revision and CI evidence when
+signing off either readiness variable.
