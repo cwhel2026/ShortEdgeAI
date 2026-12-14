@@ -24,72 +24,52 @@ def _position_side(row):
 
 
 def exchange_legs_cover_position(position_row, pending_rows, now, *, trigger_source):
-    """True only when REST pending TP and SL cover the position size (exchange evidence)."""
-    qty, status = parse_position_quantity(position_row)
-    if status == "unknown" or qty is None or qty <= 0:
+    """Verify actual REST TP/SL legs; open-position endpoint omits their prices."""
+    try:
+        qty,status=parse_position_quantity(position_row)
+        pid=str(position_row.get("positionId") or position_row.get("id") or "")
+        symbol=str(position_row.get("symbol") or "")
+        side=_position_side(position_row)
+        entry=Decimal(str(position_row.get("avgOpenPrice") or position_row.get("openPrice") or position_row.get("entryPrice")))
+        if status=="unknown" or qty is None or qty<=0 or not pid or not symbol or side not in ("long","short") or not entry.is_finite() or entry<=0:
+            return False
+        expected={"tp":position_row.get("tpPrice") or position_row.get("takeProfitPrice"),
+                  "sl":position_row.get("slPrice") or position_row.get("stopPrice")}
+        found={"tp":[],"sl":[]}
+        for row in pending_rows:
+            if not isinstance(row,dict) or str(row.get("positionId"))!=pid or row.get("symbol")!=symbol:
+                continue
+            oid=row.get("id") or row.get("orderId")
+            if not oid:continue
+            for leg in ("tp","sl"):
+                raw=row.get(leg+"Price")
+                if raw in (None,"","0",0):continue
+                price=Decimal(str(raw))
+                amount=Decimal(str(row.get(leg+"Qty")))
+                if not price.is_finite() or price<=0 or not amount.is_finite() or amount!=qty:
+                    return False
+                if row.get(leg+"StopType") not in ("LAST_PRICE","MARK_PRICE"):
+                    return False
+                if expected[leg] not in (None,"","0",0) and price!=Decimal(str(expected[leg])):
+                    return False
+                # Conservative entry-bracket policy; do not certify unknown
+                # or adverse levels. Trailing stops require a separate policy.
+                if (price>entry)!=(side=="long" if leg=="tp" else side=="short") or price==entry:
+                    return False
+                if leg=="sl" and row.get("slOrderType","MARKET")!="MARKET":
+                    return False
+                found[leg].append((str(oid),price))
+        # Bitunix may return both independently specified legs in one TP/SL
+        # order row with a single id. Explicit price/qty on each leg is required.
+        return len(found["tp"])==1 and len(found["sl"])==1
+    except (ArithmeticError,ValueError,TypeError,AttributeError):
         return False
-    position_id = str(position_row.get("positionId") or position_row.get("id") or "")
-    if not position_id:
-        return False
-    side = _position_side(position_row)
-    if side not in ("long", "short"):
-        return False
-    entry = position_row.get("avgOpenPrice") or position_row.get("openPrice") or position_row.get("entryPrice")
-    stop = position_row.get("slPrice") or position_row.get("stopPrice")
-    target = position_row.get("tpPrice") or position_row.get("takeProfitPrice")
-    if entry is None or stop is None or target is None:
-        return False
-    position = {
-        "position_id": position_id,
-        "symbol": str(position_row.get("symbol") or ""),
-        "quantity": str(qty),
-        "entry": str(entry),
-        "stop": str(stop),
-        "target": str(target),
-        "side": side,
-        "trigger_source": trigger_source,
-    }
-    matched = {"tp": None, "sl": None}
-    for row in pending_rows:
-        if str(row.get("positionId")) != position_id:
-            continue
-        if row.get("tpPrice") is not None and str(row.get("tpPrice")) == str(target):
-            if str(row.get("tpQty") or row.get("qty") or qty) == str(qty):
-                matched["tp"] = row.get("id") or row.get("orderId")
-        if row.get("slPrice") is not None and str(row.get("slPrice")) == str(stop):
-            if str(row.get("slQty") or row.get("qty") or qty) == str(qty):
-                matched["sl"] = row.get("id") or row.get("orderId")
-    orders = []
-    observed = float(now)
-    for leg, oid, price in (
-        ("target", matched["tp"], target),
-        ("stop", matched["sl"], stop),
-    ):
-        if not oid:
-            continue
-        orders.append(
-            {
-                "position_id": position_id,
-                "symbol": position["symbol"],
-                "status": "open",
-                "reduce_only": True,
-                "side": "sell" if side == "long" else "buy",
-                "observed_ts": observed,
-                "leg": leg,
-                "trigger_source": trigger_source,
-                "quantity": str(qty),
-                "trigger_price": str(price),
-                "exchange_id": str(oid),
-            }
-        )
-    if len(orders) < 2:
-        return False
-    return bool(verify_protection(position, orders, now)["protected"])
-
 
 def protection_verified_for_open_positions(positions, pending_tpsl, now, *, trigger_source="bitunix_rest"):
-    pending_rows = normalize_pending_tpsl(pending_tpsl)
-    for row in positions if isinstance(positions, list) else []:
+    if not isinstance(positions,list) or not isinstance(pending_tpsl,list) or len(pending_tpsl)>=100:
+        return False
+    pending_rows=pending_tpsl
+    for row in positions:
         qty, status = parse_position_quantity(row)
         if status == "unknown":
             return False
