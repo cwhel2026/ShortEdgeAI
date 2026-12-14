@@ -37,21 +37,35 @@ def _available(account):
 
 def _count_positions(data):
     if not isinstance(data, list):
-        return 0
+        raise ValueError("Unrecognized exchange position response")
     count = 0
     for row in data:
         qty, status = parse_position_quantity(row)
         if status == "unknown":
-            continue
+            raise ValueError("Unrecognized exchange position quantity")
         if qty and qty != 0:
             count += 1
     return count
 
 def _pending_orders(data):
-    if isinstance(data,list): return data
-    if isinstance(data,dict) and isinstance(data.get("orderList"),list): return data["orderList"]
-    if isinstance(data,dict) and isinstance(data.get("orders"),list): return data["orders"]
-    return []
+    if isinstance(data,list):
+        if len(data)>=100: raise ValueError("Pending order list may be truncated")
+        rows=data
+    elif isinstance(data,dict):
+        rows=data.get("orderList",data.get("orders"))
+        if not isinstance(rows,list):
+            raise ValueError("Unrecognized exchange order response")
+        total=data.get("total")
+        if total is not None:
+            if isinstance(total,bool) or not str(total).isdigit() or int(total)!=len(rows):
+                raise ValueError("Incomplete pending order snapshot")
+        elif len(rows)>=100:
+            raise ValueError("Pending order snapshot may be truncated")
+    else:
+        raise ValueError("Unrecognized exchange order response")
+    if any(not isinstance(row,dict) for row in rows):
+        raise ValueError("Invalid pending order row")
+    return rows
 
 def normalize_reads(reads,*,paused=False,daily_loss=0,reserved_loss=0,global_enabled=False,
                       reconciled=False,protection_verified=False,pending_unknown=None):
