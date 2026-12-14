@@ -125,6 +125,9 @@ def preflight_state(db,owner,now,*,global_enabled=False):
 def _poll_user_db(db,owner,*,transport=None,now,**normalize_kwargs):
     from live_exchange_private import BitunixPrivateWrite
 
+    credential=db.execute("SELECT updated_ts FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()
+    if not credential: raise ValueError("No credentials")
+    credential_ts=credential["updated_ts"]
     keys=load_api_keys(db,owner)
     reads=fetch_state(keys["key"],keys["secret"],transport=transport)
     paused=bool(db.execute("SELECT 1 FROM live_paused WHERE telegram_id=?",(str(owner),)).fetchone())
@@ -143,7 +146,7 @@ def _poll_user_db(db,owner,*,transport=None,now,**normalize_kwargs):
         protection = False
     elif open_count>0:
         writer=BitunixPrivateWrite(keys["key"],keys["secret"],transport=transport,clock=lambda:now)
-        tpsl=writer.get_pending_tpsl()
+        tpsl=writer.get_pending_tpsl(limit=100)
         if tpsl["outcome"]=="confirmed":
             protection=protection_verified_for_open_positions(
                 positions,tpsl.get("data"),now,trigger_source="bitunix_rest",
@@ -162,6 +165,19 @@ def _poll_user_db(db,owner,*,transport=None,now,**normalize_kwargs):
     state["journal_unresolved"]=flags["unresolved_intents"]
     state["orphan_pending_orders"]=flags["orphan_pending_orders"]
     state["quantity_unknown"]=flags.get("quantity_unknown",False)
+    current=db.execute("SELECT updated_ts FROM live_credentials WHERE telegram_id=?",(str(owner),)).fetchone()
+    if not current or current["updated_ts"]!=credential_ts:
+        raise ValueError("Credentials changed during exchange poll")
+    # Successful authenticated account observation renews read-auth evidence
+    # for the same credential revision. It does not certify trading permissions.
+    db.execute("""INSERT INTO live_verifications VALUES(?,?,?,?)
+      ON CONFLICT(telegram_id) DO UPDATE SET credential_ts=excluded.credential_ts,
+      checked_ts=excluded.checked_ts,outcome=excluded.outcome
+      WHERE live_verifications.checked_ts<=excluded.checked_ts
+      AND (live_verifications.credential_ts<>excluded.credential_ts
+        OR live_verifications.outcome<>'verified'
+        OR live_verifications.checked_ts<=excluded.checked_ts-300)""",
+      (str(owner),credential_ts,state["account_ts"],"verified"))
     _write_snapshot(db,owner,now,state,raw)
     return state
 

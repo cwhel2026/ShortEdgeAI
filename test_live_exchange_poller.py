@@ -136,3 +136,23 @@ def test_incomplete_exchange_snapshot_rejected(store,responses):
     with pytest.raises(ValueError):
         poll_user(store,"user1",transport=_transport(responses),now=100.0)
     assert load_snapshot(store.db,"user1") is None
+
+
+def test_successful_private_poll_renews_expired_auth(store,monkeypatch):
+    poll_user(store,"user1",transport=_transport({}),now=100)
+    assert store.status("user1")["exchange_verified"]
+    monkeypatch.setattr("live_exchange_readonly.time.time",lambda:1101.0)
+    assert not store.status("user1")["exchange_verified"]
+    poll_user(store,"user1",transport=_transport({}),now=1101)
+    assert store.status("user1")["exchange_verified"]
+    assert store.status("user1")["verification_checked_at"]==1101
+
+
+def test_poller_detects_actual_protection_with_documented_position_fields(store):
+    p={"positionId":"123","symbol":"BTCUSDT","qty":"0.5","side":"LONG","avgOpenPrice":"60000"}
+    t={"id":"abc","positionId":"123","symbol":"BTCUSDT","tpPrice":"65000","slPrice":"55000",
+       "tpQty":"0.5","slQty":"0.5","tpStopType":"LAST_PRICE","slStopType":"MARK_PRICE","slOrderType":"MARKET"}
+    responses={"positions":{"code":0,"data":[p]},"tpsl":{"code":0,"data":[t]}}
+    assert poll_user(store,"user1",transport=_transport(responses),now=100)["protection_verified"]
+    t["slQty"]="0.1"
+    assert not poll_user(store,"user1",transport=_transport(responses),now=100)["protection_verified"]
