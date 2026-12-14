@@ -3,6 +3,7 @@ import os
 import time
 import logging
 import httpx
+from collections import defaultdict
 from candles import Candles
 
 BASE="https://fapi.bitunix.com/api/v1/futures/market/"
@@ -27,26 +28,12 @@ def request(client,endpoint,params=None):
 
 def page(client,symbol,frame,end,invalid_counts=None):
     data=request(client,"kline",{"symbol":symbol,"interval":FRAMES[frame],"endTime":int(end*1000),"limit":64,"type":"LAST_PRICE"})
-    rows=[]
-    for x in data:
-        try:
-            ts=int(x["time"])/1000
-            values=tuple(float(x[k]) for k in ("open","high","low","close","baseVol"))
-        except (KeyError,TypeError,ValueError,OverflowError):
-            if invalid_counts is not None:
-                key=(symbol,frame)
-                invalid_counts[key]=invalid_counts.get(key,0)+1
-            continue
-        if ts>=end: continue
-        o,h,l,close,v=values
-        import math
-        if not all(math.isfinite(a) for a in (ts,*values)) or ts<0 or ts%frame or min(o,h,l,close)<=0 or l>min(o,close) or h<max(o,close) or v<0:
-            if invalid_counts is not None:
-                key=(symbol,frame)
-                invalid_counts[key]=invalid_counts.get(key,0)+1
-                count=invalid_counts[key]
-            continue
-        rows.append((ts,*values))
+    from native_paper import parse_chart_candles
+    rows,rejected,_=parse_chart_candles({"code":0,"data":data},frame,end)
+    invalid=sum(v for k,v in rejected.items() if k!="incomplete_or_future")
+    if invalid_counts is not None and invalid:
+        key=(symbol,frame)
+        invalid_counts[key]=invalid_counts.get(key,0)+invalid
     return rows
 
 def sync(store,client,symbol,frame,days,now,pages=10,invalid_counts=None):
@@ -70,40 +57,132 @@ def sync(store,client,symbol,frame,days,now,pages=10,invalid_counts=None):
         rows=page(client,symbol,frame,cursor,invalid_counts)
         if not rows: break
         inserted+=store.ingest(symbol,frame,rows,now)
-        cursor=min(x[0] for x in rows)
+        next_cursor=min(x[0] for x in rows)
+        if next_cursor>=cursor: break
+        cursor=next_cursor
     invalid=invalid_counts.get((symbol,frame),0) if invalid_counts is not None else 0
     logging.info("BACKFILL | symbol=%s | frame=%s | inserted=%d | invalid=%d | oldest=%s",symbol,frame,inserted,invalid,cursor)
+
+def active_markets(db,universe,now):
+    """Prioritize exposed and recently observed markets without Redis dependency."""
+    from assistant_queries import _exists
+    symbols=set()
+    for table in ("research_positions","paper_positions"):
+        if _exists(db,table):
+            symbols.update(r[0] for r in db.execute(
+                f"SELECT DISTINCT symbol FROM {table} WHERE exit_ts IS NULL"))
+    if _exists(db,"research_prices"):
+        symbols.update(r[0] for r in db.execute(
+            "SELECT symbol FROM research_prices WHERE ts>=? AND ts<=?",
+            (now-600,now+5)))
+    return {s.split(":",1)[-1].replace("_","").upper() for s in symbols
+            if isinstance(s,str)} & set(universe)
+
+
+class CandleSchedule:
+    """One bounded serial writer, active deadlines plus guaranteed catalogue progress."""
+    def __init__(self):
+        self.last={}
+        self.background=[]
+        self.cursor=0
+        self.active_streak=0
+
+    def refresh(self,symbols):
+        wanted=sorted(set(symbols))
+        allowed=set(wanted)
+        self.last={key:stamp for key,stamp in self.last.items() if key[0] in allowed}
+        previous=self.background[self.cursor%len(self.background)] if self.background else None
+        self.background=[(s,f) for s in wanted for f in sorted(FRAMES)]
+        # Preserve catalogue progress across refreshes and universe changes.
+        from bisect import bisect_left
+        self.cursor=(bisect_left(self.background,previous)%len(self.background)
+                     if previous and self.background else 0)
+
+    def choose(self,active,unsupported,now):
+        candidates=[]
+        for s in sorted(set(active)-unsupported):
+            for frame in FRAMES:
+                key=(s,frame)
+                last=self.last.get(key)
+                urgency=(now-last)/frame if last is not None else 1.0
+                if urgency>=1:
+                    candidates.append((-urgency,frame,s))
+        selected=None
+        if self.active_streak<4 and candidates:
+            _,frame,s=min(candidates)
+            selected=(s,frame)
+            self.active_streak+=1
+            mode="active"
+        else:
+            for _ in range(len(self.background)):
+                key=self.background[self.cursor]
+                self.cursor=(self.cursor+1)%len(self.background)
+                if key[0] not in unsupported:
+                    selected=key
+                    break
+            self.active_streak=0
+            mode="catalogue"
+        if selected:
+            self.last[selected]=now
+            return (*selected,mode)
+        return None
+
 
 def main():
     path=os.environ.get("DATABASE_URL") or os.environ.get("TRADE_DB","trades.sqlite")
     days=int(os.environ.get("BACKFILL_DAYS","90"))
     pages=int(os.environ.get("BACKFILL_HISTORY_PAGES","0"))
     store=Candles(path)
+    schedule=CandleSchedule()
+    symbols=[];active=set();unsupported=set();invalid_counts={}
+    next_discovery=next_active=next_report=0
+    totals=defaultdict(int)
     try:
         with httpx.Client(timeout=20) as client:
             while True:
+                clock=time.monotonic()
+                if clock>=next_discovery:
+                    next_discovery=clock+300
+                    try:
+                        discovered=sorted({x["symbol"] for x in request(client,"trading_pairs") if x["symbol"].endswith("USDT") and x.get("symbolStatus")=="OPEN"})
+                        if not discovered: raise ValueError("No confirmed open Bitunix markets")
+                        symbols=discovered
+                        unsupported.clear()
+                        schedule.refresh(symbols)
+                        next_active=0
+                    except Exception:
+                        logging.exception("Universe discovery failed")
+                        next_discovery=clock+30
+                if clock>=next_active:
+                    next_active=clock+30
+                    try:
+                        active=active_markets(store.db,symbols,time.time())
+                    except Exception:
+                        logging.exception("Active candle priority discovery failed")
+                        if getattr(getattr(store.db,"conn",None),"broken",False):
+                            store.close()
+                            store=Candles(path)
+                if clock>=next_report:
+                    logging.info("CANDLE SCHEDULER | markets=%d active=%d attempts=%s invalid=%d",
+                                 len(symbols),len(active),dict(totals),sum(invalid_counts.values()))
+                    totals.clear();invalid_counts.clear();next_report=clock+60
+                job=schedule.choose(active,unsupported,clock)
+                if job is None:
+                    time.sleep(2)
+                    continue
+                symbol,frame,mode=job
+                totals[mode]+=1
                 try:
-                    symbols=sorted({x["symbol"] for x in request(client,"trading_pairs") if x["symbol"].endswith("USDT") and x.get("symbolStatus")=="OPEN"})
-                    if not symbols: raise ValueError("No confirmed open Bitunix markets")
-                    unsupported=set()
-                    invalid_counts={}
-                    logging.info("Candle warmup scan starting | markets=%d | target_days=%d",len(symbols),days)
-                    for symbol in symbols:
-                        for frame in (60,300,900,3600,14400,86400,1800):
-                            if symbol in unsupported: continue
-                            try: sync(store,client,symbol,frame,days,time.time(),pages=pages,invalid_counts=invalid_counts)
-                            except UnsupportedMarket as exc:
-                                unsupported.add(symbol)
-                                logging.warning("Unsupported candle market | %s %s | %s",symbol,frame,exc)
-                            except Exception:
-                                logging.exception("Backfill failed for %s %s",symbol,frame)
-                                if getattr(getattr(store.db,"conn",None),"broken",False):
-                                    store.close()
-                                    store=Candles(path)
-                except Exception: logging.exception("Universe discovery failed")
-                if invalid_counts:
-                    logging.warning("BACKFILL INVALID SUMMARY | samples=%d series=%d",sum(invalid_counts.values()),len(invalid_counts))
-                time.sleep(300)
+                    sync(store,client,symbol,frame,days,time.time(),
+                         pages=0 if mode=="active" else pages,invalid_counts=invalid_counts)
+                except UnsupportedMarket as exc:
+                    unsupported.add(symbol)
+                    logging.warning("Unsupported candle market | %s %s | %s",symbol,frame,exc)
+                except Exception:
+                    logging.exception("Backfill failed for %s %s",symbol,frame)
+                    if getattr(getattr(store.db,"conn",None),"broken",False):
+                        store.close()
+                        store=Candles(path)
     finally: store.close()
 
 if __name__=="__main__":

@@ -812,7 +812,7 @@ def membership_slots(existing,desired,limit=50):
 
 async def primary_subscription_loop(venue,universe,bus,watchdog,exposures=None):
     """Update Binance socket memberships in place; no routine session teardown."""
-    from entry_feed_health import cancel_tasks
+    from entry_feed_health import cancel_tasks,teardown_exit_code
     groups=[]
     try:
         while True:
@@ -848,7 +848,7 @@ async def primary_subscription_loop(venue,universe,bus,watchdog,exposures=None):
         if not await cancel_tasks([t for _,t in groups if t is not None],timeout=10):
             logging.critical("Primary group shutdown timed out")
             import os
-            os._exit(1)
+            os._exit(await teardown_exit_code(bus))
 
 async def universe_refresh(venue,universe,bus,path,incremental=False,backup_universe=None):
     while True:
@@ -882,7 +882,7 @@ async def production():
     from redis.asyncio import Redis
     import uuid
     from entry_feed_health import (EntryWatchdog,cancel_tasks,entry_health_loop,
-        EntrySessionBus,EntryOwnershipLost,claim_after_prepare)
+        EntrySessionBus,EntryOwnershipLost,claim_after_prepare,teardown_exit_code)
     bus=EntrySessionBus(Redis.from_url(os.environ["REDIS_URL"]),uuid.uuid4().hex)
     watchdog=EntryWatchdog()
     watchdog.start()
@@ -969,7 +969,7 @@ async def production():
                             if backup_tasks and not backup_tasks[-1].done():
                                 if not await cancel_tasks(backup_tasks):
                                     logging.critical("BACKUP WARMER TEARDOWN TIMEOUT")
-                                    os._exit(1)
+                                    os._exit(await teardown_exit_code(bus))
                             backup_tasks.clear()
                             if not backup_tasks:
                                 backup_tasks.append(asyncio.create_task(
@@ -999,13 +999,13 @@ async def production():
                     await bus.clear_entry()
                     if not await cancel_tasks(tasks):
                         logging.critical("ENTRY TEARDOWN TIMEOUT | venue=%s; restarting collector",venue)
-                        os._exit(1)
+                        os._exit(await teardown_exit_code(bus))
                     watchdog.arm("between_sessions",180)
                 if retry_same:break
             await asyncio.sleep(.5 if retry_same else 10)
     finally:
         watchdog.arm("shutdown",45)
-        if not await cancel_tasks([exits,liquidity,*native_tasks,*backup_tasks]): os._exit(1)
+        if not await cancel_tasks([exits,liquidity,*native_tasks,*backup_tasks]): os._exit(await teardown_exit_code(bus))
         await bus.clear_entry()
         watchdog.stopped.set()
         await bus.aclose()

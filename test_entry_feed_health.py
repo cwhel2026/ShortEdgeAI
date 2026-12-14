@@ -103,3 +103,27 @@ def test_outgoing_collector_cannot_clear_or_overwrite_new_session():
         assert await new.clear_entry()
         assert await bus.get(key) is None
     asyncio.run(check())
+
+
+def test_superseded_teardown_exits_cleanly_without_restart():
+    from entry_feed_health import teardown_exit_code
+    class Bus:
+        def __init__(self,owned):self.owned=owned
+        async def owns_entry(self):return self.owned
+    async def check():
+        assert await teardown_exit_code(Bus(False))==0
+        assert await teardown_exit_code(Bus(True))==1
+        assert await teardown_exit_code(object())==1
+    asyncio.run(check())
+
+
+def test_teardown_ownership_failure_remains_restartable():
+    from entry_feed_health import teardown_exit_code
+    class Broken:
+        async def owns_entry(self):raise ConnectionError("redis unavailable")
+    class Stalled:
+        async def owns_entry(self):await asyncio.sleep(60)
+    async def check():
+        assert await teardown_exit_code(Broken())==1
+        assert await teardown_exit_code(Stalled(),timeout=.01)==1
+    asyncio.run(check())

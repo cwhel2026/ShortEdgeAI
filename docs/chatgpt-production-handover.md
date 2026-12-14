@@ -154,3 +154,45 @@ entry session before candle cleanup and exposure discovery. That fenced the
 incumbent several seconds before replacement exit monitoring started. The next
 batch defers the claim until read-only startup preparation has completed, while
 retaining the 90-second Railway overlap and 20-second drain settings.
+
+
+## Phase 1 follow-up: active Bitunix candle scheduling
+
+The production backfill service (incredible-surprise) was still walking the entire
+alphabetical market list across seven frames serially. It has only DATABASE_URL
+and BACKFILL_DAYS configured; no Redis dependency is introduced. The observed
+06:37 readiness sample was Bitunix 1m 0/100, 5m 1/100, 15m 3/100 and 30m 0/40.
+
+The proposed batch changes the existing single-writer downloader to deadline-based
+active-market scheduling using open paper/research positions and recent persisted
+market marks. One catalogue attempt is reserved after four consecutive active
+attempts; unused active capacity is available to the catalogue. Universe and
+active-set discovery refresh independently. Existing HTTP pacing and retry policy
+are retained; historical pagination is limited to catalogue jobs. The existing
+native LAST_PRICE validator is reused to reject conflicting duplicates and
+wrong-price-type rows, and pagination stops if the cursor does not advance.
+
+These are scheduling and validation changes, not proof of readiness improvement.
+The serial request budget can still be insufficient for all one-minute deadlines;
+exchange-invalid candles remain rejected. Verify CI, deployment, CANDLE SCHEDULER
+attempt counts, gap recovery, indicator readiness, and paper exit health before
+increasing capacity. No live/account settings or historical trade records change.
+
+
+### Collector rollout regression discovered during verification
+
+The 06:37 rollout exposed an ownership ping-pong: old collector superseded at
+06:37:21, primary group teardown timed out at 06:37:31 (failure exit), old
+deployment restarted and reclaimed the session, and replacement was superseded
+at 06:37:38. Old deployment was then removed; no publications after 06:39.
+The 06:41 sample had 83/83 stale marks. An in-place restart of the current
+collector at 06:42:21 restored the session; Binance entry publication age was
+0.11s at 06:43:16. No forced trade closes or fabricated data were applied.
+
+The added fix checks ownership before hard-exiting on a bounded teardown timeout:
+confirmed superseded collectors exit successfully, while current/unknown ownership
+still causes failure for recovery. This addresses the observed failure-restart
+race but does not itself prove every possible rolling handover safe. The outgoing
+production binary is still unpatched at the next rollout; verify ownership,
+publication and open-position marks after the overlap/drain period. Hold further
+deployments if there is any unresolved collector outage.
