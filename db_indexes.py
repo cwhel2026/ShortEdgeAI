@@ -39,11 +39,8 @@ def ensure_indexes(db):
                    ON order_intents(owner, updated DESC)""",
             ]
         )
-    if _table_exists(db, "historical_candles"):
-        statements.append(
-            """CREATE INDEX IF NOT EXISTS idx_historical_candles_lookup
-               ON historical_candles(symbol, frame, ts)"""
-        )
+    # historical_candles already has PRIMARY KEY(symbol, frame, ts). Creating
+    # the same index again doubles write amplification without changing plans.
     # IF NOT EXISTS still takes PostgreSQL relation locks. Query the
     # index catalogue first, and avoid DDL entirely for valid existing indexes.
     if hasattr(db,"conn") and statements:

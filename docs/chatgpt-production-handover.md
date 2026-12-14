@@ -76,3 +76,53 @@ Enforced in `universal.open` inside a DB transaction with `research_account_limi
 - Routing invariants: `test_research_routing_integrity.py`  
 - Lease/idempotency: `test_research_leases.py`  
 - Live/paper isolation: `test_paper_research_integrity.py`, `test_live_signal_guard.py`
+
+## 2026-12-14 verified production audit and current batch
+
+**Audited production baseline:** `main` @ `ff62cb74f5e4a627b2abda8ebf398332e7cb66ed`
+(PR #143). Railway reported all 13 services deployed successfully with no staged
+changes. Deployment success was not treated as runtime health.
+
+Verified runtime findings before this batch:
+
+- 98 open research positions: 75 fresh marks and 23 stale/invalid marks.
+- Bitunix indicator readiness: 1m 9.4%, 5m 10.1%, 15m 10.1%, 30m 0%.
+- Shadow observer: 237 exact-tick comparisons; 214 base fills matched, 23 were
+  outside the base tick model, one used different evidence and one was unavailable.
+- Native processing p95 was roughly 1.9–2.7 seconds exchange-to-process during
+  sampled windows. Internal read-to-process was usually below 100 ms p95; the
+  collector/Redis path dominated end-to-end latency.
+- Redis retained legacy history: 500,050 rows / about 39 MB. It is an archive,
+  not live queue work. The live lane had no sustained unread or pending backlog.
+- PostgreSQL: 5.1 GB database, 51.1 GB cumulative temp spill, 43.06% table cache
+  hit, and a pump-radar candle query averaging 7.8 seconds across 2,910 calls.
+- Redis: 128 MB dataset, no evictions, 98.55% cache hit. Oversized keys included
+  the legacy history stream and completed-feature hashes.
+
+Implementation batch in progress:
+
+- Push pump-radar symbol filtering into SQL and use bounded exact-symbol queries,
+  avoiding the whole-candle-table scan and its global sort.
+- Stop repeating `ALTER TABLE` statements in the pump scanner hot loop.
+- Stop provisioning a duplicate historical-candle index already covered by the
+  primary key. The existing production duplicate has not been dropped yet.
+- Move new indicator feature snapshots from one oversized Redis hash to bounded
+  per-symbol TTL keys, with a read-only fallback to the preserved legacy hash.
+- Label the legacy trade stream as a retained archive by default; replay now
+  requires explicit `RESEARCH_HISTORY_REPLAY_ENABLED=true`.
+
+Local regression evidence for this batch: `444 passed, 12 skipped`; skipped tests
+require external PostgreSQL/integration services. No live settings, balances,
+strategies, credentials, leverage, risk, execution permissions or orders changed.
+An isolated SQLite query benchmark (1,000 symbols × 168 hourly bars) reduced the
+pump candidate read from 168,000 to 4,200 rows and 221.31 ms to 2.71 ms (81.8×).
+This is synthetic infrastructure evidence, not forward-trade evidence or a claim
+of the same production speedup.
+
+Next production gates:
+
+1. CI and deployment must pass for this batch.
+2. Re-measure pump query time/temp spill, event latency, stale marks and readiness.
+3. Diagnose and repair stale open-position feeds before increasing the universe.
+4. Only after runtime verification, remove redundant production indexes using a
+   concurrent, reversible migration plan and continue Phase 1 reliability work.
