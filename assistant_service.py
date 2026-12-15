@@ -166,7 +166,7 @@ def project_context(db, owner, query=""):
 def _validated_config(value):
     if value is None: return None
     if not isinstance(value,dict): raise ValueError("Invalid strategy suggestion")
-    allowed={"count","direction","style","strictness","notes","execution"}
+    allowed={"count","direction","style","strictness","notes","execution","family"}
     if set(value)-allowed: raise ValueError("Unsupported strategy option")
     if type(value.get("count")) is not int or not 1<=value["count"]<=20: raise ValueError("Invalid strategy count")
     if value.get("direction") not in ("ai","long","short","both"): raise ValueError("Invalid direction")
@@ -174,6 +174,9 @@ def _validated_config(value):
     if value.get("strictness") not in ("relaxed","balanced","strict","very strict"): raise ValueError("Invalid strictness")
     notes=value.get("notes")
     if not isinstance(notes,str) or not 20<=len(notes)<=1000: raise ValueError("Strategy idea needs more detail")
+    from strategy_design import validate_family
+    validate_family(value.get("family"))
+    if value.get("family") and (value.get("execution") or {}).get("market")=="pump_swings": raise ValueError("Use dedicated pump swing generation")
     from factory import validate_execution
     validate_execution(value.get("execution") or {})
     if (value.get("execution") or {}).get("market")=="pump_swings":
@@ -184,7 +187,8 @@ def _validated_config(value):
 
 def _ask_model(db,owner,payload):
     from assistant_queries import TOOLS,read_project
-    messages=[{"role":"system","content":SYSTEM+"""
+    from strategy_design import family_catalogue
+    messages=[{"role":"system","content":SYSTEM+"\nOptional generation_config.family must match a key from this catalogue; explain data dependencies and do not claim readiness without evidence. "+json.dumps(family_catalogue())+"""
 For today, yesterday, week, month or lifetime realised P&L, always call performance. Today is UK midnight to now; week/month are trailing 7/30 days. Never use lifetime account balance or sampled context for period rankings. For Order Flow Lab use orderflow, not the main strategy registry. Give names and short IDs, explicit period, sample size and source freshness. Do not invent recommendations as measured facts. Use read_project to fetch exact strategies, full paginated catalogue, trades, forward evidence,
 equity, market marks, worker status, generation batches and owner-only live records.
 Do not assume initial context is exhaustive. Check authoritative records before answering factual
