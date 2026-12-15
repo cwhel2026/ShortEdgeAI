@@ -32,7 +32,7 @@ SECTION_MENUS={
     "📚 Research desk":("📚 RESEARCH DESK\n\nCompare paper performance, review swing shorts or reverse a strategy.\nReturns shown here are paper results.",menu_keyboard([["📈 Strategies","🧪 Paper trades"],["📉 Swing strategies","🏆 Swing leaderboard"],["🔄 Reverse strategy","🔄 Reverse leaderboard"],["🏆 Recreate top 5 24/7","🏠 Main menu"]])),
     "⚙️ Live controls":("⚙️ LIVE CONTROLS\n\nReview account status and settings before changing execution.\nPause stops new entries. Check existing positions and protective orders directly on Bitunix; emergency stop does not flatten them.",menu_keyboard([["👤 Account status","⚙️ Risk & leverage"],["✅ Enable live trading","📈 Exchange status"],["⏸ Pause","▶️ Resume"],["🛑 Emergency stop entries"],["🔧 Connection & diagnostics","🔴 Live trading"]])),
     "🔧 Connection & diagnostics":("🔧 CONNECTION & DIAGNOSTICS\n\nCheck your Bitunix connection or inspect execution readiness.",menu_keyboard([["🧪 Test live connection","📊 Readiness review"],["🔗 Connect account","🔌 Disconnect"],["👻 Shadow signals","🔴 Live trading"]])),
-    "🧠 Strategy lab":("🧠 STRATEGY LAB\n\nCreate research strategies and follow their forward results.\nGeneration uses your configured AI service.",menu_keyboard([["🎯 Generate 5 sniper strategies"],["✨ Generate strategies","📜 Generation history"],["📉 Swing strategies","🏠 Main menu"]])),
+    "🧠 Strategy lab":("🧠 STRATEGY LAB\n\nCreate research strategies and follow their forward results.\nGeneration uses your configured AI service.",menu_keyboard([["🎯 Generate 5 sniper strategies"],["🧬 Strategy families","📜 Generation history"],["✨ Generate strategies"],["📉 Swing strategies","🏠 Main menu"]])),
 }
 EDGE_ACTIONS={
     "📊 Today’s performance":"Performance today",
@@ -51,6 +51,7 @@ ASSISTANT_KEYBOARD=menu_keyboard([["✅ Create suggested strategies","❌ Cancel
 LABELS.update({"📉 Swing strategies":"/shorts","🏆 Swing leaderboard":"/shortleaderboard","✨ Generate strategies":"/confirm","📜 Generation history":"/batches"})
 LABELS["🤖 Edge AI assistant"]="/assistant"
 LABELS["🌊 Order Flow Lab"]="/oflab"
+LABELS["🧬 Strategy families"]="/families"
 
 
 def format_result(cmd,d):
@@ -450,7 +451,7 @@ def poll(verify_owner=lambda:None):
                 if result.get("draft_id"):
                     assistant_drafts[owner]=result["draft_id"]
                     cfg=result.get("generation_config") or {}
-                    answer=result["answer"]+f"\n\n🧪 STRATEGY DRAFT\n{cfg.get('count',0)} forward-test strategies · {cfg.get('style','')} · {cfg.get('direction','')}\nConfirm below to queue them."
+                    answer=result["answer"]+f"\n\n🧪 STRATEGY DRAFT\n{cfg.get('count',0)} forward-test strategies · {cfg.get('style','')} · {cfg.get('direction','')}\nFamily: {cfg.get('family') or 'mixed'}\nConfirm below to queue them."
                     markup=ASSISTANT_KEYBOARD
                 else:
                     answer=result["answer"]
@@ -662,6 +663,22 @@ def poll(verify_owner=lambda:None):
                         assistant_mode.discard(owner)
                         tg("sendMessage",{"chat_id":owner,"text":"Edge project assistant is restricted to the project owner."})
                         continue
+                    if raw in ("🧬 Strategy families","/families") or raw.startswith("Design: "):
+                        if owner!=chat:
+                            tg("sendMessage",{"chat_id":owner,"text":"Strategy Studio is restricted to the project owner."})
+                            continue
+                        from strategy_design import family_menu,family_request
+                        if raw in ("🧬 Strategy families","/families"):
+                            assistant_mode.discard(owner)
+                            assistant_drafts.pop(owner,None)
+                            reply,rows=family_menu()
+                            tg("sendMessage",{"chat_id":owner,"text":reply,"reply_markup":menu_keyboard(rows)})
+                            continue
+                        try: raw=family_request(raw.split(": ",1)[1])
+                        except (ValueError,KeyError):
+                            tg("sendMessage",{"chat_id":owner,"text":"Unknown research family. Use /families."})
+                            continue
+                        assistant_mode.add(owner)
                     if raw=="🤖 Edge AI assistant":
                         assistant_mode.add(owner)
                         tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI 3.0\nQUANTITATIVE INTELLIGENCE CENTRE\n\nExact performance analytics, strategy diagnostics, Order Flow Lab and owner-only live account observations.\n\nChoose a report or type your own question. Research generation needs confirmation. No trading settings are changed by analysis.","reply_markup":EDGE_MENU})
@@ -983,9 +1000,11 @@ def poll(verify_owner=lambda:None):
                                 result=response.json()
                                 reply=f"🔄 {'Reverse strategy created' if result['created'] else 'Reverse strategy already exists'}\nID: {result['id'][:12]}\nBalance: ${result['balance']:.2f}"
                             except Exception: reply="Reverse request failed. Check /reverse before retrying."
-                    if cmd=="/confirm":
-                        reply="✨ GENERATE STRATEGIES\n\nCreate up to 20 new research hypotheses? This uses your OpenAI API balance."
-                        keyboard=CONFIRM
+                    if cmd in ("/confirm","/generate"):
+                        from strategy_design import family_menu
+                        reply,rows=family_menu()
+                        keyboard=menu_keyboard(rows)
+                        cmd="/families"
                     if cmd in COMMANDS:
                         try:
                             endpoint=base+COMMANDS[cmd]

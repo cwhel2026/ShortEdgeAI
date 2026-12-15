@@ -345,7 +345,7 @@ def generate_strategies(background: BackgroundTasks, config: dict | None = None)
     from factory import validate_execution
     config=config or {}
     try:
-        if set(config)-{"count","direction","style","strictness","rr","execution","notes","stop_pct","target_pct","track"}: raise ValueError("Unknown configuration")
+        if set(config)-{"count","direction","style","strictness","rr","execution","notes","stop_pct","target_pct","track","family"}: raise ValueError("Unknown configuration")
         if type(config.get("count",20)) is not int or not 1<=config.get("count",20)<=20: raise ValueError("Invalid count")
         if config.get("direction","ai") not in ("ai","long","short","both"): raise ValueError("Invalid direction")
         if config.get("style","mixed") not in ("mixed","scalp","intraday","swing"): raise ValueError("Invalid style")
@@ -354,6 +354,9 @@ def generate_strategies(background: BackgroundTasks, config: dict | None = None)
         if not isinstance(config.get("notes",""),str) or len(config.get("notes",""))>1000: raise ValueError("Invalid notes")
         for key in ("stop_pct","target_pct"):
             if key in config and (type(config[key]) not in (int,float) or not 0<=config[key]<=.25): raise ValueError("Invalid "+key)
+        from strategy_design import validate_family
+        validate_family(config.get("family"))
+        if config.get("family") and (config.get("track")=="pump_swing" or config.get("execution",{}).get("market")=="pump_swings"): raise ValueError("Use dedicated pump swing generation")
         if config.get("track") not in (None,"pump_swing"): raise ValueError("Invalid research track")
         if config.get("track")=="pump_swing":
             config["direction"]="short"
