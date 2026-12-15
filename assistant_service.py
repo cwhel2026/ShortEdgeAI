@@ -278,6 +278,16 @@ def chat(path,owner,message):
             requested=bool(re.search(r"\b(create|generate|build|design|draft|make)\b",message.lower()))
             prohibited=bool(re.search(r"\b(?:do not|don.t|never|without)\s+(?:create|generate|build|draft|make)\b",message.lower()))
             config=_validated_config(proposed) if requested and not prohibited else None
+            # Studio buttons explicitly name the family. Do not let a model
+            # omit or substitute the selected family during draft generation.
+            selection=re.search(r"Set generation_config\.family to ([a-z_]+)\.",message)
+            if config is not None and selection:
+                from strategy_design import validate_family
+                selected=validate_family(selection.group(1))
+                if config.get("family") not in (None,selected):
+                    raise ValueError("Draft family differs from selected family")
+                config["family"]=selected
+                config=_validated_config(config)
         draft_id=None
         now=time.time()
         with db:
