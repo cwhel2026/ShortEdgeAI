@@ -911,6 +911,8 @@ async def production():
     native_tasks.append(asyncio.create_task(bitunix_radar_loop(bus)))
     from derivatives_context import run as observe_derivatives
     native_tasks.append(asyncio.create_task(observe_derivatives(os.environ["DATABASE_URL"])))
+    from liquidation_context import run as observe_liquidations
+    native_tasks.append(asyncio.create_task(observe_liquidations(os.environ["DATABASE_URL"])))
     if native_enabled():
         from native_mark_evidence import run as observe_marks
         native_tasks.append(asyncio.create_task(observe_marks(bus,os.environ["DATABASE_URL"])))
