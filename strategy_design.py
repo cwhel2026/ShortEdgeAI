@@ -25,12 +25,21 @@ FAMILIES={
         (("bull_flow_divergence","bear_flow_divergence","cvd_imbalance"),("return_pct","bull_sweep","bear_sweep","choch_bull","choch_bear","bull_engulfing","bear_engulfing"))),
     "volatility_expansion":("Adaptive volatility expansion","Recent normalized true range versus its earlier baseline, with directional breakout confirmation.",
         (("volatility_expansion_ratio",),("breakout_pct","bear_breakout_pct","bos_bull","bos_bear"))),
+    "london_opening_range":("London opening-range breakout","Completed 5m close beyond the first 30-minute range with confirmation.",
+        (("london_or_high_distance_pct","london_or_low_distance_pct"),("volume_ratio","return_pct","body_range_ratio"))),
+    "new_york_opening_range":("New York opening-range breakout","Completed 5m close beyond the first 30-minute range with confirmation.",
+        (("new_york_or_high_distance_pct","new_york_or_low_distance_pct"),("volume_ratio","return_pct","body_range_ratio"))),
+    "directional_efficiency":("Directional efficiency continuation","Measure directional path efficiency and confirm trend direction and breakout.",
+        (("trend_efficiency",),("ema_distance","swing_trend"),("return_pct","bos_bull","bos_bear","breakout_pct","bear_breakout_pct"))),
+    "range_rotation":("Low-efficiency range rotation","Low directional efficiency, range location and reversal confirmation.",
+        (("trend_efficiency",),("range_position","zscore","rsi"),("bull_sweep","bear_sweep","bull_engulfing","bear_engulfing"))),
     "momentum":("Momentum continuation","Directional momentum with volume and trend context.",
         (("return_pct","macd_pct"),("volume_ratio",),("ema_distance","swing_trend","bos_bull","bos_bear"))),
 }
 SEQUENCED={"compression","failed_breakout"}
 BINARY=set("bull_ob_active bear_ob_active bull_ob_mitigation bear_ob_mitigation bull_fvg_retest bear_fvg_retest bull_fvg_active bear_fvg_active discount_zone premium_zone choch_bull choch_bear bull_flow_divergence bear_flow_divergence bos_bull bos_bear equal_highs equal_lows bull_sweep bear_sweep bull_engulfing bear_engulfing inside_bar".split())
 BOUNDS={k:(0,1) for k in ("fib_retracement","body_range_ratio","upper_wick_ratio","lower_wick_ratio")}
+BOUNDS["trend_efficiency"]=(0,1)
 BOUNDS["volatility_expansion_ratio"]=(0,float("inf"))
 BOUNDS.update({k:(0,100) for k in ("rsi","stochastic")})
 BOUNDS.update({k:(-1,1) for k in ("cvd_imbalance","obv_change","swing_trend")})
@@ -86,6 +95,14 @@ def validate_design(spec,family=None):
         used={r["feature"] for rules in [entries,*stages] for r in rules}
         if any(not used.intersection(group) for group in groups):
             raise ValueError("Missing required feature group for "+family)
+        if family in ("london_opening_range","new_york_opening_range"):
+            prefix=family.removesuffix("_opening_range")
+            feature=prefix+("_or_high_distance_pct" if side=="long" else "_or_low_distance_pct")
+            if not any(r["feature"]==feature and (r["op"] in (">",">=") and r["value"]>=0 and (r["op"]==">" or r["value"]>0) if side=="long" else r["op"] in ("<","<=") and r["value"]<=0 and (r["op"]=="<" or r["value"]<0)) for r in entries):
+                raise ValueError("Opening-range family requires a directional final breakout")
+        if family in ("directional_efficiency","range_rotation"):
+            if not any(r["feature"]=="trend_efficiency" and r["op"] in ((">=",">") if family=="directional_efficiency" else ("<=","<")) and 0<r["value"]<1 for rules in [entries,*stages] for r in rules):
+                raise ValueError("Efficiency family requires a meaningful directional or range threshold")
         if family in SEQUENCED:
             if not stages:raise ValueError("Family requires an ordered setup sequence")
             early={r["feature"] for stage in stages for r in stage}
