@@ -53,6 +53,7 @@ LABELS.update({"📉 Swing strategies":"/shorts","🏆 Swing leaderboard":"/shor
 LABELS["🤖 Edge AI assistant"]="/assistant"
 LABELS["🌊 Order Flow Lab"]="/oflab"
 LABELS["🧬 Strategy families"]="/families"
+LABELS["📊 Family intelligence"]="/familyintelligence"
 
 
 def format_result(cmd,d):
@@ -684,6 +685,7 @@ def poll(verify_owner=lambda:None):
                         assistant_mode.add(owner)
                         tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI 3.0\nQUANTITATIVE INTELLIGENCE CENTRE\n\nExact performance analytics, strategy diagnostics, Order Flow Lab and owner-only live account observations.\n\nChoose a report or type your own question. Research generation needs confirmation. No trading settings are changed by analysis.","reply_markup":EDGE_MENU})
                         continue
+                    if raw=="/familyintelligence": raw="📊 Family intelligence"
                     if raw in EDGE_ACTIONS:
                         assistant_mode.add(owner)
                         if raw=="💬 Ask Edge":
