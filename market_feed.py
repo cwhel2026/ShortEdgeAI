@@ -425,6 +425,10 @@ def persist_candles(path,symbol,frame,rows,end):
     finally: store.close()
 
 async def warm_venue(venue,universe,path):
+    from market_context import reference_symbols
+    # Warm BTC independently of the scanner membership; do not subscribe it
+    # to the execution feed or expand the tradable universe.
+    universe=reference_symbols(venue,universe)
     # One dedicated database writer; reuse its connection for the entire sweep.
     from concurrent.futures import ThreadPoolExecutor
     from candles import Candles
