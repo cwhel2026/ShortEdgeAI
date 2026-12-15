@@ -85,10 +85,15 @@ def generate(path,day=None,config=None):
             family=validate_family(config.get("family"))
             prompt["strategy_families"]=family_catalogue()
             prompt["selected_family"]=family
+            from strategy_coverage import load_coverage
+            coverage=load_coverage(f.db)
+            prompt["indicator_coverage"]=coverage.summary()
+            prompt["coverage_policy"]="Prefer feature/timeframe pairs with broad fresh persisted coverage; all required units must coexist on a symbol. Missing coverage is not negative trading evidence. Do not fabricate data or treat persisted coverage as guaranteed market eligibility."
             prompt["parent_context"]=parent_context
             from factory import canonical
             import hashlib
             accepted=[]
+            coverage_by_candidate={}
             existing=[json.loads(r[0]) for r in f.db.execute("SELECT definition FROM strategy_registry")]
             allocation={"new":0,"failed_mutations":0,"qualified_mutations":0}
             limits={"failed_mutations":6 if failed else 0,"qualified_mutations":6 if successful else 0}
@@ -185,6 +190,7 @@ def generate(path,day=None,config=None):
                                 f.db.execute("INSERT INTO strategy_mutations VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",(child,parent,parent_context[parent]["evidence_id"],c["mutation_rationale"],json.dumps(changes)))
                             per_parent[parent]=per_parent.get(parent,0)+1
                         accepted.append(child)
+                        coverage_by_candidate[child]=coverage.candidate(c["spec"])
                         existing.append(c["spec"])
                         allocation[category]+=1
                     except (ValueError,KeyError,TypeError,AttributeError) as exc:
@@ -222,11 +228,12 @@ def generate(path,day=None,config=None):
                             continue
                         child=f.register(spec,hypothesis,None)
                         accepted.append(child)
+                        coverage_by_candidate[child]=coverage.candidate(spec)
                     except (ValueError,KeyError,TypeError):
                         logging.exception("Pump fallback strategy rejected")
                 if accepted:
                     logging.warning("PUMP FALLBACK | admitted_templates=%d",len(accepted))
-            result={"configuration":config,"requested":count,"shortfall":max(0,count-len(accepted)),"accepted_ids":list(dict.fromkeys(accepted)),"rejected":rejected,"rejection_reasons":reasons,"allocation":allocation,"status":"complete" if len(accepted)>=count else "partial"}
+            result={"configuration":config,"candidate_indicator_coverage":coverage_by_candidate,"requested":count,"shortfall":max(0,count-len(accepted)),"accepted_ids":list(dict.fromkeys(accepted)),"rejected":rejected,"rejection_reasons":reasons,"allocation":allocation,"status":"complete" if len(accepted)>=count else "partial"}
             from strategy_validation import summarize_architect_batch
             logging.getLogger(__name__).info("ARCHITECT BATCH | %s",summarize_architect_batch(result))
             with f.db:
