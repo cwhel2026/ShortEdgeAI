@@ -62,6 +62,16 @@ def sync(store,client,symbol,frame,days,now,pages=10,invalid_counts=None,
     recent=list(store.series(symbol,frame,end-64*frame,end))
     present={int(row["ts"]) for row in recent}
     missing=[ts for ts in range(end-64*frame,end,frame) if ts not in present]
+    if missing and frame in (300,900):
+        from candle_rollup_recovery import recover
+        recovered=recover(store,symbol,frame,missing,end)
+        if recovered:
+            inserted+=recovered
+            if totals is not None:totals["minute_rollup_inserted"]+=recovered
+            recent=list(store.series(symbol,frame,end-64*frame,end))
+            present={int(row["ts"]) for row in recent}
+            missing=[ts for ts in range(end-64*frame,end,frame) if ts not in present]
+            logging.info("CANDLE MINUTE ROLLUP | symbol=%s frame=%d inserted=%d remaining=%d",symbol,frame,recovered,len(missing))
     if missing and recent:
         retry_end=min(end,missing[-1]+frame)
         if gap_budget is None or gap_budget.allow(symbol,frame,end,retry_end,now):
