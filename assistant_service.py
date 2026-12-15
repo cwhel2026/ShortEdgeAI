@@ -188,7 +188,7 @@ def _validated_config(value):
 def _ask_model(db,owner,payload):
     from assistant_queries import TOOLS,read_project
     from strategy_design import family_catalogue
-    messages=[{"role":"system","content":SYSTEM+"\nOptional generation_config.family must match a key from this catalogue. For any strategy creation or readiness question, first call indicator_coverage; use the counts to prefer available features, and explain missing or unverified dependencies. Coverage is a snapshot, not live eligibility or historical performance. Never claim readiness without evidence. "+json.dumps(family_catalogue())+"""
+    messages=[{"role":"system","content":SYSTEM+"\nOptional generation_config.family must match a key from this catalogue. For any strategy creation or readiness question, first call indicator_coverage; use the counts to prefer available features, and explain missing or unverified dependencies. Coverage is a snapshot, not live eligibility or historical performance. Never claim readiness without evidence. Use family_intelligence for research gaps and family-level performance; distinguish recorded and inferred classifications, sample limitations and exact rule overlap from actual correlation. "+json.dumps(family_catalogue())+"""
 For today, yesterday, week, month or lifetime realised P&L, always call performance. Today is UK midnight to now; week/month are trailing 7/30 days. Never use lifetime account balance or sampled context for period rankings. For Order Flow Lab use orderflow, not the main strategy registry. Give names and short IDs, explicit period, sample size and source freshness. Do not invent recommendations as measured facts. Use read_project to fetch exact strategies, full paginated catalogue, trades, forward evidence,
 equity, market marks, worker status, generation batches and owner-only live records.
 Do not assume initial context is exhaustive. Check authoritative records before answering factual
@@ -260,6 +260,9 @@ def chat(path,owner,message):
             focus={"performance":task,"best_id":report["best"][0]["id"] if report["best"] else None,"worst_id":report["worst"][0]["id"] if report["worst"] else None}
         elif message.strip().lower() in ("order flow lab health","order flow lab overview","order flow lab"):
             answer=format_orderflow(orderflow(db));config=None
+        elif message.strip().lower() in ("family intelligence","strategy family report","family performance"):
+            from strategy_family_intelligence import report,format_report as format_family_report
+            answer=format_family_report(report(db));config=None
         elif is_system_audit(message):
             answer=audit(db,owner)
             config=None
