@@ -221,6 +221,11 @@ class Features:
                 for price in closes[1:]: result+=(price-result)*2/(period+1)
                 return result
             v["macd_pct",frame]=(ema(12)-ema(26))/b[2]*100
+        from session_regime_features import trend_efficiency,session_features
+        efficiency=trend_efficiency(h)
+        if efficiency is not None:v["trend_efficiency",frame]=efficiency
+        for name,value in session_features(symbol,frame,h,self.source_history[key]).items():
+            v[name,frame]=value
         from volatility_context import expansion_ratio
         expansion=expansion_ratio(h)
         if expansion is not None:v["volatility_expansion_ratio",frame]=expansion

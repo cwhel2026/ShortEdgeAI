@@ -12,7 +12,7 @@ def spec(entries,stages=None):
 
 def test_catalogue_uses_implemented_features_and_never_directly_creates():
     families=family_catalogue()
-    assert len(families)==11
+    assert len(families)==15
     for key,f in families.items():
         assert all(set(g)<=FEATURES-{"book_imbalance","funding_rate"} for g in f["required_groups"])
         assert "Set generation_config.family to "+key+"." in family_request(key)

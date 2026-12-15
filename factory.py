@@ -5,7 +5,7 @@ import math
 import time
 from storage import connect
 
-FEATURES={"bull_ob_active","bear_ob_active","bull_ob_mitigation","bear_ob_mitigation","bull_fvg_retest","bear_fvg_retest","bull_fvg_active","bear_fvg_active","discount_zone","premium_zone","choch_bull","choch_bear","body_range_ratio","swing_high_distance","swing_low_distance","swing_trend","bull_flow_divergence","bear_flow_divergence","rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct","bos_bull","bos_bear","equal_highs","equal_lows","stochastic","zscore","bollinger_width","vwap_distance","obv_change","macd_pct","fib_retracement","bull_sweep","bear_sweep","range_position","bear_breakout_pct","body_pct","upper_wick_ratio","lower_wick_ratio","atr_pct","bull_engulfing","bear_engulfing","inside_bar","funding_rate","book_imbalance","volatility_expansion_ratio"}
+FEATURES={"bull_ob_active","bear_ob_active","bull_ob_mitigation","bear_ob_mitigation","bull_fvg_retest","bear_fvg_retest","bull_fvg_active","bear_fvg_active","discount_zone","premium_zone","choch_bull","choch_bear","body_range_ratio","swing_high_distance","swing_low_distance","swing_trend","bull_flow_divergence","bear_flow_divergence","rsi","return_pct","volume_ratio","ema_distance","volatility","cvd_imbalance","bull_fvg_pct","bear_fvg_pct","resistance_distance","support_distance","breakout_pct","bos_bull","bos_bear","equal_highs","equal_lows","stochastic","zscore","bollinger_width","vwap_distance","obv_change","macd_pct","fib_retracement","bull_sweep","bear_sweep","range_position","bear_breakout_pct","body_pct","upper_wick_ratio","lower_wick_ratio","atr_pct","bull_engulfing","bear_engulfing","inside_bar","funding_rate","book_imbalance","volatility_expansion_ratio","trend_efficiency","london_or_high_distance_pct","london_or_low_distance_pct","new_york_or_high_distance_pct","new_york_or_low_distance_pct"}
 OPS={">",">=","<","<="}
 FRAMES={5,15,30,60,300,900,3600,14400,86400}
 
@@ -62,6 +62,8 @@ def validate(spec):
         for rule in rules:
             if not isinstance(rule,dict) or set(rule)!={"feature","frame","op","value"} or not isinstance(rule["feature"],str) or type(rule["frame"]) is not int or not isinstance(rule["op"],str) or rule["feature"] not in FEATURES or rule["frame"] not in FRAMES or rule["op"] not in OPS:
                 raise ValueError("Unsupported rule")
+            if "_or_" in rule["feature"] and rule["frame"]!=300:
+                raise ValueError("Session opening-range features require five-minute bars")
             if type(rule["value"]) not in (int,float) or not math.isfinite(rule["value"]):
                 raise ValueError("Invalid threshold")
     for key in ("stop_pct","target_pct"):
