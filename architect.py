@@ -85,6 +85,11 @@ def generate(path,day=None,config=None):
             family=validate_family(config.get("family"))
             prompt["strategy_families"]=family_catalogue()
             prompt["selected_family"]=family
+            from strategy_family_intelligence import report as family_report
+            from assistant_queries import _exists
+            if _exists(f.db,"research_accounts") and _exists(f.db,"research_positions"):
+                prompt["family_forward_evidence"]=family_report(f.db,period="week")
+                prompt["diversity_policy"]="Use family gaps and exact rule overlap to suggest distinct original research. Do not infer profitable edge from sparse evidence or modify prior accounts."
             from strategy_coverage import load_coverage
             coverage=load_coverage(f.db)
             prompt["indicator_coverage"]=coverage.summary()

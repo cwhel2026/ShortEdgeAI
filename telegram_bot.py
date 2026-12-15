@@ -32,9 +32,10 @@ SECTION_MENUS={
     "📚 Research desk":("📚 RESEARCH DESK\n\nCompare paper performance, review swing shorts or reverse a strategy.\nReturns shown here are paper results.",menu_keyboard([["📈 Strategies","🧪 Paper trades"],["📉 Swing strategies","🏆 Swing leaderboard"],["🔄 Reverse strategy","🔄 Reverse leaderboard"],["🏆 Recreate top 5 24/7","🏠 Main menu"]])),
     "⚙️ Live controls":("⚙️ LIVE CONTROLS\n\nReview account status and settings before changing execution.\nPause stops new entries. Check existing positions and protective orders directly on Bitunix; emergency stop does not flatten them.",menu_keyboard([["👤 Account status","⚙️ Risk & leverage"],["✅ Enable live trading","📈 Exchange status"],["⏸ Pause","▶️ Resume"],["🛑 Emergency stop entries"],["🔧 Connection & diagnostics","🔴 Live trading"]])),
     "🔧 Connection & diagnostics":("🔧 CONNECTION & DIAGNOSTICS\n\nCheck your Bitunix connection or inspect execution readiness.",menu_keyboard([["🧪 Test live connection","📊 Readiness review"],["🔗 Connect account","🔌 Disconnect"],["👻 Shadow signals","🔴 Live trading"]])),
-    "🧠 Strategy lab":("🧠 STRATEGY LAB\n\nCreate research strategies and follow their forward results.\nGeneration uses your configured AI service.",menu_keyboard([["🎯 Generate 5 sniper strategies"],["🧬 Strategy families","📜 Generation history"],["✨ Generate strategies"],["📉 Swing strategies","🏠 Main menu"]])),
+    "🧠 Strategy lab":("🧠 STRATEGY LAB\n\nCreate research strategies and follow their forward results.\nGeneration uses your configured AI service.",menu_keyboard([["🎯 Generate 5 sniper strategies"],["🧬 Strategy families","📜 Generation history"],["📊 Family intelligence"],["✨ Generate strategies"],["📉 Swing strategies","🏠 Main menu"]])),
 }
 EDGE_ACTIONS={
+    "📊 Family intelligence":"Family intelligence",
     "📊 Today’s performance":"Performance today",
     "📅 Yesterday":"Best and worst strategy yesterday",
     "📈 Last 7 days":"Best and worst strategy over the last week",
@@ -46,12 +47,13 @@ EDGE_ACTIONS={
     "🔬 Research ideas":"Suggest research ideas based on the actual forward results. Do not create a draft.",
     "💬 Ask Edge":"Ask anything about the project; type your question."
 }
-EDGE_MENU=menu_keyboard([["📊 Today’s performance","📅 Yesterday"],["📈 Last 7 days","🏆 Strategy intelligence"],["📂 Trade investigation","🌊 Lab intelligence"],["🛠 Full system audit","🔴 Live account analysis"],["🔬 Research ideas","💬 Ask Edge"],["🧹 New conversation","🏠 Main menu"]])
+EDGE_MENU=menu_keyboard([["📊 Today’s performance","📅 Yesterday"],["📈 Last 7 days","🏆 Strategy intelligence"],["📂 Trade investigation","🌊 Lab intelligence"],["🛠 Full system audit","🔴 Live account analysis"],["🔬 Research ideas","💬 Ask Edge"],["📊 Family intelligence"],["🧹 New conversation","🏠 Main menu"]])
 ASSISTANT_KEYBOARD=menu_keyboard([["✅ Create suggested strategies","❌ Cancel strategy draft"],["🧹 New conversation","🏠 Main menu"]])
 LABELS.update({"📉 Swing strategies":"/shorts","🏆 Swing leaderboard":"/shortleaderboard","✨ Generate strategies":"/confirm","📜 Generation history":"/batches"})
 LABELS["🤖 Edge AI assistant"]="/assistant"
 LABELS["🌊 Order Flow Lab"]="/oflab"
 LABELS["🧬 Strategy families"]="/families"
+LABELS["📊 Family intelligence"]="/familyintelligence"
 
 
 def format_result(cmd,d):
@@ -683,6 +685,7 @@ def poll(verify_owner=lambda:None):
                         assistant_mode.add(owner)
                         tg("sendMessage",{"chat_id":owner,"text":"🤖 EDGE AI 3.0\nQUANTITATIVE INTELLIGENCE CENTRE\n\nExact performance analytics, strategy diagnostics, Order Flow Lab and owner-only live account observations.\n\nChoose a report or type your own question. Research generation needs confirmation. No trading settings are changed by analysis.","reply_markup":EDGE_MENU})
                         continue
+                    if raw=="/familyintelligence": raw="📊 Family intelligence"
                     if raw in EDGE_ACTIONS:
                         assistant_mode.add(owner)
                         if raw=="💬 Ask Edge":
