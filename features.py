@@ -221,6 +221,9 @@ class Features:
                 for price in closes[1:]: result+=(price-result)*2/(period+1)
                 return result
             v["macd_pct",frame]=(ema(12)-ema(26))/b[2]*100
+        from volatility_context import expansion_ratio
+        expansion=expansion_ratio(h)
+        if expansion is not None:v["volatility_expansion_ratio",frame]=expansion
         if persist:
             self.persist_frame(symbol,frame)
     def persist_frame(self,symbol,frame):

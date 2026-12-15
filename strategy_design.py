@@ -23,12 +23,15 @@ FAMILIES={
         (("bull_fvg_retest","bear_fvg_retest","bull_ob_mitigation","bear_ob_mitigation"),("bos_bull","bos_bear","choch_bull","choch_bear","swing_trend"))),
     "flow_divergence":("Signed-volume divergence","Signed-volume proxy with independent price confirmation; not a footprint.",
         (("bull_flow_divergence","bear_flow_divergence","cvd_imbalance"),("return_pct","bull_sweep","bear_sweep","choch_bull","choch_bear","bull_engulfing","bear_engulfing"))),
+    "volatility_expansion":("Adaptive volatility expansion","Recent normalized true range versus its earlier baseline, with directional breakout confirmation.",
+        (("volatility_expansion_ratio",),("breakout_pct","bear_breakout_pct","bos_bull","bos_bear"))),
     "momentum":("Momentum continuation","Directional momentum with volume and trend context.",
         (("return_pct","macd_pct"),("volume_ratio",),("ema_distance","swing_trend","bos_bull","bos_bear"))),
 }
 SEQUENCED={"compression","failed_breakout"}
 BINARY=set("bull_ob_active bear_ob_active bull_ob_mitigation bear_ob_mitigation bull_fvg_retest bear_fvg_retest bull_fvg_active bear_fvg_active discount_zone premium_zone choch_bull choch_bear bull_flow_divergence bear_flow_divergence bos_bull bos_bear equal_highs equal_lows bull_sweep bear_sweep bull_engulfing bear_engulfing inside_bar".split())
 BOUNDS={k:(0,1) for k in ("fib_retracement","body_range_ratio","upper_wick_ratio","lower_wick_ratio")}
+BOUNDS["volatility_expansion_ratio"]=(0,float("inf"))
 BOUNDS.update({k:(0,100) for k in ("rsi","stochastic")})
 BOUNDS.update({k:(-1,1) for k in ("cvd_imbalance","obv_change","swing_trend")})
 OPS={">":operator.gt,">=":operator.ge,"<":operator.lt,"<=":operator.le}
