@@ -77,3 +77,29 @@ def test_noncritical_maintenance_yields_to_live_backlog_but_snapshot_has_deadlin
     assert not maintenance_allowed(1000,1000)
     assert not maintenance_allowed(2000,1000,now=99,deadline=100)
     assert maintenance_allowed(2000,1000,now=100,deadline=100)
+
+
+def test_frame_repair_cycle_without_fresh_ticks(monkeypatch):
+    from event_worker import repair_candle_cycle
+    calls=[]
+    def repair(features,store,symbol,as_of,retry_at,now,frames,budget):
+        calls.append((symbol,as_of,frames))
+        return 1
+    monkeypatch.setattr("event_worker.repair_symbol_frames",repair)
+    # No event batch or tick freshness is needed to warm persisted candles.
+    cursor,repaired=repair_candle_cycle(None,None,{"B","A"},(60,),{},0,1,1,100)
+    assert (cursor,repaired)==(1,1)
+    assert calls==[("A",100,(60,))]
+    cursor,repaired=repair_candle_cycle(None,None,{"B","A"},(60,),{},cursor,1,1,101)
+    assert (cursor,repaired)==(2,1)
+    assert calls[-1]==("B",101,(60,))
+    assert not entry_is_fresh(100,107)
+
+
+def test_frame_repair_cycle_empty_or_exhausted_budget(monkeypatch):
+    from event_worker import repair_candle_cycle
+    def forbidden(*args):
+        raise AssertionError("No repair should run")
+    monkeypatch.setattr("event_worker.repair_symbol_frames",forbidden)
+    assert repair_candle_cycle(None,None,set(),(),{},0,1,1,100)==(0,0)
+    assert repair_candle_cycle(None,None,{"A"},(),{},0,1,0,100)==(0,0)

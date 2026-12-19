@@ -185,6 +185,28 @@ def repair_symbol_frames(features,candle_store,symbol,as_of,retry_at,now_mono,fr
             repaired+=1
     return repaired
 
+def repair_candle_cycle(features,candle_store,targets,frames,retry_at,cursor,limit,budget,as_of):
+    """Refresh completed persisted candles independently of trade freshness.
+
+    The caller runs this only when live-lane pressure permits, after durable
+    acknowledgement. This never observes a trade or admits an entry.
+    """
+    targets=sorted(set(targets))
+    if not targets:
+        return cursor,0
+    started=time.monotonic()
+    offset=cursor%len(targets)
+    repaired=0
+    for symbol in (targets[offset:]+targets[:offset])[:limit]:
+        remaining=budget-(time.monotonic()-started)
+        if remaining<=0:break
+        repaired+=repair_symbol_frames(features,candle_store,symbol,as_of,retry_at,
+                                       time.monotonic(),frames or CANDLE_FRAMES,
+                                       min(remaining,budget/limit))
+        cursor+=1
+    return cursor,repaired
+
+
 def feature_state_key(prefix,symbol):
     return prefix+symbol
 
@@ -387,6 +409,8 @@ def main():
     latency=LatencyWindow()
     repair_at=0.
     repair_cursor=0
+    repair_targets=set()
+    feature_frames=()
     timings=dict(record=0.,execute=0.,checkpoint=0.,redis=0.,candle=0.)
     last=time.monotonic()
     snapshot_at=last+10
@@ -483,6 +507,7 @@ def main():
                 open_symbols={r[0] for r in worker.db.execute("SELECT DISTINCT symbol FROM research_positions WHERE exit_ts IS NULL")}
                 pending_symbols={r[0] for r in dynamic.db.execute("SELECT DISTINCT symbol FROM dynamic_pending")}
                 research_symbols=research_universe(eligible,open_symbols,active_venue)
+                repair_targets=shard_symbols(research_symbols,shard)
                 # Native intents can be created by a different source shard.
                 for s in pending_symbols:
                     if s.startswith("BITUNIX:"):dynamic.pending_cache.pop(s,None)
@@ -571,6 +596,9 @@ def main():
                         fresh=event_id not in recovered_ids and entry_is_fresh(trade.ts,time.time())
                         if not fresh:
                             stale_entries+=1
+                        elif entries_ok:
+                            # Count eligible fresh arrivals, even while indicators warm.
+                            entry_ticks+=1
                         if event_id in recovered_ids:
                             worker.heartbeat()
                             if run_dynamic: dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True,recovery_only=True,trade_id=trade_id,tick_fresh=False)
@@ -590,7 +618,6 @@ def main():
                             dynamic.observe(symbol,trade.ts,trade.price,{},allow_entries=False,catalog_refreshed=True,trade_id=trade_id,tick_fresh=fresh)
                             count+=1
                             continue
-                        if fresh and entries_ok: entry_ticks+=1
                         feature_values=features.observe(symbol,trade,feature_frames)
                         # The stream contains individual trades. A cumulative candle
                         # range may include prices before a position was opened.
@@ -629,30 +656,25 @@ def main():
                 timings["redis"]+=time.monotonic()-started
                 if active_stream==live_stream:
                     latency.observe("live_batch_to_ack",(time.monotonic()-received_mono)*1000)
-                # Repair is bounded, paced and AFTER durable processing/ACK.
-                # Do not let missing indicators delay exits in this batch.
-                if time.monotonic()>=repair_at:
-                    repair_at=time.monotonic()+1
-                    repair_allowed=maintenance_allowed(bus.xlen(live_stream),pressure_limit)
-                    if not repair_allowed:
-                        deferred_maintenance+=1
-                        repair_at=time.monotonic()+2
-                    repair_started=time.monotonic()
-                    repair_as_of=time.time()
+            # Repair is bounded, paced and AFTER durable processing/ACK.
+            # Do not require a fresh tick: that creates a deadlock when every
+            # tick is stale and prevents stored candles from restoring readiness.
+            if repair_targets and time.monotonic()>=repair_at:
+                repair_at=time.monotonic()+1
+                repair_started=time.monotonic()
+                if not maintenance_allowed(bus.xlen(live_stream),pressure_limit):
+                    deferred_maintenance+=1
+                    repair_at=time.monotonic()+2
+                else:
                     repair_limit=max(1,int(os.environ.get("RESEARCH_REPAIR_SYMBOLS_PER_CYCLE","8")))
                     repair_budget=max(.02,float(os.environ.get("RESEARCH_REPAIR_BUDGET_SECONDS",".25")))
-                    targets=sorted(shard_symbols(research_symbols,shard))
-                    if repair_allowed and targets and any(entry_is_fresh(t.ts,repair_as_of) for _,_,_,t in batch):
-                        offset=repair_cursor%len(targets)
-                        chosen=(targets[offset:]+targets[:offset])[:repair_limit]
-                        repaired_series=0
-                        for symbol in chosen:
-                            remaining=repair_budget-(time.monotonic()-repair_started)
-                            if remaining<=0:break
-                            repaired_series+=repair_symbol_frames(features,candle_store,symbol,repair_as_of,retry_at,time.monotonic(),feature_frames or CANDLE_FRAMES,min(remaining,repair_budget/repair_limit))
-                            repair_cursor+=1
-                        if repaired_series:log.info("FRAME REPAIR | series=%d budget_seconds=%.2f",repaired_series,repair_budget)
-                    timings["candle"]+=time.monotonic()-repair_started
+                    repair_cursor,repaired_series=repair_candle_cycle(
+                        features,candle_store,repair_targets,feature_frames,retry_at,
+                        repair_cursor,repair_limit,repair_budget,time.time())
+                    warm_recovered+=repaired_series
+                    if repaired_series:
+                        log.info("FRAME REPAIR | series=%d budget_seconds=%.2f",repaired_series,repair_budget)
+                timings["candle"]+=time.monotonic()-repair_started
             if time.monotonic()>=snapshot_at:
                 snapshot_at=time.monotonic()+10
                 if dirty_symbols and maintenance_allowed(bus.xlen(live_stream),pressure_limit,time.monotonic(),snapshot_deadline):
@@ -699,6 +721,16 @@ def main():
                 history_unread=group_backlog(bus,stream,group) if history_replay_enabled else None
                 latency_summary=latency.snapshot()
                 log.info("ENGINE LATENCY | worker=%d live_unread=%s live_pending=%d history_unread=%s percentiles=%s",shard.worker_id,live_unread,live_pending_count,history_unread,latency_summary)
+                # Clock samples diagnose timestamp drift; never use them to
+                # relax the exchange-timestamp entry freshness gate.
+                from execution_metrics import redis_clock_calibration
+                try:
+                    before=time.time()
+                    seconds,micros=book_bus.time()
+                    clock_sample=redis_clock_calibration(before,seconds+micros/1e6,time.time())
+                except Exception:
+                    clock_sample=None
+                log.info("ENGINE CLOCK | worker=%d redis_calibration=%s",shard.worker_id,clock_sample)
                 log.info("ENGINE MAINTENANCE | deferred_repairs=%d live_batch_limit=%d pressure_limit=%d",deferred_maintenance,live_batch_limit,pressure_limit)
                 deferred_maintenance=0
                 log.info("PERFORMANCE | rate=%.1f/s | oldest_event_age=%.1fs | stage_seconds=%s",rate,lag,stage)
